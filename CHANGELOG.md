@@ -15,6 +15,7 @@ Removed, Fixed and Security. Releases up to 3.1.0 group their entries by area.
 ### Security
 - Hardened all GitHub Actions workflows (`ci.yml`, `codeql.yml`, `release.yml`) with top-level `permissions: {}`, least-privilege job-scoped tokens, `persist-credentials: false` on every `actions/checkout`, explicit `timeout-minutes` bounds, non-`master` `concurrency` cancellation, `$RUNNER_TEMP` object output in `codeql.yml`, and updated SHA-pinned `github/codeql-action` (`v4.39.5`) and `softprops/action-gh-release` (`v3.0.4`).
 - Added `.github/CODEOWNERS`, weekly `github-actions` Dependabot updates, and automated OpenSSF Scorecard supply-chain analysis (`.github/workflows/scorecard.yml`, uploading SARIF results to GitHub Code Scanning).
+- Added standalone `cargo-fuzz` (`libfuzzer-sys`) fuzzing targets under `fuzz/` covering XMP sidecars, Fujifilm JPEG/MakerNote/`.FP1`/text parsers, Hasselblad HBLM/Lensfun parsers, and untrusted `Recipe` JSON deserialization.
 
 ## [3.3.0] - 2026-11-28
 

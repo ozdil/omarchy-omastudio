@@ -9,6 +9,7 @@ license = "MIT"
 
 [workspace]
 members = [".", "app"]
+exclude = ["fuzz"]
 
 [lib]
 name = "omastudio_engine"
