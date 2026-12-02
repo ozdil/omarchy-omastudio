@@ -1522,7 +1522,7 @@ def t1_e04_portable_aarch64_baseline() -> None:
     tier=1,
     area="E",
     features=("F17", "F18"),
-    desc="check-version.py passes (default & v3.3.0) and CHANGELOG.md Unreleased records Omarchy 4.6 adaptation items",
+    desc="check-version.py passes (default & current tag) and CHANGELOG.md records Omarchy 4.6 adaptation items",
 )
 def t1_e05_version_consistency_and_unreleased_changelog() -> None:
     cargo_ver = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
@@ -1537,9 +1537,10 @@ def t1_e05_version_consistency_and_unreleased_changelog() -> None:
         assert proc.returncode == 0, f"check-version.py {args} failed: {proc.stdout} {proc.stderr}"
 
     changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    m = re.search(r"^## \[Unreleased\]\s*\n(.*?)(?=^## \[|\Z)", changelog, re.MULTILINE | re.DOTALL)
-    assert m, "CHANGELOG.md missing ## [Unreleased] section"
-    unrel = m.group(1)
+    m_unrel = re.search(r"^## \[Unreleased\]\s*\n(.*?)(?=^## \[|\Z)", changelog, re.MULTILINE | re.DOTALL)
+    assert m_unrel, "CHANGELOG.md missing ## [Unreleased] section"
+    m_340 = re.search(r"^## \[3\.4\.0\][^\n]*\n(.*?)(?=^## \[|\Z)", changelog, re.MULTILINE | re.DOTALL)
+    section_text = m_unrel.group(1) + ("\n" + m_340.group(1) if m_340 else "")
     for topic, pattern in (
         ("N1X/GB10", r"N1X|GB10"),
         ("Snapdragon X1/X2", r"Snapdragon|Qualcomm"),
@@ -1550,8 +1551,8 @@ def t1_e05_version_consistency_and_unreleased_changelog() -> None:
         ("50 languages / Region Formats", r"50(?:[\s-]+UI)?[\s-]+lang|Region|51-omarchy-region"),
         ("Glassy override", r"[Gg]lassy|hyprland\.lua"),
     ):
-        assert re.search(pattern, unrel, re.IGNORECASE), (
-            f"CHANGELOG.md ## [Unreleased] missing Omarchy 4.6 topic: {topic}"
+        assert re.search(pattern, section_text, re.IGNORECASE), (
+            f"CHANGELOG.md ## [Unreleased]/[3.4.0] missing Omarchy 4.6 topic: {topic}"
         )
 
 
