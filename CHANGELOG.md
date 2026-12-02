@@ -14,6 +14,7 @@ Removed, Fixed and Security. Releases up to 3.1.0 group their entries by area.
 
 ### Changed
 - Redesigned the GitHub repository landing pages (`README.md`, `README.tr.md`, `docs/README.md`) with theme-adaptive dark/light screenshots, scannable feature highlights, and collapsible reference sections, and added a bilingual (EN/TR) GitHub Pages showcase site (`site/`, `.github/workflows/pages.yml`) with a 1280×640 OpenGraph social preview.
+- Refreshed the root `preview.png` (`1600×1000` Omarchy 4.6 Wayland bar + OmaStudio v3.4.0 viewport) and `omarchy-plugin/manifest.json` metadata for the Omarchy Plugin Marketplace (`plugins.omarchy.org`) and Omarchy Store listings.
 
 ## [3.4.0] - 2026-12-02
 
