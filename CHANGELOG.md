@@ -12,6 +12,10 @@ Removed, Fixed and Security. Releases up to 3.1.0 group their entries by area.
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-12-02
+
+Full Omarchy 4.6 adaptation, expanded ARM64 hardware support (Snapdragon X1/X2, NVIDIA N1/N1X & GB10, Apple Silicon, Raspberry Pi / generic `aarch64`), Omarchy Local Models & Tailscale remote AI sharing, multi-account CLI agents, symlink-free 50-language bar plugin, `qtengine 0.2.4` protection, themed Papercraft icon, Folio/Omaview export actions, 50 interface languages with `Setup > Region > Formats`, and CI/fuzzing security hardening.
+
 ### Added
 - **ARM64 hardware platform & memory detection (WP-20):** Added zero-dependency, zero-`lspci` sysfs/device-tree/ACPI/PCI/DMI/`/proc/meminfo` detection (`src/hw.rs`) matching Omarchy v4.6.0-rc2 `bin/omarchy-hw-platform`: detects `x86_64`, generic `aarch64` (Raspberry Pi 4/5 & ARM servers/VMs), `aarch64-apple` (Apple Silicon M1–M3/Neo), `aarch64-qualcomm-x1` (Snapdragon X1 Hamoa `qcom,x1e80100`/`qcom,x1e78100` & Purwa `qcom,x1p42100`), `aarch64-qualcomm-x2` (Snapdragon X2 Glymur/Mahua/Kalambo), `aarch64-qualcomm` (UEFI `/sys/firmware/efi` gated), `aarch64-n1x` (NVIDIA N1/N1X via ACPI `NVDA0200:*` or PCI `10de:2e06` plus DMI `bios_version` `^0\.` pre-release check), and `aarch64-gb10` (NVIDIA GB10 / DGX Spark via PCI `10de:2e12`), alongside exact 6-value `omarchy_platform` IDs (`x86`, `aarch64`, `aarch64-apple`, `aarch64-qualcomm`, `aarch64-n1x`, `aarch64-gb10`), fail-closed contradiction detection, `/proc/meminfo` `GPUReclaim` accounting, and 8 GiB low-memory detection (`MemTotal <= 9_437_184 KiB`).
 - **Additive platform diagnostics & ARM64 ML/NPU hints (WP-20):** Added `platform`, `omarchy_platform`, `arch`, and `memory` (`total_mib`, `available_mib`, `gpu_reclaim_mib`, `low_memory`, `unified_memory`) to `omastudio status`; `platform`, `unified_memory`, and `vram_cap_mib` to `omastudio gpu` (and `platform` keying in `gpu-bench-v1.json`); `platform` and actionable `hints` to `omastudio npu`; `Platform` display + **Copy system info** reporting in `AboutDialog.qml`; extended `src/ml.rs` `SYSTEM_LIB_DIRS` (`+4` CUDA/QNN directories: `/usr/local/lib64`, `/opt/cuda/lib64`, `/usr/lib/qnn`, `/opt/qcom/aistack/qairt/lib/aarch64-linux-gnu`) and verified `libQnnHtp.so` alongside `/dev/fastrpc-*` before advertising or building the Qualcomm QNN provider.
@@ -412,7 +416,8 @@ A large stability and correctness release covering the engine, the UI, colour ha
 ### CI
 - Build, test and `clippy -D warnings` run on every pull request on a pinned toolchain; the workflow token is read-only.
 
-[Unreleased]: https://github.com/ozdil/omarchy-omastudio/compare/v3.3.0...HEAD
+[Unreleased]: https://github.com/ozdil/omarchy-omastudio/compare/v3.4.0...HEAD
+[3.4.0]: https://github.com/ozdil/omarchy-omastudio/compare/v3.3.0...v3.4.0
 [3.3.0]: https://github.com/ozdil/omarchy-omastudio/compare/v3.2.1...v3.3.0
 [3.2.1]: https://github.com/ozdil/omarchy-omastudio/compare/v3.2.0...v3.2.1
 [3.2.0]: https://github.com/ozdil/omarchy-omastudio/compare/v3.1.0...v3.2.0
