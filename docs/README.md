@@ -2,7 +2,7 @@
 
 **OmaStudio: The Complete Medium Format RAW Editor for Omarchy**
 
-The user guide explains installation, the window, every panel and tool, export, cloud accounts, the AI features, keyboard shortcuts and the command line. The technologies page describes what OmaStudio is built on, why, and under which licence. Both are available in all 30 languages of the interface.
+The user guide explains installation, the window, every panel and tool, export, cloud accounts, the AI features, keyboard shortcuts and the command line. The technologies page describes what OmaStudio is built on, why, and under which licence. Both are available in 30 languages (while the OmaStudio interface and bar plugin ship in all 50 Omarchy v4.6 languages). See also the [live project showcase](https://ozdil.github.io/omarchy-omastudio/).
 
 | Language | User guide | Technologies |
 | :--- | :--- | :--- |
