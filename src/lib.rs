@@ -6,6 +6,7 @@ pub mod export;
 pub mod fuji;
 pub mod gpu;
 pub mod hash;
+pub mod hw;
 pub mod icc;
 pub mod medium_format;
 pub mod ml;

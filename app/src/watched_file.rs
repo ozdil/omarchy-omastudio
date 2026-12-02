@@ -92,11 +92,12 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
     })
 }
 
-/// Bounded `O_RDONLY` read avoiding TOCTOU between stat and read.
+/// Bounded `O_RDONLY | O_NONBLOCK` read avoiding TOCTOU between stat and read
+/// and preventing a named pipe (FIFO) from blocking the caller.
 fn read_bounded_text(path: &Path) -> Option<String> {
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_CLOEXEC)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
         .open(path)
         .ok()?;
     let meta = file.metadata().ok()?;
@@ -717,6 +718,17 @@ mod tests {
         let ok = dir.join("ok.txt");
         std::fs::write(&ok, "hello").unwrap();
         assert_eq!(read_bounded_text(&ok).as_deref(), Some("hello"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bounded_read_rejects_fifo_without_blocking() {
+        let dir = test_dir("fifo");
+        let fifo = dir.join("pipe");
+        let c_fifo = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `c_fifo` is a valid NUL-terminated path inside our private test directory.
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+        assert!(read_bounded_text(&fifo).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

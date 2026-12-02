@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls
 
 // Edit history and snapshots for the open photo. History lists every state the undo
 // stack holds, oldest first: a click goes back (or forward) to it. Snapshots are
@@ -165,8 +166,17 @@ Rectangle {
                 id: snap
                 required property int index
                 required property var modelData
+                readonly property string createdText: snap.modelData && snap.modelData.created
+                    ? I18n.formatDateTime(snap.modelData.created) : ""
                 Layout.fillWidth: true
                 spacing: 4
+                ToolTip.visible: snapHover.hovered && !nameInput.activeFocus && snap.createdText !== ""
+                ToolTip.delay: 500
+                ToolTip.text: snap.createdText
+
+                HoverHandler {
+                    id: snapHover
+                }
 
                 Rectangle {
                     Layout.fillWidth: true

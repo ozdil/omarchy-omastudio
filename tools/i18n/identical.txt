@@ -286,3 +286,60 @@ id:Soft proof (S)
 vi:Soft proof: %1
 vi:Soft proof (S)
 fr:Loupe
+# Genuine exact cognates and native-initial tags for Omarchy 4.6 languages
+ca:+ Radial
+ca:Contrast
+ca:Format
+ca:Global
+ca:HIST
+ca:Magenta
+ca:Original
+ca:Perceptual
+ca:Radial
+ca:VECTOR
+ca:Vertical
+et:HDR, video
+et:HIST
+et:Magenta
+et:[H] %1%
+fil:AI
+fil:P
+ga:[S] %1%
+hr:AI
+hr:Format
+hr:HDR, video
+hr:HIST
+hr:Magenta
+hr:Navigator
+is:[H] %1%
+is:[S] %1%
+ms:+ Linear
+ms:AI
+ms:Folder
+ms:HDR, video
+ms:Import
+ms:Import XMP
+ms:Linear
+ms:Magenta
+ms:Metadata
+ms:P
+ms:Platform
+ms:Sepia
+pt:+ Linear
+pt:+ Radial
+pt:Global
+pt:Horizontal
+pt:Linear
+pt:Magenta
+pt:Original
+pt:Radial
+pt:Vertical
+pt:[S] %1%
+sk:AI
+sk:HDR, video
+sk:HIST
+sl:Format
+sl:HDR, video
+sl:HIST
+sl:Magenta
+sl:Navigator

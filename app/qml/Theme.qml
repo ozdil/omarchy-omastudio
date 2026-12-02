@@ -232,9 +232,16 @@ QtObject {
     readonly property string iconArrowUp: "\uf062"
     readonly property string iconLayers: "\uf5fd"
 
+    // Joins a normalized base directory with a leading-slash relative suffix; returns ""
+    // when the base is empty/unset (so WatchedFile stays idle) and avoids "//" when base is "/".
+    function joinPath(base, rel) {
+        if (!base) return "";
+        return (base === "/" ? "" : base) + rel;
+    }
+
     // Filesystem Paths for Omarchy System Theme
     readonly property string homeDir: Host.homeDir
-    readonly property string omarchyStateDir: homeDir + "/.local/state/omarchy/current"
+    readonly property string omarchyStateDir: root.joinPath(Host.xdgStateDir, "/omarchy/current")
 
     property string lastLoadedRaw: ""
 
@@ -349,7 +356,7 @@ QtObject {
 
     // Omarchy's colors.toml, reloaded when the theme changes
     property WatchedFile colorsFile: WatchedFile {
-        path: root.omarchyStateDir + "/theme/colors.toml"
+        path: root.joinPath(root.omarchyStateDir, "/theme/colors.toml")
         watch: true
         onLoaded: root.loadColors(text)
     }
@@ -363,7 +370,7 @@ QtObject {
         }
     }
     property WatchedFile fontsConf: WatchedFile {
-        path: root.homeDir + "/.config/fontconfig/fonts.conf"
+        path: root.joinPath(Host.xdgConfigDir, "/fontconfig/fonts.conf")
         watch: true
         onLoaded: if (!root.fontProc.running) root.fontProc.running = true
         onLoadFailed: if (!root.fontProc.running) root.fontProc.running = true
@@ -371,13 +378,13 @@ QtObject {
 
     // The Omarchy shell's tokens: the theme's shell.toml and the user's own
     property WatchedFile shellToml: WatchedFile {
-        path: root.omarchyStateDir + "/theme/shell.toml"
+        path: root.joinPath(root.omarchyStateDir, "/theme/shell.toml")
         watch: true
         onLoaded: root.shellTheme = root.parseShellToml(text)
         onLoadFailed: root.shellTheme = ({})
     }
     property WatchedFile userShellToml: WatchedFile {
-        path: root.homeDir + "/.config/omarchy/shell.toml"
+        path: root.joinPath(Host.xdgConfigDir, "/omarchy/shell.toml")
         watch: true
         onLoaded: root.shellUser = root.parseShellToml(text)
         onLoadFailed: root.shellUser = ({})
@@ -424,7 +431,7 @@ QtObject {
     // theme.name: the active theme's identifier (both files are polled by path, so
     // omarchy-theme-set swapping the whole directory is picked up too)
     property WatchedFile themeNameFile: WatchedFile {
-        path: root.omarchyStateDir + "/theme.name"
+        path: root.joinPath(root.omarchyStateDir, "/theme.name")
         watch: true
         onLoaded: {
             var n = text.trim();

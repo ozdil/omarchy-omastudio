@@ -66,7 +66,7 @@ pub fn run_mask(photo: &str, kind: &str, model: Option<String>) -> Result<serde_
 pub fn run(args: &[String]) {
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let lookup = |id: Option<&String>| -> Result<&'static provider::Provider, String> {
-        let id = id.ok_or("Missing provider: anthropic, openai, openrouter, gemini, omarchy, ollama or lmstudio")?;
+        let id = id.ok_or("Missing provider: anthropic, openai, openrouter, gemini, omarchy, omarchy-local, ollama or lmstudio")?;
         provider::find(id).ok_or_else(|| format!("Unknown provider {id}"))
     };
     let result: Result<serde_json::Value, String> = match args.first().map(String::as_str) {

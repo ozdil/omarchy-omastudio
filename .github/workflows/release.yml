@@ -65,13 +65,16 @@ jobs:
           install -m755 target/release/omastudio-app "dist/$package/bin/omastudio-app"
           install -m755 omastudio omastudio-dashboard omastudio-status "dist/$package/bin/"
           install -Dm644 -t "dist/$package/share/omastudio/omarchy-plugin" omarchy-plugin/Panel.qml omarchy-plugin/manifest.json
+          install -Dm644 -t "dist/$package/share/omastudio/omarchy-plugin/i18n" omarchy-plugin/i18n/*.json
           cp -r assets/icc skill "dist/$package/share/omastudio/"
           install -Dm644 omastudio.desktop "dist/$package/share/applications/omastudio.desktop"
           install -Dm644 assets/icon.svg "dist/$package/share/icons/hicolor/scalable/apps/omastudio.svg"
           install -Dm644 assets/icon-mono.svg "dist/$package/share/icons/hicolor/scalable/apps/omastudio-mono.svg"
+          install -Dm644 assets/icons/papercraft/omastudio.svg.tpl "dist/$package/share/omastudio/icons/papercraft/omastudio.svg.tpl"
           install -Dm644 packaging/udev/70-omastudio-cameras.rules "dist/$package/lib/udev/rules.d/70-omastudio-cameras.rules"
           cp LICENSE README.md README.tr.md CHANGELOG.md "dist/$package/"
           cp -r docs "dist/$package/"
+          test -z "$(find "dist/$package/share/omastudio/omarchy-plugin" -type l)"
           tar -C dist -czf "dist/$package.tar.gz" "$package"
           "dist/$package/bin/omastudio-engine" --version
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

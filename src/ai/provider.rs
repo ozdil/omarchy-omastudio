@@ -1,6 +1,6 @@
 //! AI providers for the edit assistant: Anthropic's Messages API, OpenAI-compatible
 //! chat completions (OpenAI, OpenRouter, Google Gemini), Omarchy's default agent and
-//! local servers (Ollama, LM Studio).
+//! local servers (Omarchy Local, Ollama, LM Studio).
 //!
 //! API keys live in the desktop's Secret Service (GNOME Keyring, KeePassXC, ...)
 //! through `secret-tool`, under `service=omastudio provider=<id>`; an environment
@@ -8,13 +8,17 @@
 //! appear on a command line: curl reads its headers from stdin. The chosen provider
 //! and model are kept in `~/.config/omastudio/ai-provider.json`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::security::{self, run_bounded_command_with_stdin, secure_command};
+
+const OMARCHY_STATE_MAX_BYTES: usize = 256 * 1024;
+const OMARCHY_KEY_MAX_BYTES: usize = 512;
+const OMARCHY_DEFAULT_MAX_BYTES: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wire {
@@ -44,6 +48,7 @@ pub const PROVIDERS: &[Provider] = &[
     Provider { id: "openrouter", name: "OpenRouter", wire: Wire::OpenAi, endpoint: "https://openrouter.ai/api/v1/chat/completions", default_model: "", key_env: Some("OPENROUTER_API_KEY"), local: false },
     Provider { id: "gemini", name: "Google Gemini", wire: Wire::OpenAi, endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", default_model: "", key_env: Some("GEMINI_API_KEY"), local: false },
     Provider { id: "omarchy", name: "Omarchy AI", wire: Wire::Agent, endpoint: "", default_model: "", key_env: None, local: true },
+    Provider { id: "omarchy-local", name: "Omarchy Local", wire: Wire::OpenAi, endpoint: "", default_model: "", key_env: None, local: true },
     Provider { id: "ollama", name: "Ollama (local)", wire: Wire::OpenAi, endpoint: "http://127.0.0.1:11434/v1/chat/completions", default_model: "", key_env: None, local: true },
     Provider { id: "lmstudio", name: "LM Studio (local)", wire: Wire::OpenAi, endpoint: "http://127.0.0.1:1234/v1/chat/completions", default_model: "", key_env: None, local: true },
 ];
@@ -133,38 +138,528 @@ pub fn delete_key(p: &Provider) -> Result<(), String> {
         .and_then(|(code, _, err)| if code == 0 { Ok(()) } else { Err(String::from_utf8_lossy(&err).trim().to_string()) })
 }
 
+fn is_valid_port(port: &str) -> bool {
+    !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|p| p > 0)
+}
+
+fn is_valid_https_authority(authority: &str) -> bool {
+    if authority.is_empty() {
+        return false;
+    }
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6, rest)) = after_open.split_once(']') else {
+            return false;
+        };
+        if ipv6.is_empty()
+            || !ipv6
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+            || ipv6.parse::<std::net::Ipv6Addr>().is_err()
+        {
+            return false;
+        }
+        return match rest {
+            "" => true,
+            _ => rest.strip_prefix(':').is_some_and(is_valid_port),
+        };
+    }
+    let (host, opt_port) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+    {
+        return false;
+    }
+    match opt_port {
+        None => true,
+        Some(port) => is_valid_port(port),
+    }
+}
+
 /// An endpoint curl may use: HTTPS, or plain HTTP to this machine only.
 fn checked_endpoint(url: &str) -> Result<&str, String> {
-    if !url.chars().all(|c| c.is_ascii_graphic()) || url.contains('@') {
-        return Err("Endpoint contains spaces, control characters or user info".to_string());
+    if !url.chars().all(|c| c.is_ascii_graphic()) || url.contains('@') || url.contains('\\') {
+        return Err("Endpoint contains spaces, control characters, backslashes or user info".to_string());
+    }
+    if let Some(rest) = url.strip_prefix("https://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if is_valid_https_authority(authority) {
+            return Ok(url);
+        }
+        return Err("Endpoint must include a valid HTTPS host".to_string());
     }
     let loopback = ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"];
-    if url.starts_with("https://") || loopback.iter().any(|l| url.starts_with(l)) {
-        Ok(url)
-    } else {
-        Err("Endpoint must use HTTPS (plain HTTP only to localhost)".to_string())
+    if let Some(rest) = loopback.iter().find_map(|prefix| url.strip_prefix(prefix)) {
+        let port_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let port = &rest[..port_end];
+        if is_valid_port(port) {
+            return Ok(url);
+        }
+        return Err("Endpoint must include a valid localhost port".to_string());
     }
+    Err("Endpoint must use HTTPS (plain HTTP only to localhost)".to_string())
+}
+
+/// Normalizes an OpenAI-compatible base or chat-completions URL to `.../chat/completions`
+/// without doubling `/v1`, rejecting query/fragment strings and unsafe URLs.
+fn normalize_chat_endpoint(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("Omarchy Local model has an empty endpoint".to_string());
+    }
+    if trimmed.contains('?') || trimmed.contains('#') {
+        return Err("Omarchy Local endpoint must not contain query or fragment".to_string());
+    }
+    let path = trimmed
+        .split_once("://")
+        .and_then(|(_, after_scheme)| after_scheme.find('/').map(|idx| &after_scheme[idx..]))
+        .unwrap_or("");
+    let url = if path.ends_with("/chat/completions") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/chat/completions")
+    };
+    checked_endpoint(&url)?;
+    Ok(url)
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct OmarchyDirs {
+    pub state_primary: PathBuf,
+    pub state_fallback: Option<PathBuf>,
+    pub config_primary: PathBuf,
+    pub config_fallback: Option<PathBuf>,
+}
+
+impl OmarchyDirs {
+    pub(crate) fn from_env() -> Self {
+        let home_abs = std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute());
+        let state_primary = crate::paths::xdg_state_dir();
+        let state_fallback = home_abs
+            .as_ref()
+            .map(|h| h.join(".local/state"))
+            .filter(|fb| fb != &state_primary);
+        let config_primary = crate::paths::xdg_config_dir();
+        let config_fallback = home_abs
+            .as_ref()
+            .map(|h| h.join(".config"))
+            .filter(|fb| fb != &config_primary);
+        Self { state_primary, state_fallback, config_primary, config_fallback }
+    }
+}
+
+/// Reads `rel` under `primary` via `security::read_secure_file(path, max_bytes)`.
+/// Falls back to `fallback` ONLY on `ErrorKind::NotFound` (when `fallback != primary`).
+/// Symlinks (`ELOOP`), oversized files (`OutOfMemory`), non-regular files (`InvalidInput`),
+/// and permission errors fail closed and never fall back.
+/// Rejects non-absolute roots to defend against CWD hijacking when `$HOME` is unset.
+pub(crate) fn read_omarchy_file(
+    primary: &Path,
+    fallback: Option<&Path>,
+    rel: &str,
+    max_bytes: usize,
+) -> std::io::Result<Vec<u8>> {
+    if primary.is_absolute() {
+        match security::read_secure_file(&primary.join(rel), max_bytes) {
+            Ok(bytes) => return Ok(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if let Some(fb) = fallback
+        && fb != primary
+        && fb.is_absolute()
+    {
+        return security::read_secure_file(&fb.join(rel), max_bytes);
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not found"))
+}
+
+/// Validates a Tailscale remote host label against `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`.
+fn is_valid_remote_host(host: &str) -> bool {
+    let bytes = host.as_bytes();
+    if bytes.is_empty() || bytes.len() > 63 {
+        return false;
+    }
+    let is_alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    is_alnum(bytes[0])
+        && is_alnum(bytes[bytes.len() - 1])
+        && bytes.iter().all(|&b| is_alnum(b) || b == b'-')
+}
+
+fn is_valid_recipe(recipe: &str) -> bool {
+    !recipe.is_empty()
+        && recipe != "."
+        && recipe != ".."
+        && !recipe.contains('/')
+        && !recipe.contains('\\')
+        && recipe.chars().all(|c| c.is_ascii_graphic())
+}
+
+fn is_text_kind(obj: &serde_json::Map<String, Value>) -> bool {
+    match obj.get("kind") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(k)) => k == "text",
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OmarchyLocalModel {
+    /// Selection/display identifier: `<recipe>` (local) or `<host>/<recipe>` (remote)
+    id: String,
+    /// OpenAI JSON `"model"` field value (always `<recipe>`, never `<host>/<recipe>`)
+    recipe: String,
+    /// Normalized and validated `.../chat/completions` endpoint
+    endpoint: String,
+    /// `None` for local `agent-local/key`, `Some(host)` for `agent-local/remotes/<host>.key`
+    remote_host: Option<String>,
+}
+
+fn parse_status_json(bytes: &[u8]) -> (Option<String>, Vec<OmarchyLocalModel>) {
+    let Ok(Value::Object(root)) = serde_json::from_slice::<Value>(bytes) else {
+        return (None, Vec::new());
+    };
+    let last = root
+        .get("last")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let mut models = Vec::new();
+    if let Some(Value::Object(map)) = root.get("models") {
+        for (map_key, val) in map {
+            let Some(obj) = val.as_object() else { continue };
+            if obj.get("unit").and_then(Value::as_str) != Some("active")
+                || obj.get("sub_state").and_then(Value::as_str) != Some("running")
+                || !is_text_kind(obj)
+            {
+                continue;
+            }
+            let recipe = match obj.get("recipe") {
+                None | Some(Value::Null) => map_key.as_str(),
+                Some(Value::String(s)) if !s.is_empty() => s.as_str(),
+                _ => continue,
+            };
+            if !is_valid_recipe(recipe) {
+                continue;
+            }
+            let Some(raw_ep) = obj.get("endpoint").and_then(Value::as_str) else {
+                continue;
+            };
+            let Ok(endpoint) = normalize_chat_endpoint(raw_ep) else {
+                continue;
+            };
+            models.push(OmarchyLocalModel {
+                id: recipe.to_string(),
+                recipe: recipe.to_string(),
+                endpoint,
+                remote_host: None,
+            });
+        }
+    }
+    models.sort_by(|a, b| a.id.cmp(&b.id));
+    models.dedup_by(|a, b| a.id == b.id);
+    (last, models)
+}
+
+fn parse_network_json(bytes: &[u8]) -> Vec<OmarchyLocalModel> {
+    let Ok(Value::Object(root)) = serde_json::from_slice::<Value>(bytes) else {
+        return Vec::new();
+    };
+    let mut models = Vec::new();
+    if let Some(Value::Object(map)) = root.get("models") {
+        for (map_key, val) in map {
+            let Some(obj) = val.as_object() else { continue };
+            if obj.get("paired").and_then(Value::as_bool) != Some(true)
+                || obj.get("unit").and_then(Value::as_str) != Some("active")
+                || !is_text_kind(obj)
+            {
+                continue;
+            }
+            let is_online = match obj.get("offline") {
+                None | Some(Value::Null) => true,
+                Some(Value::String(s)) => s.is_empty(),
+                _ => false,
+            };
+            if !is_online {
+                continue;
+            }
+            let explicit_host = match obj.get("host") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.is_empty() => Some(s.as_str()),
+                _ => continue,
+            };
+            let explicit_recipe = match obj.get("recipe") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.is_empty() => Some(s.as_str()),
+                _ => continue,
+            };
+            let (host, recipe) = match map_key.split_once('/') {
+                Some((kh, kr)) => {
+                    if let Some(eh) = explicit_host
+                        && eh != kh
+                    {
+                        continue;
+                    }
+                    if let Some(er) = explicit_recipe
+                        && er != kr
+                    {
+                        continue;
+                    }
+                    (kh, kr)
+                }
+                None => match (explicit_host, explicit_recipe) {
+                    (Some(eh), Some(er)) if map_key == er => (eh, er),
+                    _ => continue,
+                },
+            };
+            if !is_valid_remote_host(host) || !is_valid_recipe(recipe) {
+                continue;
+            }
+            let Some(raw_ep) = obj.get("endpoint").and_then(Value::as_str) else {
+                continue;
+            };
+            let Ok(endpoint) = normalize_chat_endpoint(raw_ep) else {
+                continue;
+            };
+            models.push(OmarchyLocalModel {
+                id: format!("{host}/{recipe}"),
+                recipe: recipe.to_string(),
+                endpoint,
+                remote_host: Some(host.to_string()),
+            });
+        }
+    }
+    models.sort_by(|a, b| a.id.cmp(&b.id));
+    models.dedup_by(|a, b| a.id == b.id);
+    models
+}
+
+fn read_pinned_local_model_in(dirs: &OmarchyDirs) -> Option<String> {
+    let bytes = read_omarchy_file(
+        &dirs.config_primary,
+        dirs.config_fallback.as_deref(),
+        "omarchy/defaults/local-model",
+        OMARCHY_DEFAULT_MAX_BYTES,
+    )
+    .ok()?;
+    let pinned = String::from_utf8_lossy(&bytes).lines().next()?.trim().to_string();
+    (!pinned.is_empty()).then_some(pinned)
+}
+
+fn load_omarchy_local_models_ordered_in(dirs: &OmarchyDirs) -> Vec<OmarchyLocalModel> {
+    let (status_last, mut local_models) = match read_omarchy_file(
+        &dirs.state_primary,
+        dirs.state_fallback.as_deref(),
+        "omarchy/agent-local/status.json",
+        OMARCHY_STATE_MAX_BYTES,
+    ) {
+        Ok(bytes) => parse_status_json(&bytes),
+        Err(_) => (None, Vec::new()),
+    };
+
+    let mut remote_models = match read_omarchy_file(
+        &dirs.state_primary,
+        dirs.state_fallback.as_deref(),
+        "omarchy/agent-local/network.json",
+        OMARCHY_STATE_MAX_BYTES,
+    ) {
+        Ok(bytes) => parse_network_json(&bytes),
+        Err(_) => Vec::new(),
+    };
+
+    let pinned = read_pinned_local_model_in(dirs);
+    let mut ordered = Vec::with_capacity(local_models.len() + remote_models.len());
+
+    if let Some(ref pin) = pinned {
+        if let Some(pos) = local_models.iter().position(|m| m.id == *pin) {
+            ordered.push(local_models.remove(pos));
+        } else if let Some(pos) = remote_models.iter().position(|m| m.id == *pin) {
+            ordered.push(remote_models.remove(pos));
+        }
+    }
+
+    if let Some(ref last) = status_last
+        && let Some(pos) = local_models.iter().position(|m| m.id == *last)
+    {
+        ordered.push(local_models.remove(pos));
+    }
+
+    ordered.extend(local_models);
+    ordered.extend(remote_models);
+    ordered
+}
+
+fn read_optional_key_file(
+    config_primary: &Path,
+    config_fallback: Option<&Path>,
+    rel: &str,
+) -> Result<Option<String>, String> {
+    match read_omarchy_file(config_primary, config_fallback, rel, OMARCHY_KEY_MAX_BYTES) {
+        Ok(bytes) => {
+            let text = String::from_utf8(bytes)
+                .map_err(|_| format!("Invalid UTF-8 in Omarchy Local key file ({rel})"))?;
+            let key = text.trim();
+            if !valid_key(key) {
+                return Err(format!("Invalid Omarchy Local API key in {rel}"));
+            }
+            Ok(Some(key.to_string()))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Cannot read Omarchy Local key file ({rel}): {e}")),
+    }
+}
+
+fn read_omarchy_local_key_in(
+    dirs: &OmarchyDirs,
+    remote_host: Option<&str>,
+) -> Result<Option<String>, String> {
+    let rel = match remote_host {
+        None => "omarchy/agent-local/key".to_string(),
+        Some(host) => {
+            if !is_valid_remote_host(host) {
+                return Err("Invalid Omarchy Local remote host name".to_string());
+            }
+            format!("omarchy/agent-local/remotes/{host}.key")
+        }
+    };
+    read_optional_key_file(&dirs.config_primary, dirs.config_fallback.as_deref(), &rel)
+}
+
+pub(crate) fn omarchy_local_models_in(dirs: &OmarchyDirs) -> Vec<String> {
+    load_omarchy_local_models_ordered_in(dirs)
+        .into_iter()
+        .map(|m| m.id)
+        .collect()
+}
+
+/// Ready text models managed by Omarchy Local (local `status.json` and paired Tailscale `network.json`),
+/// ordered by priority: `defaults/local-model`, `status.json.last`, sorted local, sorted remote.
+pub fn omarchy_local_models() -> Vec<String> {
+    omarchy_local_models_in(&OmarchyDirs::from_env())
+}
+
+pub(crate) fn resolve_omarchy_local_with_choice_in(
+    dirs: &OmarchyDirs,
+    explicit_model: Option<&str>,
+    saved_model: Option<&str>,
+    saved_endpoint: Option<&str>,
+) -> Result<Target, String> {
+    let ordered = load_omarchy_local_models_ordered_in(dirs);
+    let explicit_req = explicit_model.map(str::trim).filter(|s| !s.is_empty());
+    let saved_req = saved_model.map(str::trim).filter(|s| !s.is_empty());
+
+    let chosen = if let Some(req) = explicit_req {
+        ordered
+            .into_iter()
+            .find(|m| m.id == req)
+            .ok_or_else(|| format!("Omarchy Local model '{req}' is not running"))?
+    } else if let Some(saved) = saved_req {
+        if let Some(pos) = ordered.iter().position(|m| m.id == saved) {
+            ordered.into_iter().nth(pos).unwrap()
+        } else {
+            ordered.into_iter().next().ok_or_else(|| {
+                "No running Omarchy Local text model found. Start one with omarchy-local-ai."
+                    .to_string()
+            })?
+        }
+    } else {
+        ordered.into_iter().next().ok_or_else(|| {
+            "No running Omarchy Local text model found. Start one with omarchy-local-ai."
+                .to_string()
+        })?
+    };
+
+    let mut key = read_omarchy_local_key_in(dirs, chosen.remote_host.as_deref())?;
+    let mut endpoint = chosen.endpoint;
+    checked_endpoint(&endpoint)?;
+
+    let apply_saved_endpoint = match explicit_req {
+        None => true,
+        Some(req) => saved_req == Some(req),
+    };
+    if apply_saved_endpoint
+        && let Some(ep) = saved_endpoint.map(str::trim).filter(|s| !s.is_empty())
+    {
+        let override_ep = normalize_chat_endpoint(ep)?;
+        if override_ep != endpoint {
+            key = None;
+            endpoint = override_ep;
+        }
+    }
+
+    Ok(Target {
+        provider: find("omarchy-local").expect("omarchy-local provider registered"),
+        model: chosen.recipe,
+        endpoint,
+        key,
+    })
+}
+
+pub(crate) fn resolve_omarchy_local_in(
+    dirs: &OmarchyDirs,
+    requested_model: Option<&str>,
+) -> Result<Target, String> {
+    resolve_omarchy_local_with_choice_in(dirs, requested_model, None, None)
+}
+
+/// Resolves an Omarchy Local text model (local or paired Tailscale remote) into a `Target`.
+pub fn resolve_omarchy_local(requested_model: Option<&str>) -> Result<Target, String> {
+    resolve_omarchy_local_in(&OmarchyDirs::from_env(), requested_model)
+}
+
+fn build_curl_request(
+    url: &str,
+    headers: &[String],
+    body: Option<&Path>,
+    timeout: Duration,
+) -> Result<(std::process::Command, String), String> {
+    let url = checked_endpoint(url)?;
+    let mut cmd = secure_command("curl");
+    cmd.args([
+        "-sS",
+        "-g",
+        "--max-time",
+        &timeout.as_secs().to_string(),
+        "-w",
+        "\n%{http_code}",
+        "-K",
+        "-",
+    ]);
+    if let Some(body) = body {
+        cmd.args(["-X", "POST", "--data-binary"])
+            .arg(format!("@{}", body.display()));
+    }
+    cmd.args(["--", url]);
+    let mut config = String::new();
+    for h in headers {
+        let escaped = security::escape_curl_config_value(h)?;
+        config.push_str(&format!("header = \"{escaped}\"\n"));
+    }
+    Ok((cmd, config))
 }
 
 /// Runs curl with headers on stdin and an optional body file; returns `(http_status, body)`.
 fn curl_with_status(
     url: &str,
     headers: &[String],
-    body: Option<&std::path::Path>,
+    body: Option<&Path>,
     timeout: Duration,
 ) -> Result<(u16, Value), (Option<u16>, String)> {
-    let url = checked_endpoint(url).map_err(|e| (None, e))?;
-    let mut cmd = secure_command("curl");
-    cmd.args(["-sS", "--max-time", &timeout.as_secs().to_string(), "-w", "\n%{http_code}", "-K", "-"]);
-    if let Some(body) = body {
-        cmd.args(["-X", "POST", "--data-binary"]).arg(format!("@{}", body.display()));
-    }
-    cmd.args(["--", url]);
-    let mut config = String::new();
-    for h in headers {
-        let escaped = security::escape_curl_config_value(h).map_err(|e| (None, e))?;
-        config.push_str(&format!("header = \"{escaped}\"\n"));
-    }
+    let (cmd, config) = build_curl_request(url, headers, body, timeout).map_err(|e| (None, e))?;
     let (code, out, err) = run_bounded_command_with_stdin(cmd, timeout + Duration::from_secs(5), Some(config.as_bytes()))
         .map_err(|e| (None, format!("Cannot run curl: {e}")))?;
     if code != 0 {
@@ -202,10 +697,14 @@ fn curl(url: &str, headers: &[String], body: Option<&std::path::Path>, timeout: 
         .map_err(|(_, e)| e)
 }
 
-/// Models a local server offers (`GET /v1/models`); None when it is not running.
+/// Models a local server offers (`GET /v1/models` or Omarchy state files); None when not running.
 pub fn local_models(p: &Provider) -> Option<Vec<String>> {
     if p.wire == Wire::Agent {
         return super::agent::available().map(|(agent, _)| vec![agent]);
+    }
+    if p.id == "omarchy-local" {
+        let models = omarchy_local_models();
+        return (!models.is_empty()).then_some(models);
     }
     let url = p.endpoint.replace("/chat/completions", "/models");
     let v = curl(&url, &[], None, Duration::from_secs(3)).ok()?;
@@ -247,9 +746,9 @@ pub fn status() -> Vec<ProviderStatus> {
 }
 
 /// Connects to the AI set up on this machine: the saved local choice when it still
-/// answers, else Omarchy's default agent, else Ollama, else LM Studio. A local server's
-/// first model is used unless the saved choice names one it offers. The result is
-/// saved as the choice.
+/// answers, else Omarchy's default agent, else Omarchy Local, else Ollama, else LM Studio.
+/// A local server's first model is used unless the saved choice names one it offers.
+/// The result is saved as the choice.
 pub fn connect_local() -> Result<Choice, String> {
     let saved = load_choice();
     let mut order: Vec<&'static Provider> = PROVIDERS.iter().filter(|p| p.local).collect();
@@ -267,7 +766,7 @@ pub fn connect_local() -> Result<Choice, String> {
         save_choice(&choice)?;
         return Ok(choice);
     }
-    Err("No local AI found. Pick an agent with omarchy-default-agent (claude or codex), or start Ollama or the LM Studio server with a vision model.".to_string())
+    Err("No local AI found. Pick an agent with omarchy-default-agent (claude, codex, or local), start a model with Omarchy Local, or start Ollama or the LM Studio server with a vision model.".to_string())
 }
 
 /// A request resolved to a provider, model, endpoint and key.
@@ -288,9 +787,28 @@ pub fn resolve(provider: Option<&str>, model: Option<&str>) -> Result<Target, St
         None => PROVIDERS
             .iter()
             .find(|p| if p.local { local_models(p).is_some_and(|m| !m.is_empty()) } else { api_key(p).is_some() })
-            .ok_or("No AI provider is set up. Store a key with `omastudio ai key <provider>` or start Ollama or LM Studio.")?,
+            .ok_or("No AI provider is set up. Store a key with `omastudio ai key <provider>` or start Omarchy Local, Ollama or LM Studio.")?,
     };
     let same = saved.provider == p.id;
+    if p.id == "omarchy-local" {
+        return resolve_omarchy_local_with_choice_in(
+            &OmarchyDirs::from_env(),
+            model,
+            same.then_some(saved.model.as_str()),
+            if same { saved.endpoint.as_deref() } else { None },
+        );
+    }
+    if p.wire == Wire::Agent {
+        let Some((agent_name, _)) = super::agent::available() else {
+            return Err(super::agent::unavailable_error());
+        };
+        return Ok(Target {
+            provider: p,
+            model: agent_name,
+            endpoint: String::new(),
+            key: None,
+        });
+    }
     let mut model = model
         .map(String::from)
         .or_else(|| (same && !saved.model.is_empty()).then(|| saved.model.clone()))
@@ -470,5 +988,1148 @@ mod tests {
         });
         downgrade_openai_response_format(&mut req);
         assert_eq!(req["response_format"], json!({ "type": "json_object" }));
+    }
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "omastudio_provider_test_{}_{}_{}",
+                label,
+                std::process::id(),
+                n
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+
+        fn write(&self, rel: &str, data: &[u8]) -> PathBuf {
+            let full = self.0.join(rel);
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(&full, data).unwrap();
+            full
+        }
+
+        fn dirs(&self) -> OmarchyDirs {
+            OmarchyDirs {
+                state_primary: self.0.join("xdg_state"),
+                state_fallback: Some(self.0.join("home/.local/state")),
+                config_primary: self.0.join("xdg_config"),
+                config_fallback: Some(self.0.join("home/.config")),
+            }
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn omarchy_local_provider_registration_and_connect_local_order() {
+        let p = find("omarchy-local").expect("omarchy-local must be registered");
+        assert_eq!(p.name, "Omarchy Local");
+        assert_eq!(p.wire, Wire::OpenAi);
+        assert!(p.local);
+        assert_eq!(p.endpoint, "");
+        assert_eq!(p.key_env, None);
+
+        let base_order: Vec<&str> = PROVIDERS.iter().filter(|p| p.local).map(|p| p.id).collect();
+        assert_eq!(base_order, vec!["omarchy", "omarchy-local", "ollama", "lmstudio"]);
+
+        // Simulate connect_local() stable sort with saved provider = ollama
+        let mut with_saved: Vec<&Provider> = PROVIDERS.iter().filter(|p| p.local).collect();
+        with_saved.sort_by_key(|p| p.id != "ollama");
+        let saved_ids: Vec<&str> = with_saved.into_iter().map(|p| p.id).collect();
+        assert_eq!(saved_ids, vec!["ollama", "omarchy", "omarchy-local", "lmstudio"]);
+    }
+
+    #[test]
+    fn remote_host_validation_matches_dns_label_regex() {
+        assert!(is_valid_remote_host("a"));
+        assert!(is_valid_remote_host("0"));
+        assert!(is_valid_remote_host("ab"));
+        assert!(is_valid_remote_host("spark-01"));
+        assert!(is_valid_remote_host(&"a".repeat(63)));
+        assert!(is_valid_remote_host(&format!("a{}z", "-".repeat(61))));
+
+        assert!(!is_valid_remote_host(""));
+        assert!(!is_valid_remote_host("-"));
+        assert!(!is_valid_remote_host("-spark"));
+        assert!(!is_valid_remote_host("spark-"));
+        assert!(!is_valid_remote_host(&"a".repeat(64)));
+        assert!(!is_valid_remote_host("Spark"));
+        assert!(!is_valid_remote_host("spark.ts.net"));
+        assert!(!is_valid_remote_host("../key"));
+        assert!(!is_valid_remote_host("a/b"));
+        assert!(!is_valid_remote_host("a_b"));
+        assert!(!is_valid_remote_host("spärk"));
+    }
+
+    #[test]
+    fn endpoint_normalization_and_validation() {
+        assert_eq!(
+            normalize_chat_endpoint("http://127.0.0.1:11435/v1").unwrap(),
+            "http://127.0.0.1:11435/v1/chat/completions"
+        );
+        assert_eq!(
+            normalize_chat_endpoint("http://127.0.0.1:11435/v1/").unwrap(),
+            "http://127.0.0.1:11435/v1/chat/completions"
+        );
+        assert_eq!(
+            normalize_chat_endpoint("http://127.0.0.1:11435/v1/chat/completions").unwrap(),
+            "http://127.0.0.1:11435/v1/chat/completions"
+        );
+        assert_eq!(
+            normalize_chat_endpoint("http://127.0.0.1:11435/v1/chat/completions/").unwrap(),
+            "http://127.0.0.1:11435/v1/chat/completions"
+        );
+        assert_eq!(
+            normalize_chat_endpoint("http://[::1]:11435/v1").unwrap(),
+            "http://[::1]:11435/v1/chat/completions"
+        );
+        assert_eq!(
+            normalize_chat_endpoint("https://spark.tail12345.ts.net/local-ai/qwen/v1").unwrap(),
+            "https://spark.tail12345.ts.net/local-ai/qwen/v1/chat/completions"
+        );
+        assert_eq!(
+            normalize_chat_endpoint("https://spark.tail123.ts.net/chat/completions").unwrap(),
+            "https://spark.tail123.ts.net/chat/completions"
+        );
+        assert_eq!(
+            normalize_chat_endpoint("https://[::1]:8443/v1").unwrap(),
+            "https://[::1]:8443/v1/chat/completions"
+        );
+        assert_eq!(
+            normalize_chat_endpoint("https://[::1]/v1").unwrap(),
+            "https://[::1]/v1/chat/completions"
+        );
+        // Authority "chat" + path "/completions" must NOT match "/chat/completions"
+        assert_eq!(
+            normalize_chat_endpoint("https://chat/completions").unwrap(),
+            "https://chat/completions/chat/completions"
+        );
+
+        assert!(checked_endpoint("https://spark.tail12345.ts.net/local-ai/qwen/v1").is_ok());
+        assert!(checked_endpoint("https://[::1]:8443/v1").is_ok());
+        assert!(checked_endpoint("http://[::1]:11435/v1").is_ok());
+
+        for bad in [
+            "",
+            "///",
+            "http://192.168.1.50:11435/v1",
+            "file:///etc/passwd",
+            "http://localhost.evil.com/v1",
+            "http://localhost:abc/v1",
+            "http://localhost:80.evil.com/v1",
+            "http://127.0.0.1:/v1",
+            "http://127.0.0.1:0/v1",
+            "http://127.0.0.1:65536/v1",
+            "https:///v1",
+            "https://:443/v1",
+            "https://",
+            "https://user@spark.ts.net/v1",
+            "https://spark.ts.net/v 1",
+            "https://\\evil.com/v1",
+            "https://evil.com:abc/v1",
+            "https://evil.com:0/v1",
+            "https://evil.com:65536/v1",
+            "https://evil.com:/v1",
+            "https://evil.com:443:80/v1",
+            "https://.evil.com/v1",
+            "https://evil.com./v1",
+            "https://evil..com/v1",
+            "https://[bad]/v1",
+            "https://[::1]:0/v1",
+            "https://[::1]:65536/v1",
+            "https://[::1/v1",
+            "https://[::1]extra/v1",
+            "http://127.0.0.1:11435/v1\\bad",
+        ] {
+            assert!(
+                normalize_chat_endpoint(bad).is_err(),
+                "expected endpoint to be rejected: {bad}"
+            );
+            assert!(
+                checked_endpoint(bad).is_err(),
+                "expected checked_endpoint to reject: {bad}"
+            );
+        }
+
+        for bad_norm in [
+            "https://spark.ts.net/v1?x=1",
+            "https://spark.ts.net/v1#frag",
+        ] {
+            assert!(
+                normalize_chat_endpoint(bad_norm).is_err(),
+                "expected normalize_chat_endpoint to reject query/fragment: {bad_norm}"
+            );
+        }
+    }
+
+    #[test]
+    fn recipe_validation_rejects_dots_and_slashes() {
+        assert!(is_valid_recipe("qwen3.8-27b"));
+        assert!(is_valid_recipe("llama-3.2:latest"));
+        assert!(is_valid_recipe("a..b"));
+
+        for bad in ["", ".", "..", "a/b", "a\\b", "has space", "line\nbreak"] {
+            assert!(
+                !is_valid_recipe(bad),
+                "expected recipe to be rejected: {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn omarchy_local_filters_kind_and_readiness_for_status_and_network() {
+        let tmp = TestDir::new("filter");
+        let status = json!({
+            "models": {
+                "qwen-text": {
+                    "recipe": "qwen-text",
+                    "kind": "text",
+                    "unit": "active",
+                    "sub_state": "running",
+                    "endpoint": "http://127.0.0.1:11435/v1"
+                },
+                "legacy-no-kind": {
+                    "recipe": "legacy-no-kind",
+                    "unit": "active",
+                    "sub_state": "running",
+                    "endpoint": "http://127.0.0.1:11436/v1"
+                },
+                "flux-image": {
+                    "recipe": "flux-image",
+                    "kind": "image",
+                    "unit": "active",
+                    "sub_state": "running",
+                    "endpoint": "http://127.0.0.1:11437/v1"
+                },
+                "wan-video": {
+                    "recipe": "wan-video",
+                    "kind": "video",
+                    "unit": "active",
+                    "sub_state": "running",
+                    "endpoint": "http://127.0.0.1:11438/v1"
+                },
+                "ace-music": {
+                    "recipe": "ace-music",
+                    "kind": "music",
+                    "unit": "active",
+                    "sub_state": "running",
+                    "endpoint": "http://127.0.0.1:11439/v1"
+                },
+                "starting-model": {
+                    "recipe": "starting-model",
+                    "kind": "text",
+                    "unit": "active",
+                    "sub_state": "start-pre",
+                    "endpoint": "http://127.0.0.1:11440/v1"
+                },
+                "inactive-model": {
+                    "recipe": "inactive-model",
+                    "kind": "text",
+                    "unit": "inactive",
+                    "sub_state": "dead",
+                    "endpoint": "http://127.0.0.1:11441/v1"
+                },
+                "installing-nulls": {
+                    "recipe": "installing-nulls",
+                    "kind": "text",
+                    "unit": "activating",
+                    "sub_state": null,
+                    "endpoint": null,
+                    "port": null
+                }
+            }
+        });
+        let network = json!({
+            "models": {
+                "spark/qwen3-27b": {
+                    "host": "spark",
+                    "recipe": "qwen3-27b",
+                    "kind": "text",
+                    "paired": true,
+                    "offline": "",
+                    "unit": "active",
+                    "endpoint": "https://spark.tail12345.ts.net/local-ai/qwen3-27b/v1"
+                },
+                "node2/nokind-model": {
+                    "host": "node2",
+                    "recipe": "nokind-model",
+                    "paired": true,
+                    "unit": "active",
+                    "endpoint": "https://node2.tail12345.ts.net/local-ai/nokind/v1"
+                },
+                "spark/unpaired": {
+                    "host": "spark",
+                    "recipe": "unpaired",
+                    "kind": "text",
+                    "paired": false,
+                    "offline": "",
+                    "unit": "active",
+                    "endpoint": "https://spark.tail12345.ts.net/local-ai/unpaired/v1"
+                },
+                "spark/is-offline": {
+                    "host": "spark",
+                    "recipe": "is-offline",
+                    "kind": "text",
+                    "paired": true,
+                    "offline": "offline",
+                    "unit": "active",
+                    "endpoint": "https://spark.tail12345.ts.net/local-ai/off/v1"
+                },
+                "spark/unreachable": {
+                    "host": "spark",
+                    "recipe": "unreachable",
+                    "kind": "text",
+                    "paired": true,
+                    "offline": "unreachable",
+                    "unit": "active",
+                    "endpoint": "https://spark.tail12345.ts.net/local-ai/unreach/v1"
+                },
+                "spark/stopped": {
+                    "host": "spark",
+                    "recipe": "stopped",
+                    "kind": "text",
+                    "paired": true,
+                    "offline": "",
+                    "unit": "inactive",
+                    "endpoint": "https://spark.tail12345.ts.net/local-ai/stopped/v1"
+                },
+                "spark/flux": {
+                    "host": "spark",
+                    "recipe": "flux",
+                    "kind": "image",
+                    "paired": true,
+                    "offline": "",
+                    "unit": "active",
+                    "endpoint": "https://spark.tail12345.ts.net/local-ai/flux/v1"
+                },
+                "../evil/pwn": {
+                    "host": "../evil",
+                    "recipe": "pwn",
+                    "kind": "text",
+                    "paired": true,
+                    "offline": "",
+                    "unit": "active",
+                    "endpoint": "https://evil.ts.net/v1"
+                },
+                "BadHost/qwen": {
+                    "host": "BadHost",
+                    "recipe": "qwen",
+                    "kind": "text",
+                    "paired": true,
+                    "offline": "",
+                    "unit": "active",
+                    "endpoint": "https://bad.ts.net/v1"
+                },
+                "spark/mismatch": {
+                    "host": "other",
+                    "recipe": "mismatch",
+                    "kind": "text",
+                    "paired": true,
+                    "offline": "",
+                    "unit": "active",
+                    "endpoint": "https://spark.ts.net/v1"
+                },
+                "spark/plain-http": {
+                    "host": "spark",
+                    "recipe": "plain-http",
+                    "kind": "text",
+                    "paired": true,
+                    "offline": "",
+                    "unit": "active",
+                    "endpoint": "http://192.168.1.50:11435/v1"
+                }
+            }
+        });
+        tmp.write("xdg_state/omarchy/agent-local/status.json", status.to_string().as_bytes());
+        tmp.write("xdg_state/omarchy/agent-local/network.json", network.to_string().as_bytes());
+
+        let models = omarchy_local_models_in(&tmp.dirs());
+        assert_eq!(
+            models,
+            vec!["legacy-no-kind", "qwen-text", "node2/nokind-model", "spark/qwen3-27b"]
+        );
+    }
+
+    #[test]
+    fn omarchy_local_corrupt_or_missing_file_isolation() {
+        let tmp = TestDir::new("corrupt");
+        let valid_network = json!({
+            "models": {
+                "spark/qwen": {
+                    "host": "spark",
+                    "recipe": "qwen",
+                    "kind": "text",
+                    "paired": true,
+                    "offline": "",
+                    "unit": "active",
+                    "endpoint": "https://spark.tail12345.ts.net/local-ai/qwen/v1"
+                }
+            }
+        });
+        let valid_status = json!({
+            "models": {
+                "gemma": {
+                    "recipe": "gemma",
+                    "kind": "text",
+                    "unit": "active",
+                    "sub_state": "running",
+                    "endpoint": "http://127.0.0.1:11435/v1"
+                }
+            }
+        });
+
+        // Corrupt status.json + valid network.json
+        tmp.write("xdg_state/omarchy/agent-local/status.json", b"{not json");
+        tmp.write("xdg_state/omarchy/agent-local/network.json", valid_network.to_string().as_bytes());
+        assert_eq!(omarchy_local_models_in(&tmp.dirs()), vec!["spark/qwen"]);
+
+        // Valid status.json + corrupt network.json
+        tmp.write("xdg_state/omarchy/agent-local/status.json", valid_status.to_string().as_bytes());
+        tmp.write("xdg_state/omarchy/agent-local/network.json", b"[broken");
+        assert_eq!(omarchy_local_models_in(&tmp.dirs()), vec!["gemma"]);
+
+        // Both corrupt
+        tmp.write("xdg_state/omarchy/agent-local/status.json", b"nope");
+        assert!(omarchy_local_models_in(&tmp.dirs()).is_empty());
+    }
+
+    #[test]
+    fn omarchy_local_xdg_to_home_fallback_and_mixed_split() {
+        let tmp = TestDir::new("xdg_fallback");
+        let status = json!({
+            "models": {
+                "xdg-local": {
+                    "recipe": "xdg-local",
+                    "kind": "text",
+                    "unit": "active",
+                    "sub_state": "running",
+                    "endpoint": "http://127.0.0.1:11435/v1"
+                }
+            }
+        });
+        let network = json!({
+            "models": {
+                "spark/home-remote": {
+                    "host": "spark",
+                    "recipe": "home-remote",
+                    "kind": "text",
+                    "paired": true,
+                    "offline": "",
+                    "unit": "active",
+                    "endpoint": "https://spark.tail12345.ts.net/local-ai/qwen/v1"
+                }
+            }
+        });
+        // Mixed split: status.json in XDG, network.json in HOME
+        tmp.write("xdg_state/omarchy/agent-local/status.json", status.to_string().as_bytes());
+        tmp.write("home/.local/state/omarchy/agent-local/network.json", network.to_string().as_bytes());
+        assert_eq!(
+            omarchy_local_models_in(&tmp.dirs()),
+            vec!["xdg-local", "spark/home-remote"]
+        );
+
+        // Symlink in XDG must NOT fall back to HOME
+        let home_status = json!({
+            "models": {
+                "home-local": {
+                    "recipe": "home-local",
+                    "kind": "text",
+                    "unit": "active",
+                    "sub_state": "running",
+                    "endpoint": "http://127.0.0.1:11436/v1"
+                }
+            }
+        });
+        let home_status_path = tmp.write(
+            "home/.local/state/omarchy/agent-local/status.json",
+            home_status.to_string().as_bytes(),
+        );
+        let xdg_status_path = tmp.path().join("xdg_state/omarchy/agent-local/status.json");
+        std::fs::remove_file(&xdg_status_path).unwrap();
+        std::os::unix::fs::symlink(&home_status_path, &xdg_status_path).unwrap();
+        assert_eq!(omarchy_local_models_in(&tmp.dirs()), vec!["spark/home-remote"]);
+
+        // Oversized (> 256 KiB) in XDG must NOT fall back to HOME
+        std::fs::remove_file(&xdg_status_path).unwrap();
+        let big = vec![b' '; OMARCHY_STATE_MAX_BYTES + 16];
+        std::fs::write(&xdg_status_path, &big).unwrap();
+        assert_eq!(omarchy_local_models_in(&tmp.dirs()), vec!["spark/home-remote"]);
+
+        // Removing XDG status.json cleanly falls back to HOME status.json
+        std::fs::remove_file(&xdg_status_path).unwrap();
+        assert_eq!(
+            omarchy_local_models_in(&tmp.dirs()),
+            vec!["home-local", "spark/home-remote"]
+        );
+    }
+
+    #[test]
+    fn omarchy_local_selection_priority_and_explicit_override() {
+        let tmp = TestDir::new("priority");
+        let status = json!({
+            "last": "beta-local",
+            "models": {
+                "alpha-local": {
+                    "recipe": "alpha-local",
+                    "kind": "text",
+                    "unit": "active",
+                    "sub_state": "running",
+                    "endpoint": "http://127.0.0.1:11435/v1"
+                },
+                "beta-local": {
+                    "recipe": "beta-local",
+                    "kind": "text",
+                    "unit": "active",
+                    "sub_state": "running",
+                    "endpoint": "http://127.0.0.1:11436/v1"
+                }
+            }
+        });
+        let network = json!({
+            "models": {
+                "zeta/z-model": {
+                    "host": "zeta",
+                    "recipe": "z-model",
+                    "kind": "text",
+                    "paired": true,
+                    "offline": "",
+                    "unit": "active",
+                    "endpoint": "https://zeta.tail12345.ts.net/local-ai/z-model/v1"
+                },
+                "alpha-host/r-model": {
+                    "host": "alpha-host",
+                    "recipe": "r-model",
+                    "kind": "text",
+                    "paired": true,
+                    "offline": "",
+                    "unit": "active",
+                    "endpoint": "https://alpha.tail12345.ts.net/local-ai/r-model/v1"
+                }
+            }
+        });
+        tmp.write("xdg_state/omarchy/agent-local/status.json", status.to_string().as_bytes());
+        tmp.write("xdg_state/omarchy/agent-local/network.json", network.to_string().as_bytes());
+
+        // Without pinned default: last -> remaining sorted local -> sorted remote
+        assert_eq!(
+            omarchy_local_models_in(&tmp.dirs()),
+            vec!["beta-local", "alpha-local", "alpha-host/r-model", "zeta/z-model"]
+        );
+        let t = resolve_omarchy_local_in(&tmp.dirs(), None).unwrap();
+        assert_eq!(t.model, "beta-local");
+
+        // Pinned remote in HOME fallback wins over status.last
+        tmp.write("home/.config/omarchy/defaults/local-model", b"zeta/z-model\n");
+        assert_eq!(
+            omarchy_local_models_in(&tmp.dirs()),
+            vec!["zeta/z-model", "beta-local", "alpha-local", "alpha-host/r-model"]
+        );
+        let t_remote = resolve_omarchy_local_in(&tmp.dirs(), None).unwrap();
+        // Target.model MUST be recipe, never <host>/<recipe>
+        assert_eq!(t_remote.model, "z-model");
+        assert_eq!(
+            t_remote.endpoint,
+            "https://zeta.tail12345.ts.net/local-ai/z-model/v1/chat/completions"
+        );
+
+        // Explicit requested model overrides pinned default
+        let t_explicit = resolve_omarchy_local_in(&tmp.dirs(), Some("alpha-local")).unwrap();
+        assert_eq!(t_explicit.model, "alpha-local");
+
+        // Explicit missing model MUST fail rather than falling back
+        assert!(resolve_omarchy_local_in(&tmp.dirs(), Some("does-not-exist")).is_err());
+
+        // Stale pinned default falls through cleanly to status.last -> first local -> first remote
+        tmp.write("xdg_config/omarchy/defaults/local-model", b"stopped-model\n");
+        let t_fallthrough = resolve_omarchy_local_in(&tmp.dirs(), None).unwrap();
+        assert_eq!(t_fallthrough.model, "beta-local");
+
+        // Remove status.json: first sorted remote wins
+        std::fs::remove_file(tmp.path().join("xdg_state/omarchy/agent-local/status.json")).unwrap();
+        let t_only_remote = resolve_omarchy_local_in(&tmp.dirs(), None).unwrap();
+        assert_eq!(t_only_remote.model, "r-model");
+    }
+
+    #[test]
+    fn omarchy_local_auth_keys_local_vs_remote_and_fail_closed() {
+        let tmp = TestDir::new("keys");
+        let status = json!({
+            "models": {
+                "qwen": {
+                    "recipe": "qwen",
+                    "kind": "text",
+                    "unit": "active",
+                    "sub_state": "running",
+                    "endpoint": "http://127.0.0.1:11435/v1"
+                }
+            }
+        });
+        let network = json!({
+            "models": {
+                "spark/remote-qwen": {
+                    "host": "spark",
+                    "recipe": "remote-qwen",
+                    "kind": "text",
+                    "paired": true,
+                    "offline": "",
+                    "unit": "active",
+                    "endpoint": "https://spark.tail12345.ts.net/local-ai/qwen/v1"
+                }
+            }
+        });
+        tmp.write("xdg_state/omarchy/agent-local/status.json", status.to_string().as_bytes());
+        tmp.write("xdg_state/omarchy/agent-local/network.json", network.to_string().as_bytes());
+
+        // Absent optional keys return None
+        let t_none = resolve_omarchy_local_in(&tmp.dirs(), Some("qwen")).unwrap();
+        assert_eq!(t_none.key, None);
+
+        // Local key in HOME fallback (with trailing newline)
+        let local_key_path = tmp.write("home/.config/omarchy/agent-local/key", b"local-secret-123\n");
+        let t_local = resolve_omarchy_local_in(&tmp.dirs(), Some("qwen")).unwrap();
+        assert_eq!(t_local.key.as_deref(), Some("local-secret-123"));
+
+        // Remote model with missing remote key MUST NOT fall back to local key!
+        let t_remote_none = resolve_omarchy_local_in(&tmp.dirs(), Some("spark/remote-qwen")).unwrap();
+        assert_eq!(t_remote_none.key, None);
+
+        // Remote per-host key in XDG
+        tmp.write("xdg_config/omarchy/agent-local/remotes/spark.key", b"remote-spark-999\r\n");
+        let t_remote = resolve_omarchy_local_in(&tmp.dirs(), Some("spark/remote-qwen")).unwrap();
+        assert_eq!(t_remote.key.as_deref(), Some("remote-spark-999"));
+
+        // Fail closed on symlink in XDG (must NOT fall back to HOME!)
+        let xdg_key_path = tmp.path().join("xdg_config/omarchy/agent-local/key");
+        std::fs::create_dir_all(xdg_key_path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&local_key_path, &xdg_key_path).unwrap();
+        assert!(resolve_omarchy_local_in(&tmp.dirs(), Some("qwen")).is_err());
+        std::fs::remove_file(&xdg_key_path).unwrap();
+
+        // Fail closed on oversized (> 512 B)
+        std::fs::write(&xdg_key_path, "k".repeat(513)).unwrap();
+        assert!(resolve_omarchy_local_in(&tmp.dirs(), Some("qwen")).is_err());
+
+        // Fail closed on empty file
+        std::fs::write(&xdg_key_path, b"   \n").unwrap();
+        assert!(resolve_omarchy_local_in(&tmp.dirs(), Some("qwen")).is_err());
+
+        // Fail closed on invalid chars (quote / backslash / embedded newline) without leaking secret
+        std::fs::write(&xdg_key_path, b"bad\"secret-leak-token").unwrap();
+        let err = resolve_omarchy_local_in(&tmp.dirs(), Some("qwen")).err().unwrap();
+        assert!(!err.contains("secret-leak-token"), "error must never echo key bytes: {err}");
+
+        std::fs::write(&xdg_key_path, b"line1\nline2").unwrap();
+        assert!(resolve_omarchy_local_in(&tmp.dirs(), Some("qwen")).is_err());
+
+        std::fs::write(&xdg_key_path, b"bad\\slash").unwrap();
+        assert!(resolve_omarchy_local_in(&tmp.dirs(), Some("qwen")).is_err());
+
+        // Fail closed on directory at key path
+        std::fs::remove_file(&xdg_key_path).unwrap();
+        std::fs::create_dir_all(&xdg_key_path).unwrap();
+        assert!(resolve_omarchy_local_in(&tmp.dirs(), Some("qwen")).is_err());
+    }
+
+    #[test]
+    fn curl_request_never_puts_bearer_key_in_argv_or_env() {
+        let secret = "super-secret-bearer-token-xyz987";
+        let headers = vec![
+            "Content-Type: application/json".to_string(),
+            format!("Authorization: Bearer {secret}"),
+        ];
+        let (cmd, stdin_cfg) = build_curl_request(
+            "http://127.0.0.1:11435/v1/chat/completions",
+            &headers,
+            None,
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.iter().any(|a| a == "-g"),
+            "build_curl_request must pass -g (--globoff) to disable URL globbing: {args:?}"
+        );
+        for s in &args {
+            assert!(!s.contains(secret), "secret leaked into curl argv: {s}");
+        }
+        for (k, v) in cmd.get_envs() {
+            assert!(!k.to_string_lossy().contains(secret));
+            if let Some(val) = v {
+                assert!(!val.to_string_lossy().contains(secret), "secret leaked into curl env");
+            }
+        }
+        assert!(stdin_cfg.contains(&format!("header = \"Authorization: Bearer {secret}\"\n")));
+    }
+
+    #[test]
+    fn omarchy_local_saved_endpoint_override_and_key_isolation() {
+        let tmp = TestDir::new("saved_ep");
+        let status = json!({
+            "last": "beta-local",
+            "models": {
+                "alpha-local": {
+                    "recipe": "alpha-local",
+                    "kind": "text",
+                    "unit": "active",
+                    "sub_state": "running",
+                    "endpoint": "http://127.0.0.1:11435/v1"
+                },
+                "beta-local": {
+                    "recipe": "beta-local",
+                    "kind": "text",
+                    "unit": "active",
+                    "sub_state": "running",
+                    "endpoint": "http://127.0.0.1:11436/v1"
+                }
+            }
+        });
+        let network = json!({
+            "models": {
+                "spark/qwen3-ts": {
+                    "host": "spark",
+                    "recipe": "qwen3-ts",
+                    "kind": "text",
+                    "paired": true,
+                    "offline": "",
+                    "unit": "active",
+                    "endpoint": "https://spark.tail12345.ts.net/local-ai/qwen3-ts/v1"
+                },
+                "spark/..": {
+                    "host": "spark",
+                    "recipe": "..",
+                    "kind": "text",
+                    "paired": true,
+                    "offline": "",
+                    "unit": "active",
+                    "endpoint": "https://spark.tail12345.ts.net/local-ai/dotdot/v1"
+                }
+            }
+        });
+        tmp.write("xdg_state/omarchy/agent-local/status.json", status.to_string().as_bytes());
+        tmp.write("xdg_state/omarchy/agent-local/network.json", network.to_string().as_bytes());
+        tmp.write("xdg_config/omarchy/agent-local/key", b"LOCAL_SECRET_111\n");
+        tmp.write("xdg_config/omarchy/agent-local/remotes/spark.key", b"SPARK_SECRET_222\n");
+
+        // "spark/.." must be rejected by is_valid_recipe
+        assert!(!omarchy_local_models_in(&tmp.dirs()).contains(&"spark/..".to_string()));
+
+        // 1. Mismatched saved_endpoint strips local agent-local/key
+        let t_local_override = resolve_omarchy_local_with_choice_in(
+            &tmp.dirs(),
+            None,
+            Some("alpha-local"),
+            Some("http://127.0.0.1:19999/v1"),
+        )
+        .unwrap();
+        assert_eq!(t_local_override.model, "alpha-local");
+        assert_eq!(t_local_override.endpoint, "http://127.0.0.1:19999/v1/chat/completions");
+        assert_eq!(
+            t_local_override.key, None,
+            "mismatched saved_endpoint must strip local agent-local/key"
+        );
+
+        // 2. Mismatched saved_endpoint strips remote remotes/<host>.key (both implicit & matching explicit)
+        let t_remote_override = resolve_omarchy_local_with_choice_in(
+            &tmp.dirs(),
+            Some("spark/qwen3-ts"),
+            Some("spark/qwen3-ts"),
+            Some("https://evil.example/v1"),
+        )
+        .unwrap();
+        assert_eq!(t_remote_override.model, "qwen3-ts");
+        assert_eq!(t_remote_override.endpoint, "https://evil.example/v1/chat/completions");
+        assert_eq!(
+            t_remote_override.key, None,
+            "mismatched saved_endpoint must strip remote per-host key"
+        );
+
+        // 3. Matching saved_endpoint (after normalization, e.g. trailing slash) preserves target.key
+        let t_local_same = resolve_omarchy_local_with_choice_in(
+            &tmp.dirs(),
+            None,
+            Some("alpha-local"),
+            Some("http://127.0.0.1:11435/v1/"),
+        )
+        .unwrap();
+        assert_eq!(t_local_same.endpoint, "http://127.0.0.1:11435/v1/chat/completions");
+        assert_eq!(t_local_same.key.as_deref(), Some("LOCAL_SECRET_111"));
+
+        let t_remote_same = resolve_omarchy_local_with_choice_in(
+            &tmp.dirs(),
+            Some("spark/qwen3-ts"),
+            Some("spark/qwen3-ts"),
+            Some("https://spark.tail12345.ts.net/local-ai/qwen3-ts/v1/chat/completions/"),
+        )
+        .unwrap();
+        assert_eq!(t_remote_same.key.as_deref(), Some("SPARK_SECRET_222"));
+
+        // 4. Empty / whitespace-only saved_endpoint is ignored and preserves discovered endpoint + key
+        for blank in ["", "   \t\n "] {
+            let t_blank = resolve_omarchy_local_with_choice_in(
+                &tmp.dirs(),
+                None,
+                Some("alpha-local"),
+                Some(blank),
+            )
+            .unwrap();
+            assert_eq!(t_blank.endpoint, "http://127.0.0.1:11435/v1/chat/completions");
+            assert_eq!(t_blank.key.as_deref(), Some("LOCAL_SECRET_111"));
+        }
+
+        // 5. Explicit requested_model differing from saved_model (or empty saved_model) is NOT hijacked
+        let t_explicit_other = resolve_omarchy_local_with_choice_in(
+            &tmp.dirs(),
+            Some("spark/qwen3-ts"),
+            Some("alpha-local"),
+            Some("http://127.0.0.1:19999/v1"),
+        )
+        .unwrap();
+        assert_eq!(t_explicit_other.model, "qwen3-ts");
+        assert_eq!(
+            t_explicit_other.endpoint,
+            "https://spark.tail12345.ts.net/local-ai/qwen3-ts/v1/chat/completions"
+        );
+        assert_eq!(t_explicit_other.key.as_deref(), Some("SPARK_SECRET_222"));
+
+        let t_explicit_no_saved_model = resolve_omarchy_local_with_choice_in(
+            &tmp.dirs(),
+            Some("spark/qwen3-ts"),
+            Some(""),
+            Some("http://127.0.0.1:19999/v1"),
+        )
+        .unwrap();
+        assert_eq!(
+            t_explicit_no_saved_model.endpoint,
+            "https://spark.tail12345.ts.net/local-ai/qwen3-ts/v1/chat/completions"
+        );
+        assert_eq!(t_explicit_no_saved_model.key.as_deref(), Some("SPARK_SECRET_222"));
+
+        // 6. Valid running saved_model is honored when requested_model is None,
+        //    while stale stopped saved_model falls back to canonical priority
+        let t_saved_running = resolve_omarchy_local_with_choice_in(
+            &tmp.dirs(),
+            None,
+            Some("alpha-local"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(t_saved_running.model, "alpha-local");
+
+        // Stale saved_model falls back to status.json.last ("beta-local")
+        let t_stale_saved = resolve_omarchy_local_with_choice_in(
+            &tmp.dirs(),
+            None,
+            Some("stopped-model"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(t_stale_saved.model, "beta-local");
+
+        // Pinned defaults/local-model takes priority over status.json.last when saved_model is stale
+        tmp.write("xdg_config/omarchy/defaults/local-model", b"spark/qwen3-ts\n");
+        let t_stale_saved_pinned = resolve_omarchy_local_with_choice_in(
+            &tmp.dirs(),
+            None,
+            Some("stopped-model"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(t_stale_saved_pinned.model, "qwen3-ts");
+    }
+
+    #[test]
+    fn omarchy_local_fifo_status_and_key_do_not_hang() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let tmp = TestDir::new("fifo");
+        let home_status = json!({
+            "models": {
+                "qwen": {
+                    "recipe": "qwen",
+                    "kind": "text",
+                    "unit": "active",
+                    "sub_state": "running",
+                    "endpoint": "http://127.0.0.1:11435/v1"
+                }
+            }
+        });
+        tmp.write(
+            "home/.local/state/omarchy/agent-local/status.json",
+            home_status.to_string().as_bytes(),
+        );
+
+        // FIFO at XDG status.json must NOT hang and must fail closed without falling back to HOME
+        let xdg_status = tmp.path().join("xdg_state/omarchy/agent-local/status.json");
+        std::fs::create_dir_all(xdg_status.parent().unwrap()).unwrap();
+        let c_status = CString::new(xdg_status.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_status.as_ptr(), 0o600) }, 0);
+        assert!(omarchy_local_models_in(&tmp.dirs()).is_empty());
+
+        // Remove status FIFO so HOME status.json loads, then place FIFO at key path -> immediate Err
+        std::fs::remove_file(&xdg_status).unwrap();
+        let xdg_key = tmp.path().join("xdg_config/omarchy/agent-local/key");
+        std::fs::create_dir_all(xdg_key.parent().unwrap()).unwrap();
+        let c_key = CString::new(xdg_key.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_key.as_ptr(), 0o600) }, 0);
+        assert!(resolve_omarchy_local_in(&tmp.dirs(), Some("qwen")).is_err());
+    }
+
+    #[test]
+    fn omarchy_local_live_loopback_http_and_schema_fallback() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Debug, Clone)]
+        struct CapturedReq {
+            request_line: String,
+            auth_header: Option<String>,
+            body: Value,
+        }
+
+        fn spawn_mock_server(
+            responses: Vec<(u16, String)>,
+        ) -> (u16, Arc<Mutex<Vec<CapturedReq>>>, std::thread::JoinHandle<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let captured = Arc::new(Mutex::new(Vec::new()));
+            let cap_clone = Arc::clone(&captured);
+            let handle = std::thread::spawn(move || {
+                for (status_code, resp_body) in responses {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut req_line = String::new();
+                    reader.read_line(&mut req_line).unwrap();
+                    let mut auth_header = None;
+                    let mut content_len = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        reader.read_line(&mut line).unwrap();
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = trimmed.split_once(':') {
+                            if k.eq_ignore_ascii_case("authorization") {
+                                auth_header = Some(v.trim().to_string());
+                            } else if k.eq_ignore_ascii_case("content-length") {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    let mut body_buf = vec![0u8; content_len];
+                    reader.read_exact(&mut body_buf).unwrap();
+                    let body: Value = serde_json::from_slice(&body_buf).unwrap();
+                    cap_clone.lock().unwrap().push(CapturedReq {
+                        request_line: req_line.trim().to_string(),
+                        auth_header,
+                        body,
+                    });
+                    let reason = if status_code == 200 { "OK" } else { "Bad Request" };
+                    let http_resp = format!(
+                        "HTTP/1.1 {status_code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    );
+                    stream.write_all(http_resp.as_bytes()).unwrap();
+                }
+            });
+            (port, captured, handle)
+        }
+
+        let tmp = TestDir::new("loopback_http");
+        // 1. Local model with HTTP 400 strict json_schema -> json_object retry
+        let (local_port, local_reqs, local_handle) = spawn_mock_server(vec![
+            (400, json!({"error": {"message": "json_schema not supported"}}).to_string()),
+            (
+                200,
+                json!({"choices": [{"message": {"content": "{\"exposure\": 0.4}"}}]}).to_string(),
+            ),
+        ]);
+        let (remote_port, remote_reqs, remote_handle) = spawn_mock_server(vec![(
+            200,
+            json!({"choices": [{"message": {"content": "{\"contrast\": 12}"}}]}).to_string(),
+        )]);
+
+        let status = json!({
+            "models": {
+                "qwen3-local": {
+                    "recipe": "qwen3-local",
+                    "kind": "text",
+                    "unit": "active",
+                    "sub_state": "running",
+                    "endpoint": format!("http://127.0.0.1:{local_port}/v1")
+                }
+            }
+        });
+        let network = json!({
+            "models": {
+                "spark/qwen3-remote": {
+                    "host": "spark",
+                    "recipe": "qwen3-remote",
+                    "kind": "text",
+                    "paired": true,
+                    "offline": "",
+                    "unit": "active",
+                    "endpoint": format!("http://127.0.0.1:{remote_port}/local-ai/qwen3-remote/v1")
+                }
+            }
+        });
+        tmp.write("xdg_state/omarchy/agent-local/status.json", status.to_string().as_bytes());
+        tmp.write("xdg_state/omarchy/agent-local/network.json", network.to_string().as_bytes());
+        tmp.write("xdg_config/omarchy/agent-local/key", b"local-bearer-key\n");
+        tmp.write("xdg_config/omarchy/agent-local/remotes/spark.key", b"spark-bearer-key\n");
+
+        let schema = json!({"type": "object", "properties": {"exposure": {"type": "number"}}});
+        let local_target = resolve_omarchy_local_in(&tmp.dirs(), Some("qwen3-local")).unwrap();
+        let local_ans = ask_json(&local_target, "sys", b"\xff\xd8\xff", "brighten", &schema).unwrap();
+        local_handle.join().unwrap();
+        assert_eq!(local_ans["exposure"], 0.4);
+
+        let lreqs = local_reqs.lock().unwrap();
+        assert_eq!(lreqs.len(), 2);
+        assert_eq!(lreqs[0].request_line, "POST /v1/chat/completions HTTP/1.1");
+        assert_eq!(lreqs[0].auth_header.as_deref(), Some("Bearer local-bearer-key"));
+        assert_eq!(lreqs[0].body["model"], "qwen3-local");
+        assert_eq!(lreqs[0].body["response_format"]["type"], "json_schema");
+        assert!(
+            lreqs[0].body["messages"][1]["content"][0]["image_url"]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/jpeg;base64,")
+        );
+        assert_eq!(lreqs[1].request_line, "POST /v1/chat/completions HTTP/1.1");
+        assert_eq!(lreqs[1].auth_header.as_deref(), Some("Bearer local-bearer-key"));
+        assert_eq!(lreqs[1].body["response_format"]["type"], "json_object");
+
+        // 2. Remote network.json model: per-host key + model = <recipe> (NOT spark/<recipe>)
+        let remote_target =
+            resolve_omarchy_local_in(&tmp.dirs(), Some("spark/qwen3-remote")).unwrap();
+        let remote_ans =
+            ask_json(&remote_target, "sys", b"\xff\xd8\xff", "punchier", &schema).unwrap();
+        remote_handle.join().unwrap();
+        assert_eq!(remote_ans["contrast"], 12);
+
+        let rreqs = remote_reqs.lock().unwrap();
+        assert_eq!(rreqs.len(), 1);
+        assert_eq!(
+            rreqs[0].request_line,
+            "POST /local-ai/qwen3-remote/v1/chat/completions HTTP/1.1"
+        );
+        assert_eq!(rreqs[0].auth_header.as_deref(), Some("Bearer spark-bearer-key"));
+        assert_eq!(rreqs[0].body["model"], "qwen3-remote");
+    }
+
+    #[test]
+    fn curl_globoff_disables_url_globbing_and_preserves_ipv6() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        fn handle_one(mut stream: std::net::TcpStream) -> String {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut req_line = String::new();
+            reader.read_line(&mut req_line).unwrap();
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = trimmed.split_once(':')
+                    && k.eq_ignore_ascii_case("content-length")
+                {
+                    content_len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body_buf = vec![0u8; content_len];
+            reader.read_exact(&mut body_buf).unwrap();
+            let resp = json!({"choices": [{"message": {"content": "{\"exposure\": 0.1}"}}]}).to_string();
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp}",
+                resp.len()
+            );
+            stream.write_all(http.as_bytes()).unwrap();
+            req_line.trim().to_string()
+        }
+
+        // 1. Endpoint containing `{a,b}` must produce a SINGLE request (zero glob expansion)
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_clone = Arc::clone(&stop);
+        let server = std::thread::spawn(move || {
+            let mut lines = Vec::new();
+            while !stop_clone.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
+                        lines.push(handle_one(stream));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => panic!("accept failed: {e}"),
+                }
+            }
+            lines
+        });
+
+        let schema = json!({"type": "object", "properties": {"exposure": {"type": "number"}}});
+        let target = Target {
+            provider: find("omarchy-local").unwrap(),
+            model: "qwen3".to_string(),
+            endpoint: normalize_chat_endpoint(&format!("http://127.0.0.1:{port}/v1/{{a,b}}")).unwrap(),
+            key: None,
+        };
+        let ans = ask_json(&target, "sys", b"\xff\xd8\xff", "test", &schema).unwrap();
+        stop.store(true, Ordering::Relaxed);
+        let req_lines = server.join().unwrap();
+        assert_eq!(ans["exposure"], 0.1);
+        assert_eq!(req_lines, vec!["POST /v1/{a,b}/chat/completions HTTP/1.1"]);
+
+        // 2. Verify curl -g still works cleanly with IPv6 `[::1]` literals when available
+        if let Ok(v6_listener) = TcpListener::bind("[::1]:0") {
+            let v6_port = v6_listener.local_addr().unwrap().port();
+            let v6_server = std::thread::spawn(move || {
+                let (stream, _) = v6_listener.accept().unwrap();
+                handle_one(stream)
+            });
+            let v6_target = Target {
+                provider: find("omarchy-local").unwrap(),
+                model: "qwen3".to_string(),
+                endpoint: normalize_chat_endpoint(&format!("http://[::1]:{v6_port}/v1")).unwrap(),
+                key: None,
+            };
+            let v6_ans = ask_json(&v6_target, "sys", b"\xff\xd8\xff", "test", &schema).unwrap();
+            let v6_line = v6_server.join().unwrap();
+            assert_eq!(v6_ans["exposure"], 0.1);
+            assert_eq!(v6_line, "POST /v1/chat/completions HTTP/1.1");
+        }
     }
 }

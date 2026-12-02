@@ -6,11 +6,13 @@
 //! prompt; they answer with the JSON object the assistant expects. The agent uses its
 //! own sign-in, so no key is stored here.
 
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::Value;
 
+use super::provider::OmarchyDirs;
 use crate::security::{self, run_bounded_command_with_stdin, secure_command};
 
 /// Agents that can answer headless with an image: (Omarchy agent name, program).
@@ -18,13 +20,14 @@ const SUPPORTED: &[(&str, &str)] = &[("claude", "claude"), ("codex", "codex")];
 
 const TIMEOUT: Duration = Duration::from_secs(300);
 
-fn config_dir() -> PathBuf {
-    crate::paths::xdg_config_dir()
-}
-
-/// The agent Omarchy uses by default, if one is set.
-pub fn default_agent() -> Option<String> {
-    let raw = security::read_secure_file(&config_dir().join("omarchy/defaults/agent"), 256).ok()?;
+pub(crate) fn default_agent_in(config_primary: &Path, config_fallback: Option<&Path>) -> Option<String> {
+    let raw = super::provider::read_omarchy_file(
+        config_primary,
+        config_fallback,
+        "omarchy/defaults/agent",
+        256,
+    )
+    .ok()?;
     let name = String::from_utf8_lossy(&raw)
         .lines()
         .next()?
@@ -37,24 +40,83 @@ pub fn default_agent() -> Option<String> {
     .then_some(name)
 }
 
-/// `program` on PATH, or in ~/.local/bin where agent installers put it.
-fn find_program(program: &str) -> Option<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
-    if let Ok(home) = std::env::var("HOME") {
-        dirs.push(Path::new(&home).join(".local/bin"));
+/// The agent Omarchy uses by default, if one is set.
+pub fn default_agent() -> Option<String> {
+    let dirs = OmarchyDirs::from_env();
+    default_agent_in(&dirs.config_primary, dirs.config_fallback.as_deref())
+}
+
+fn home_dir_abs() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
+}
+
+/// `program` in Omarchy's multi-account bin, else on PATH, else in `~/.local/bin`.
+fn find_program_in(program: &str, path_env: Option<&OsStr>, home: Option<&Path>) -> Option<PathBuf> {
+    let home_abs = home.filter(|p| p.is_absolute());
+    let mut dirs = Vec::new();
+    if let Some(h) = home_abs {
+        dirs.push(h.join(".local/share/omarchy/agent-accounts/bin"));
+    }
+    if let Some(p) = path_env {
+        dirs.extend(std::env::split_paths(p));
+    }
+    if let Some(h) = home_abs {
+        dirs.push(h.join(".local/bin"));
     }
     dirs.into_iter()
         .map(|d| d.join(program))
-        .find(|p| p.is_file())
+        .find(|p| is_executable_file(p))
 }
 
-/// The default agent and its program, when the agent is supported and installed.
-pub fn available() -> Option<(String, PathBuf)> {
-    let agent = default_agent()?;
+pub(crate) fn available_in(
+    dirs: &OmarchyDirs,
+    path_env: Option<&OsStr>,
+    home: Option<&Path>,
+) -> Option<(String, PathBuf)> {
+    let agent = default_agent_in(&dirs.config_primary, dirs.config_fallback.as_deref())?;
+    if agent == "local" {
+        return (!super::provider::omarchy_local_models_in(dirs).is_empty())
+            .then(|| (agent, PathBuf::new()));
+    }
     let (_, program) = SUPPORTED.iter().find(|(name, _)| *name == agent)?;
-    Some((agent, find_program(program)?))
+    Some((agent, find_program_in(program, path_env, home)?))
+}
+
+/// The default agent and its program, when the agent is supported and installed
+/// (or when `"local"` has at least one ready Omarchy Local text model).
+pub fn available() -> Option<(String, PathBuf)> {
+    let dirs = OmarchyDirs::from_env();
+    let path_env = std::env::var_os("PATH");
+    let home = home_dir_abs();
+    available_in(&dirs, path_env.as_deref(), home.as_deref())
+}
+
+pub(crate) fn unavailable_error_in(dirs: &OmarchyDirs) -> String {
+    match default_agent_in(&dirs.config_primary, dirs.config_fallback.as_deref()) {
+        Some(a) if a == "local" => super::provider::resolve_omarchy_local_in(dirs, None)
+            .err()
+            .unwrap_or_else(|| {
+                "No running Omarchy Local text model found. Start one with omarchy-local-ai."
+                    .to_string()
+            }),
+        Some(a) => format!(
+            "Omarchy's default agent {a} cannot be used for photo edits; choose claude, codex, or local with omarchy-default-agent"
+        ),
+        None => "Omarchy has no default AI agent; pick one with omarchy-default-agent".to_string(),
+    }
+}
+
+pub(crate) fn unavailable_error() -> String {
+    unavailable_error_in(&OmarchyDirs::from_env())
 }
 
 /// Claude Code sees only its Read tool, may read only the photo, and loads none of
@@ -88,6 +150,7 @@ const AGENT_PASSTHROUGH_ENV: &[&str] = &[
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
     "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
     "XDG_RUNTIME_DIR",
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
@@ -99,33 +162,69 @@ const AGENT_PASSTHROUGH_ENV: &[&str] = &[
     "no_proxy",
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
+    "GROK_HOME",
+    "OMARCHY_AGENT_CLAUDE_HOME",
+    "OMARCHY_AGENT_CODEX_HOME",
+    "OMARCHY_AGENT_GROK_HOME",
 ];
 
-fn apply_agent_env(cmd: &mut std::process::Command) {
+/// Omarchy multi-account pins use set-even-if-empty semantics (`[[ -v VAR ]]`):
+/// an explicitly set empty string pins the implicit Main account.
+const AGENT_EMPTY_SIGNIFICANT_ENV: &[&str] = &[
+    "OMARCHY_AGENT_CLAUDE_HOME",
+    "OMARCHY_AGENT_CODEX_HOME",
+    "OMARCHY_AGENT_GROK_HOME",
+];
+
+fn apply_agent_env_from<F>(cmd: &mut std::process::Command, mut get_env: F)
+where
+    F: FnMut(&str) -> Option<OsString>,
+{
     for &key in AGENT_PASSTHROUGH_ENV {
-        if let Ok(val) = std::env::var(key)
-            && !val.is_empty()
+        if let Some(val) = get_env(key)
+            && (!val.is_empty() || AGENT_EMPTY_SIGNIFICANT_ENV.contains(&key))
         {
             cmd.env(key, val);
         }
     }
 }
 
+fn apply_agent_env(cmd: &mut std::process::Command) {
+    apply_agent_env_from(cmd, |k| std::env::var_os(k));
+}
+
+fn ask_json_in(
+    dirs: &OmarchyDirs,
+    path_env: Option<&OsStr>,
+    home: Option<&Path>,
+    system: &str,
+    jpeg: &[u8],
+    text: &str,
+    schema: &Value,
+) -> Result<Value, String> {
+    if default_agent_in(&dirs.config_primary, dirs.config_fallback.as_deref()).as_deref()
+        == Some("local")
+    {
+        let target = super::provider::resolve_omarchy_local_in(dirs, None)?;
+        return super::provider::ask_json(&target, system, jpeg, text, schema);
+    }
+    let Some((agent, program)) = available_in(dirs, path_env, home) else {
+        return Err(unavailable_error_in(dirs));
+    };
+    let guard = security::TempDirGuard::create_private(
+        &security::get_secure_preview_dir(),
+        "omastudio_agent",
+    )
+    .map_err(|e| e.to_string())?;
+    run(&agent, &program, guard.path(), system, jpeg, text, schema)
+}
+
 /// Shows the agent the photo and returns the JSON object it answers with.
 pub fn ask_json(system: &str, jpeg: &[u8], text: &str, schema: &Value) -> Result<Value, String> {
-    let Some((agent, program)) = available() else {
-        return Err(match default_agent() {
-            Some(a) => format!(
-                "Omarchy's default agent {a} cannot be used for photo edits; choose claude or codex with omarchy-default-agent"
-            ),
-            None => {
-                "Omarchy has no default AI agent; pick one with omarchy-default-agent".to_string()
-            }
-        });
-    };
-    let guard = security::TempDirGuard::create_private(&security::get_secure_preview_dir(), "omastudio_agent")
-        .map_err(|e| e.to_string())?;
-    run(&agent, &program, guard.path(), system, jpeg, text, schema)
+    let dirs = OmarchyDirs::from_env();
+    let path_env = std::env::var_os("PATH");
+    let home = home_dir_abs();
+    ask_json_in(&dirs, path_env.as_deref(), home.as_deref(), system, jpeg, text, schema)
 }
 
 fn run(
@@ -201,7 +300,54 @@ fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::CLAUDE_ARGS;
+    use super::*;
+    use serde_json::json;
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "omastudio_agent_test_{}_{}_{}",
+                label,
+                std::process::id(),
+                n
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+
+        fn write(&self, rel: &str, data: &[u8]) -> PathBuf {
+            let full = self.0.join(rel);
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(&full, data).unwrap();
+            full
+        }
+
+        fn dirs(&self) -> OmarchyDirs {
+            OmarchyDirs {
+                state_primary: self.0.join("xdg_state"),
+                state_fallback: Some(self.0.join("home/.local/state")),
+                config_primary: self.0.join("xdg_config"),
+                config_fallback: Some(self.0.join("home/.config")),
+            }
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     fn value_of(flag: &str) -> Option<&'static str> {
         CLAUDE_ARGS.iter().position(|a| *a == flag).and_then(|i| CLAUDE_ARGS.get(i + 1).copied())
@@ -216,5 +362,250 @@ mod tests {
         assert_eq!(value_of("--setting-sources"), Some(""));
         assert!(CLAUDE_ARGS.contains(&"--strict-mcp-config"));
         assert!(!CLAUDE_ARGS.iter().any(|a| a.contains("bypassPermissions")));
+    }
+
+    #[test]
+    fn default_agent_xdg_to_home_fallback_and_symlink_rejection() {
+        let tmp = TestDir::new("default_agent");
+        let dirs = tmp.dirs();
+
+        // Missing in both
+        assert_eq!(
+            default_agent_in(&dirs.config_primary, dirs.config_fallback.as_deref()),
+            None
+        );
+
+        // Falls back to HOME when missing in XDG
+        let home_agent = tmp.write("home/.config/omarchy/defaults/agent", b"codex\n");
+        assert_eq!(
+            default_agent_in(&dirs.config_primary, dirs.config_fallback.as_deref()).as_deref(),
+            Some("codex")
+        );
+
+        // XDG wins when present
+        let xdg_agent = tmp.write("xdg_config/omarchy/defaults/agent", b"local\n");
+        assert_eq!(
+            default_agent_in(&dirs.config_primary, dirs.config_fallback.as_deref()).as_deref(),
+            Some("local")
+        );
+
+        // Symlink in XDG fails closed without falling back to HOME
+        std::fs::remove_file(&xdg_agent).unwrap();
+        std::os::unix::fs::symlink(&home_agent, &xdg_agent).unwrap();
+        assert_eq!(
+            default_agent_in(&dirs.config_primary, dirs.config_fallback.as_deref()),
+            None
+        );
+    }
+
+    #[test]
+    fn find_program_prefers_agent_accounts_bin_over_path_and_local_bin() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let set_mode = |p: &Path, mode: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+
+        let tmp = TestDir::new("find_program");
+        let home = tmp.path().join("home");
+        let path_dir = tmp.path().join("path_bin");
+        let local_bin_stub = tmp.write("home/.local/bin/claude", b"#!/bin/sh\n");
+        let path_stub = tmp.write("path_bin/claude", b"#!/bin/sh\n");
+        let accounts_stub =
+            tmp.write("home/.local/share/omarchy/agent-accounts/bin/claude", b"#!/bin/sh\n");
+
+        set_mode(&local_bin_stub, 0o755);
+        set_mode(&path_stub, 0o755);
+        set_mode(&accounts_stub, 0o644);
+
+        // 0. Non-executable 0644 file in agent-accounts/bin MUST NOT shadow executable PATH binary
+        assert_eq!(
+            find_program_in("claude", Some(path_dir.as_os_str()), Some(&home)),
+            Some(path_stub.clone())
+        );
+
+        // 1. Executable 0755 agent-accounts/bin wins over PATH and .local/bin
+        set_mode(&accounts_stub, 0o755);
+        assert_eq!(
+            find_program_in("claude", Some(path_dir.as_os_str()), Some(&home)),
+            Some(accounts_stub.clone())
+        );
+
+        // 2. Remove agent-accounts/bin stub -> PATH wins over .local/bin
+        std::fs::remove_file(&accounts_stub).unwrap();
+        assert_eq!(
+            find_program_in("claude", Some(path_dir.as_os_str()), Some(&home)),
+            Some(path_stub.clone())
+        );
+
+        // 3. Remove PATH stub -> .local/bin fallback wins
+        std::fs::remove_file(&path_stub).unwrap();
+        assert_eq!(
+            find_program_in("claude", Some(path_dir.as_os_str()), Some(&home)),
+            Some(local_bin_stub.clone())
+        );
+
+        // 4. Non-executable .local/bin stub returns None
+        set_mode(&local_bin_stub, 0o644);
+        assert_eq!(
+            find_program_in("claude", Some(path_dir.as_os_str()), Some(&home)),
+            None
+        );
+    }
+
+    #[test]
+    fn agent_env_preserves_empty_string_account_pins() {
+        use std::collections::HashMap;
+
+        let mut env_map: HashMap<&str, OsString> = HashMap::new();
+        env_map.insert("OMARCHY_AGENT_CLAUDE_HOME", OsString::from(""));
+        env_map.insert("OMARCHY_AGENT_CODEX_HOME", OsString::from("/tmp/codex-work"));
+        // OMARCHY_AGENT_GROK_HOME intentionally unset
+        env_map.insert("XDG_STATE_HOME", OsString::from("/tmp/state"));
+        env_map.insert("GROK_HOME", OsString::from("/tmp/grok"));
+        env_map.insert("CLAUDE_CONFIG_DIR", OsString::from("/tmp/claude"));
+        env_map.insert("CODEX_HOME", OsString::from("/tmp/codex"));
+        env_map.insert("ANTHROPIC_API_KEY", OsString::from(""));
+        env_map.insert("HTTP_PROXY", OsString::from(""));
+
+        let mut cmd = std::process::Command::new("/bin/true");
+        cmd.env_clear();
+        apply_agent_env_from(&mut cmd, |k| env_map.get(k).cloned());
+
+        let applied: HashMap<OsString, Option<OsString>> = cmd
+            .get_envs()
+            .map(|(k, v)| (k.to_os_string(), v.map(OsStr::to_os_string)))
+            .collect();
+
+        assert_eq!(
+            applied.get(OsStr::new("OMARCHY_AGENT_CLAUDE_HOME")),
+            Some(&Some(OsString::from(""))),
+            "empty OMARCHY_AGENT_CLAUDE_HOME must be preserved as set-but-empty"
+        );
+        assert_eq!(
+            applied.get(OsStr::new("OMARCHY_AGENT_CODEX_HOME")),
+            Some(&Some(OsString::from("/tmp/codex-work")))
+        );
+        assert!(
+            !applied.contains_key(OsStr::new("OMARCHY_AGENT_GROK_HOME")),
+            "unset pin must remain unset"
+        );
+        assert_eq!(
+            applied.get(OsStr::new("XDG_STATE_HOME")),
+            Some(&Some(OsString::from("/tmp/state")))
+        );
+        assert_eq!(
+            applied.get(OsStr::new("GROK_HOME")),
+            Some(&Some(OsString::from("/tmp/grok")))
+        );
+        assert_eq!(
+            applied.get(OsStr::new("CLAUDE_CONFIG_DIR")),
+            Some(&Some(OsString::from("/tmp/claude")))
+        );
+        assert_eq!(
+            applied.get(OsStr::new("CODEX_HOME")),
+            Some(&Some(OsString::from("/tmp/codex")))
+        );
+        assert!(
+            !applied.contains_key(OsStr::new("ANTHROPIC_API_KEY")),
+            "empty non-pin env vars must remain skipped"
+        );
+        assert!(
+            !applied.contains_key(OsStr::new("HTTP_PROXY")),
+            "empty non-pin env vars must remain skipped"
+        );
+    }
+
+    #[test]
+    fn default_agent_local_availability_and_direct_http_routing() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let tmp = TestDir::new("local_routing");
+        let dirs = tmp.dirs();
+        let schema = json!({"type": "object", "properties": {"exposure": {"type": "number"}}});
+
+        // Unsupported agent mentions claude, codex, or local
+        tmp.write("xdg_config/omarchy/defaults/agent", b"pi\n");
+        let pi_err = ask_json_in(&dirs, None, None, "sys", b"\xff\xd8\xff", "edit", &schema)
+            .err()
+            .unwrap();
+        assert!(
+            pi_err.contains("claude, codex, or local"),
+            "unexpected error for unsupported agent: {pi_err}"
+        );
+
+        // defaults/agent = "local" with NO running models -> unavailable & clear local-model error
+        tmp.write("xdg_config/omarchy/defaults/agent", b"local\n");
+        assert_eq!(available_in(&dirs, None, None), None);
+        let no_model_err = ask_json_in(&dirs, None, None, "sys", b"\xff\xd8\xff", "edit", &schema)
+            .err()
+            .unwrap();
+        assert!(
+            no_model_err.contains("Omarchy Local"),
+            "expected clear local-model error, got: {no_model_err}"
+        );
+
+        // Start a mock loopback server and write status.json + key
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut req_line = String::new();
+            reader.read_line(&mut req_line).unwrap();
+            let mut auth = None;
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = trimmed.split_once(':') {
+                    if k.eq_ignore_ascii_case("authorization") {
+                        auth = Some(v.trim().to_string());
+                    } else if k.eq_ignore_ascii_case("content-length") {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+            let mut body_buf = vec![0u8; content_len];
+            reader.read_exact(&mut body_buf).unwrap();
+            let body: Value = serde_json::from_slice(&body_buf).unwrap();
+            let resp = json!({"choices": [{"message": {"content": "{\"exposure\": 0.25}"}}]}).to_string();
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp}",
+                resp.len()
+            );
+            stream.write_all(http.as_bytes()).unwrap();
+            (req_line.trim().to_string(), auth, body)
+        });
+
+        let status = json!({
+            "models": {
+                "gemma-vl": {
+                    "recipe": "gemma-vl",
+                    "kind": "text",
+                    "unit": "active",
+                    "sub_state": "running",
+                    "endpoint": format!("http://127.0.0.1:{port}/v1")
+                }
+            }
+        });
+        tmp.write("xdg_state/omarchy/agent-local/status.json", status.to_string().as_bytes());
+        tmp.write("xdg_config/omarchy/agent-local/key", b"agent-local-token\n");
+
+        // With no PATH and no binaries, available_in succeeds for "local"
+        assert_eq!(available_in(&dirs, None, None), Some(("local".to_string(), PathBuf::new())));
+
+        // ask_json_in routes directly over HTTP without spawning any CLI binary
+        let ans = ask_json_in(&dirs, None, None, "sys", b"\xff\xd8\xff", "warmer", &schema).unwrap();
+        let (req_line, auth, body) = server.join().unwrap();
+        assert_eq!(ans["exposure"], 0.25);
+        assert_eq!(req_line, "POST /v1/chat/completions HTTP/1.1");
+        assert_eq!(auth.as_deref(), Some("Bearer agent-local-token"));
+        assert_eq!(body["model"], "gemma-vl");
     }
 }

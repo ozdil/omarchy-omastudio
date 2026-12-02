@@ -82,6 +82,8 @@ Facebook
 Claude
 Codex
 LM
+Omarchy Local
+OL
 # HDR transfer and range acronyms
 SDR
 HDR10 PQ

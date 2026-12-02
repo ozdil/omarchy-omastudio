@@ -308,7 +308,7 @@ fn run(gpu: &Gpu, m: &Mosaic, matrix: [[f32; 3]; 3], max_rows: usize) -> Result<
         let mut cache = pipelines.buffers.lock().map_err(|_| "GPU demosaic buffer lock poisoned")?;
         if cache
             .as_ref()
-            .is_some_and(|b| b.total_bytes() > super::PREVIEW_VRAM_CAP && b.last_used.elapsed() >= super::OVERSIZED_IDLE_EVICT)
+            .is_some_and(|b| b.total_bytes() > super::preview_vram_cap() && b.last_used.elapsed() >= super::oversized_idle_evict())
         {
             *cache = None;
         }
@@ -425,7 +425,7 @@ fn run(gpu: &Gpu, m: &Mosaic, matrix: [[f32; 3]; 3], max_rows: usize) -> Result<
         if let Some(b) = cache.as_mut() {
             b.last_used = std::time::Instant::now();
         }
-        if next_y0 >= h && cache.as_ref().is_some_and(|b| b.total_bytes() > super::PREVIEW_VRAM_CAP) {
+        if next_y0 >= h && cache.as_ref().is_some_and(|b| b.total_bytes() > super::preview_vram_cap()) {
             *cache = None;
         }
     }

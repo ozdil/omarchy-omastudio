@@ -41,7 +41,12 @@ fn main() {
     }
 
     // Translations: app/i18n/qml_<code>.ts compiled to qrc:/omastudio/qml/i18n/qml_<code>.qm,
-    // where QQmlApplicationEngine looks for them when Qt.uiLanguage changes
+    // where QQmlApplicationEngine looks for them when Qt.uiLanguage changes.
+    // Qt < 6.7.2 (QTBUG-124898) truncates QLocale("pt_BR")'s uiLanguages() entry
+    // `pt_Latn_BR -> pt_Latn -> pt` before trying `pt_BR`, so a bare `qml_pt.qm`
+    // shadows `qml_pt_BR.qm`. Aliasing `qml_pt.ts` to `qml_pt_PT.qm` (matching
+    // I18n.qml's `qtLocaleCode("pt") -> "pt_PT"`) resolves both European and
+    // Brazilian Portuguese cleanly on every Qt 6 version (6.4 through 6.12+).
     let mut codes = Vec::new();
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("i18n");
     std::fs::create_dir_all(&out).expect("OUT_DIR/i18n");
@@ -58,7 +63,8 @@ fn main() {
         println!("cargo:rerun-if-changed={}", ts.display());
         let stem = ts.file_stem().unwrap().to_string_lossy().to_string();
         let code = stem.strip_prefix("qml_").expect("translations are named qml_<code>.ts").to_string();
-        let qm = out.join(format!("{stem}.qm"));
+        let qm_stem = if code == "pt" { "qml_pt_PT" } else { stem.as_str() };
+        let qm = out.join(format!("{qm_stem}.qm"));
         let status = Command::new(&lrelease)
             .args(["-silent", "-nounfinished", "-removeidentical"])
             .arg(&ts)
@@ -67,7 +73,7 @@ fn main() {
             .status()
             .unwrap_or_else(|e| panic!("{}: {e}", lrelease.display()));
         assert!(status.success(), "lrelease failed for {}", ts.display());
-        ui = ui.file(QResourceFile::new(&qm).alias(format!("qml/i18n/{stem}.qm")));
+        ui = ui.file(QResourceFile::new(&qm).alias(format!("qml/i18n/{qm_stem}.qm")));
         codes.push(code);
     }
     assert!(codes.iter().any(|c| c == "en"), "app/i18n/qml_en.ts is missing");
@@ -78,6 +84,8 @@ fn main() {
     println!("cargo:rerun-if-changed=../src/preview_shm.rs");
     println!("cargo:rerun-if-changed=cpp/preview_provider.h");
     println!("cargo:rerun-if-changed=cpp/preview_provider.cpp");
+    println!("cargo:rerun-if-changed=cpp/quick_style.h");
+    println!("cargo:rerun-if-changed=cpp/quick_style.cpp");
     println!("cargo:rerun-if-changed=cpp/viewport_rhi_bridge.h");
     println!("cargo:rerun-if-changed=cpp/viewport_rhi_common.cpp");
     println!("cargo:rerun-if-changed=cpp/viewport_rhi_item.h");
@@ -108,8 +116,10 @@ fn main() {
     let mut builder = CxxQtBuilder::new_qml_module(QmlModule::new("OmaStudio.Host"))
         .qt_module("Gui")
         .qt_module("Quick")
+        .qt_module("QuickControls2")
         .include_dir("cpp")
         .cpp_file("cpp/preview_provider.cpp")
+        .cpp_file("cpp/quick_style.cpp")
         .cpp_file("cpp/viewport_rhi_common.cpp");
 
     if let Some(ref qrhi) = qrhi_env {
@@ -129,6 +139,7 @@ fn main() {
             "src/history.rs",
             "src/host.rs",
             "src/hyprland.rs",
+            "src/main.rs",
             "src/preview_provider.rs",
             "src/process.rs",
             "src/viewport_rhi.rs",

@@ -16,13 +16,16 @@ if [ "${OMASTUDIO_SECURE_ENV:-0}" != "1" ]; then
     # none is in the keyring.
     SESSION_ENV=()
     for var in XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_DATA_HOME DBUS_SESSION_BUS_ADDRESS HYPRLAND_INSTANCE_SIGNATURE \
-               XCURSOR_THEME XCURSOR_SIZE QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME QT_SCALE_FACTOR QT_SCREEN_SCALE_FACTORS \
-               QT_AUTO_SCREEN_SCALE_FACTOR QSG_RHI_BACKEND QSG_RHI_HDR QT_QUICK_BACKEND \
+               XCURSOR_THEME XCURSOR_SIZE HYPRCURSOR_THEME HYPRCURSOR_SIZE \
+               QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME QT_SCALE_FACTOR QT_SCREEN_SCALE_FACTORS \
+               QT_AUTO_SCREEN_SCALE_FACTOR QT_WAYLAND_DISABLE_WINDOWDECORATION \
+               QSG_RHI_BACKEND QSG_RHI_HDR QT_QUICK_BACKEND GSK_RENDERER GBM_BACKEND \
                XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID TZ BROWSER \
                SSL_CERT_FILE SSL_CERT_DIR HTTP_PROXY HTTPS_PROXY NO_PROXY \
                __NV_PRIME_RENDER_OFFLOAD __NV_PRIME_RENDER_OFFLOAD_PROVIDER __GLX_VENDOR_LIBRARY_NAME \
                __VK_LAYER_NV_optimus DRI_PRIME MESA_VK_DEVICE_SELECT VK_ICD_FILENAMES VK_DRIVER_FILES \
                VK_LOADER_DRIVERS_SELECT AMD_VULKAN_ICD RADV_PERFTEST \
+               MESA_SHADER_CACHE_MAX_SIZE __GL_SHADER_DISK_CACHE_SIZE \
                WGPU_BACKEND WGPU_ADAPTER_NAME WGPU_POWER_PREF \
                CUDA_VISIBLE_DEVICES HIP_VISIBLE_DEVICES ROCR_VISIBLE_DEVICES HSA_OVERRIDE_GFX_VERSION ONEAPI_DEVICE_SELECTOR \
                LIBVA_DRIVER_NAME NVD_BACKEND \
@@ -31,21 +34,33 @@ if [ "${OMASTUDIO_SECURE_ENV:-0}" != "1" ]; then
                OMASTUDIO_LENS_CORRECTION OMASTUDIO_BASELINE_EXPOSURE OMASTUDIO_BASELINE_DEBUG \
                OMASTUDIO_FILM_LUTS OMASTUDIO_PROFILE OMASTUDIO_QML_DIR \
                OMARCHY_PATH OMARCHY_LANGUAGE_FILE \
+               CLAUDE_CONFIG_DIR CODEX_HOME GROK_HOME \
                ANTHROPIC_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY GEMINI_API_KEY TYPESAFE_API_KEY; do
         if [ -n "${!var:-}" ]; then
             SESSION_ENV+=("${var}=${!var}")
         fi
     done
-    # The sanitized environment defaults LC_ALL to C.UTF-8, so the user's UI language is
-    # handed over separately (first match in the usual gettext order).
-    SYSTEM_LANG="${LANGUAGE:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}"
+    # Omarchy multi-account pins use set-even-if-empty semantics (`[[ -v VAR ]]`);
+    # an explicit empty string pins the implicit Main account.
+    for var in OMARCHY_AGENT_CLAUDE_HOME OMARCHY_AGENT_CODEX_HOME OMARCHY_AGENT_GROK_HOME; do
+        if [[ -v "$var" ]]; then
+            SESSION_ENV+=("${var}=${!var}")
+        fi
+    done
+    # The sanitized environment defaults LC_ALL to C.UTF-8, so the user's UI language and
+    # region format locale are handed over separately.
+    SYSTEM_LANG="${OMASTUDIO_SYSTEM_LANG:-${LANGUAGE:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}}"
     if [ -n "${SYSTEM_LANG}" ]; then
         SESSION_ENV+=("OMASTUDIO_SYSTEM_LANG=${SYSTEM_LANG}")
     fi
-    # Omarchy's own commands and mise-installed tools (gh, codex) are found as in the
-    # user's shell
+    FORMAT_LOCALE="${OMASTUDIO_FORMAT_LOCALE:-${LC_TIME:-${LC_NUMERIC:-}}}"
+    if [ -n "${FORMAT_LOCALE}" ]; then
+        SESSION_ENV+=("OMASTUDIO_FORMAT_LOCALE=${FORMAT_LOCALE}")
+    fi
+    # Omarchy's multi-account dispatchers, Omarchy commands and mise-installed tools (gh, codex)
+    # are found as in the user's shell
     exec /usr/bin/env -i \
-        PATH="/usr/bin:/bin:${HOME}/.local/bin:${HOME}/.local/share/omarchy/bin:${HOME}/.local/share/mise/shims:${HOME}/.cargo/bin" \
+        PATH="${HOME}/.local/share/omarchy/agent-accounts/bin:/usr/bin:/bin:${HOME}/.local/bin:${HOME}/.local/share/omarchy/bin:${HOME}/.local/share/mise/shims:${HOME}/.cargo/bin" \
         HOME="${HOME}" \
         USER="${USER:-$(/usr/bin/id -un 2>/dev/null || echo "user")}" \
         LANG="${LANG:-C.UTF-8}" \
@@ -56,6 +71,7 @@ if [ "${OMASTUDIO_SECURE_ENV:-0}" != "1" ]; then
         XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" \
         XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}" \
         XDG_CACHE_HOME="${XDG_CACHE_HOME:-${HOME}/.cache}" \
+        XDG_STATE_HOME="${XDG_STATE_HOME:-${HOME}/.local/state}" \
         "${SESSION_ENV[@]}" \
         OMASTUDIO_SECURE_ENV=1 \
         /bin/bash -p "$0" "$@"
@@ -68,6 +84,20 @@ for var in LD_PRELOAD LD_LIBRARY_PATH RUSTC_WRAPPER CARGO_BUILD_RUSTC_WRAPPER RU
         exit 1
     fi
 done
+
+PLUGIN_STAGE_DIR=""
+PLUGIN_BACKUP_DIR=""
+
+cleanup_plugin_staging() {
+    if [[ -n "${PLUGIN_STAGE_DIR:-}" && -e "${PLUGIN_STAGE_DIR}" ]]; then
+        /usr/bin/rm -rf "${PLUGIN_STAGE_DIR}" 2>/dev/null || true
+    fi
+    if [[ -n "${PLUGIN_BACKUP_DIR:-}" && -e "${PLUGIN_BACKUP_DIR}" ]]; then
+        /usr/bin/rm -rf "${PLUGIN_BACKUP_DIR}" 2>/dev/null || true
+    fi
+    PLUGIN_STAGE_DIR=""
+    PLUGIN_BACKUP_DIR=""
+}
 
 DIR="$(cd "$(/usr/bin/dirname "$(/usr/bin/realpath "${BASH_SOURCE[0]}")")" && /usr/bin/pwd)"
 BIN="${DIR}/omastudio-engine"
@@ -143,26 +173,91 @@ case "${1:-}" in
         esac
         ;;
     skill)
-        # `omastudio skill [dir]`: installs the agent skill (default ~/.claude/skills)
-        TARGET="${2:-${HOME}/.claude/skills}"
+        # `omastudio skill [dir]`: installs the agent skill into ~/.agents/skills/omastudio
+        # (linking into existing agent harnesses), or into the explicit [dir] when given
+        SKILL_SRC=""
         for SRC in "${DIR}/skill/omastudio/SKILL.md" "${DIR}/../share/omastudio/skill/omastudio/SKILL.md" \
                    "${HOME}/.local/share/omastudio/skill/omastudio/SKILL.md" \
                    "/usr/share/omastudio/skill/omastudio/SKILL.md"; do
             if [[ -f "${SRC}" ]]; then
-                /usr/bin/install -Dm644 "${SRC}" "${TARGET}/omastudio/SKILL.md"
-                echo "Installed ${TARGET}/omastudio/SKILL.md"
-                exit 0
+                SKILL_SRC="${SRC}"
+                break
             fi
         done
-        echo "SKILL.md not found" >&2
-        exit 1
+        if [[ -z "${SKILL_SRC}" ]]; then
+            echo "SKILL.md not found" >&2
+            exit 1
+        fi
+        if [[ -n "${2:-}" ]]; then
+            TARGET_DIR="${2}/omastudio"
+            if [[ -L "${TARGET_DIR}" || ( -e "${TARGET_DIR}" && ! -d "${TARGET_DIR}" ) ]]; then
+                echo "Refusing to overwrite non-directory or symlink at ${TARGET_DIR}" >&2
+                exit 1
+            fi
+            if [[ -L "${TARGET_DIR}/SKILL.md" || ( -e "${TARGET_DIR}/SKILL.md" && ! -f "${TARGET_DIR}/SKILL.md" ) ]]; then
+                echo "Refusing to overwrite non-regular file or symlink at ${TARGET_DIR}/SKILL.md" >&2
+                exit 1
+            fi
+            /usr/bin/install -DTm644 -- "${SKILL_SRC}" "${TARGET_DIR}/SKILL.md"
+            echo "Installed ${TARGET_DIR}/SKILL.md"
+            exit 0
+        fi
+        CANON_DIR="${HOME}/.agents/skills/omastudio"
+        if [[ -L "${CANON_DIR}" || ( -e "${CANON_DIR}" && ! -d "${CANON_DIR}" ) ]]; then
+            echo "Refusing to overwrite non-directory or symlink at ${CANON_DIR}" >&2
+            exit 1
+        fi
+        if [[ -L "${CANON_DIR}/SKILL.md" || ( -e "${CANON_DIR}/SKILL.md" && ! -f "${CANON_DIR}/SKILL.md" ) ]]; then
+            echo "Refusing to overwrite non-regular file or symlink at ${CANON_DIR}/SKILL.md" >&2
+            exit 1
+        fi
+        /usr/bin/install -DTm644 -- "${SKILL_SRC}" "${CANON_DIR}/SKILL.md"
+        echo "Installed ${CANON_DIR}/SKILL.md"
+        HARNESS_PARENTS=(
+            "${HOME}/.claude"
+            "${HOME}/.codex"
+            "${HOME}/.pi/agent"
+            "${HOME}/.gemini/config"
+            "${HOME}/.hermes"
+        )
+        for PROFILE in "${HOME}/.hermes/profiles"/*/; do
+            if [[ -d "${PROFILE}" ]]; then
+                HARNESS_PARENTS+=("${PROFILE%/}")
+            fi
+        done
+        for PARENT in "${HARNESS_PARENTS[@]}"; do
+            if [[ ! -d "${PARENT}" ]]; then
+                continue
+            fi
+            SKILLS_DIR="${PARENT}/skills"
+            if [[ ( -e "${SKILLS_DIR}" || -L "${SKILLS_DIR}" ) && ! -d "${SKILLS_DIR}" ]]; then
+                echo "Skipping ${SKILLS_DIR} (not a directory)" >&2
+                continue
+            fi
+            LINK="${SKILLS_DIR}/omastudio"
+            if [[ -e "${LINK}" || -L "${LINK}" ]]; then
+                CUR_TARGET="$(/usr/bin/readlink "${LINK}" 2>/dev/null || true)"
+                if [[ -L "${LINK}" && "${CUR_TARGET}" == "${CANON_DIR}" ]]; then
+                    echo "Linked ${LINK} -> ${CANON_DIR}"
+                else
+                    echo "Skipping ${LINK} (existing file, directory, or link not managed by OmaStudio)" >&2
+                fi
+                continue
+            fi
+            /usr/bin/mkdir -p "${SKILLS_DIR}"
+            /usr/bin/ln -s "${CANON_DIR}" "${LINK}"
+            echo "Linked ${LINK} -> ${CANON_DIR}"
+        done
+        exit 0
         ;;
     omarchy-plugin)
         # `omastudio omarchy-plugin [install|remove|status]`: the OmaStudio button in the
-        # Omarchy bar. Omarchy loads bar widgets from ~/.config/omarchy/plugins; install
-        # links the packaged widget there and enables it, remove takes it out again
+        # Omarchy bar. Omarchy 4.6 forbids symlinks inside plugin folders, so install copies
+        # real files atomically into ~/.config/omarchy/plugins/ozdil.omastudio with a marker.
         PLUGIN_ID="ozdil.omastudio"
-        PLUGIN_LINK="${XDG_CONFIG_HOME:-${HOME}/.config}/omarchy/plugins/${PLUGIN_ID}"
+        PLUGINS_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/omarchy/plugins"
+        PLUGIN_DIR="${PLUGINS_DIR}/${PLUGIN_ID}"
+        MARKER_NAME=".omastudio-managed"
         PLUGIN_SRC=""
         for SRC in "${DIR}/omarchy-plugin" "${DIR}/../share/omastudio/omarchy-plugin" \
                    "${HOME}/.local/share/omastudio/omarchy-plugin" "/usr/share/omastudio/omarchy-plugin"; do
@@ -173,24 +268,119 @@ case "${1:-}" in
         done
         case "${2:-install}" in
             install)
-                if [[ -z "${PLUGIN_SRC}" ]]; then
+                if [[ -z "${PLUGIN_SRC}" || ! -d "${PLUGIN_SRC}" ]]; then
                     echo "The OmaStudio bar widget was not found (omarchy-plugin/manifest.json)" >&2
                     exit 1
                 fi
-                if [[ -e "${PLUGIN_LINK}" && ! -L "${PLUGIN_LINK}" ]]; then
-                    echo "${PLUGIN_LINK} exists and is not a link made by OmaStudio; leaving it alone" >&2
+                PLUGIN_SRC="$(/usr/bin/realpath -- "${PLUGIN_SRC}")"
+                if [[ ! -L "${PLUGIN_DIR}" && -e "${PLUGIN_DIR}" ]]; then
+                    if [[ ! -d "${PLUGIN_DIR}" || ! -f "${PLUGIN_DIR}/${MARKER_NAME}" || -L "${PLUGIN_DIR}/${MARKER_NAME}" ]]; then
+                        echo "${PLUGIN_DIR} exists and is not managed by OmaStudio; leaving it alone" >&2
+                        exit 1
+                    fi
+                fi
+                if [[ -L "${PLUGIN_SRC}/manifest.json" || -L "${PLUGIN_SRC}/Panel.qml" ]]; then
+                    echo "Refusing to install plugin source containing symlinks: ${PLUGIN_SRC}" >&2
+                    exit 1
+                fi
+                SRC_LINK="$(/usr/bin/find "${PLUGIN_SRC}" -name .git -prune -o -type l -print -quit 2>/dev/null || true)"
+                if [[ -n "${SRC_LINK}" ]]; then
+                    echo "Refusing to install plugin source containing symlink: ${SRC_LINK}" >&2
                     exit 1
                 fi
                 if command -v omarchy-plugin-validate >/dev/null 2>&1; then
                     omarchy-plugin-validate "${PLUGIN_SRC}" || exit 1
                 fi
-                /usr/bin/mkdir -p "$(/usr/bin/dirname "${PLUGIN_LINK}")"
-                /usr/bin/ln -sfn "${PLUGIN_SRC}" "${PLUGIN_LINK}"
-                echo "Linked ${PLUGIN_LINK} -> ${PLUGIN_SRC}"
+                /usr/bin/mkdir -p "${PLUGINS_DIR}"
+                trap cleanup_plugin_staging EXIT
+                trap 'exit 130' INT
+                trap 'exit 143' TERM
+                PLUGIN_STAGE_DIR="$(/usr/bin/mktemp -d "${PLUGINS_DIR}/.${PLUGIN_ID}.staging.$$.XXXXXX")"
+                /usr/bin/chmod 755 "${PLUGIN_STAGE_DIR}"
+                /usr/bin/install -m 644 "${PLUGIN_SRC}/manifest.json" "${PLUGIN_STAGE_DIR}/manifest.json"
+                /usr/bin/install -m 644 "${PLUGIN_SRC}/Panel.qml" "${PLUGIN_STAGE_DIR}/Panel.qml"
+                if [[ -d "${PLUGIN_SRC}/i18n" ]]; then
+                    if [[ -L "${PLUGIN_SRC}/i18n" ]]; then
+                        echo "Refusing to install symlinked i18n directory: ${PLUGIN_SRC}/i18n" >&2
+                        exit 1
+                    fi
+                    I18N_FILES=()
+                    for F in "${PLUGIN_SRC}/i18n"/*.json; do
+                        if [[ -L "${F}" ]]; then
+                            echo "Refusing to install symlinked translation file: ${F}" >&2
+                            exit 1
+                        fi
+                        if [[ -f "${F}" ]]; then
+                            I18N_FILES+=("${F}")
+                        fi
+                    done
+                    if (( ${#I18N_FILES[@]} > 0 )); then
+                        /usr/bin/install -d -m 755 "${PLUGIN_STAGE_DIR}/i18n"
+                        /usr/bin/install -m 644 -t "${PLUGIN_STAGE_DIR}/i18n" -- "${I18N_FILES[@]}"
+                    fi
+                fi
+                printf 'managed-by=omastudio\n' > "${PLUGIN_STAGE_DIR}/${MARKER_NAME}"
+                /usr/bin/chmod 644 "${PLUGIN_STAGE_DIR}/${MARKER_NAME}"
+                STAGED_LINK="$(/usr/bin/find "${PLUGIN_STAGE_DIR}" -type l -print -quit 2>/dev/null || true)"
+                if [[ -n "${STAGED_LINK}" ]]; then
+                    echo "Internal error: staged plugin directory contains symlink: ${STAGED_LINK}" >&2
+                    exit 1
+                fi
+                if command -v omarchy-plugin-validate >/dev/null 2>&1; then
+                    omarchy-plugin-validate "${PLUGIN_STAGE_DIR}" || exit 1
+                fi
+                WAS_SYMLINK=0
+                if [[ -L "${PLUGIN_DIR}" ]]; then
+                    WAS_SYMLINK=1
+                fi
+                BACKUP_PATH=""
+                if [[ -L "${PLUGIN_DIR}" || -d "${PLUGIN_DIR}" ]]; then
+                    PLUGIN_BACKUP_DIR="$(/usr/bin/mktemp -d "${PLUGINS_DIR}/.${PLUGIN_ID}.backup.$$.XXXXXX")"
+                    BACKUP_PATH="${PLUGIN_BACKUP_DIR}/prev"
+                    /usr/bin/mv -T "${PLUGIN_DIR}" "${BACKUP_PATH}"
+                fi
+                if ! /usr/bin/mv -T "${PLUGIN_STAGE_DIR}" "${PLUGIN_DIR}"; then
+                    if [[ -n "${BACKUP_PATH}" && ( -e "${BACKUP_PATH}" || -L "${BACKUP_PATH}" ) ]]; then
+                        /usr/bin/mv -T "${BACKUP_PATH}" "${PLUGIN_DIR}" 2>/dev/null || true
+                    fi
+                    echo "Failed to install ${PLUGIN_DIR}" >&2
+                    exit 1
+                fi
+                PLUGIN_STAGE_DIR=""
+                if command -v omarchy-plugin-validate >/dev/null 2>&1; then
+                    if ! omarchy-plugin-validate "${PLUGIN_DIR}"; then
+                        /usr/bin/rm -rf "${PLUGIN_DIR}"
+                        if [[ -n "${BACKUP_PATH}" && ( -e "${BACKUP_PATH}" || -L "${BACKUP_PATH}" ) ]]; then
+                            /usr/bin/mv -T "${BACKUP_PATH}" "${PLUGIN_DIR}" 2>/dev/null || true
+                        fi
+                        exit 1
+                    fi
+                fi
+                cleanup_plugin_staging
+                if [[ "${WAS_SYMLINK}" == "1" ]]; then
+                    echo "Migrated ${PLUGIN_DIR} from legacy symlink to managed copy"
+                else
+                    echo "Installed ${PLUGIN_DIR}"
+                fi
                 if command -v omarchy-shell >/dev/null 2>&1; then
                     omarchy-shell -q shell rescanPlugins >/dev/null 2>&1 || true
                 fi
                 if command -v omarchy-plugin-enable >/dev/null 2>&1; then
+                    if command -v omarchy-plugin-list >/dev/null 2>&1; then
+                        for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+                            PLUGIN_LIST_JSON="$(omarchy-plugin-list --json 2>/dev/null || true)"
+                            if [[ -n "${PLUGIN_LIST_JSON}" ]]; then
+                                if command -v jq >/dev/null 2>&1; then
+                                    if jq -e --arg id "${PLUGIN_ID}" 'any(.[]; .id == $id)' <<<"${PLUGIN_LIST_JSON}" >/dev/null 2>&1; then
+                                        break
+                                    fi
+                                elif /usr/bin/grep -Fq "\"${PLUGIN_ID}\"" <<<"${PLUGIN_LIST_JSON}"; then
+                                    break
+                                fi
+                            fi
+                            /usr/bin/sleep 0.1
+                        done
+                    fi
                     # The shell rescans in the background, so the new plugin can take a
                     # moment to become known; try for up to five seconds
                     ENABLED=0
@@ -211,20 +401,33 @@ case "${1:-}" in
                 fi
                 ;;
             remove)
+                if [[ ! -L "${PLUGIN_DIR}" && -e "${PLUGIN_DIR}" ]]; then
+                    if [[ ! -d "${PLUGIN_DIR}" || ! -f "${PLUGIN_DIR}/${MARKER_NAME}" || -L "${PLUGIN_DIR}/${MARKER_NAME}" ]]; then
+                        echo "${PLUGIN_DIR} exists and is not managed by OmaStudio; leaving it alone" >&2
+                        exit 1
+                    fi
+                fi
                 if command -v omarchy-plugin-disable >/dev/null 2>&1; then
                     omarchy-plugin-disable "${PLUGIN_ID}" >/dev/null 2>&1 || true
                 fi
-                if [[ -L "${PLUGIN_LINK}" ]]; then
-                    /usr/bin/rm -f "${PLUGIN_LINK}"
-                    echo "Removed ${PLUGIN_LINK}"
+                if [[ -L "${PLUGIN_DIR}" ]]; then
+                    /usr/bin/rm -f "${PLUGIN_DIR}"
+                    echo "Removed ${PLUGIN_DIR}"
+                elif [[ -d "${PLUGIN_DIR}" && -f "${PLUGIN_DIR}/${MARKER_NAME}" && ! -L "${PLUGIN_DIR}/${MARKER_NAME}" ]]; then
+                    /usr/bin/rm -rf "${PLUGIN_DIR}"
+                    echo "Removed ${PLUGIN_DIR}"
                 fi
                 if command -v omarchy-shell >/dev/null 2>&1; then
                     omarchy-shell -q shell rescanPlugins >/dev/null 2>&1 || true
                 fi
                 ;;
             status)
-                if [[ -L "${PLUGIN_LINK}" ]]; then
-                    echo "installed: ${PLUGIN_LINK} -> $(/usr/bin/readlink "${PLUGIN_LINK}")"
+                if [[ -L "${PLUGIN_DIR}" ]]; then
+                    echo "installed (legacy symlink): ${PLUGIN_DIR} -> $(/usr/bin/readlink "${PLUGIN_DIR}") (run 'omastudio omarchy-plugin install' to migrate)"
+                elif [[ -d "${PLUGIN_DIR}" && -f "${PLUGIN_DIR}/${MARKER_NAME}" && ! -L "${PLUGIN_DIR}/${MARKER_NAME}" ]]; then
+                    echo "installed (managed copy): ${PLUGIN_DIR}"
+                elif [[ -e "${PLUGIN_DIR}" ]]; then
+                    echo "unmanaged: ${PLUGIN_DIR} (not managed by OmaStudio)"
                 else
                     echo "not installed (omastudio omarchy-plugin install)"
                 fi

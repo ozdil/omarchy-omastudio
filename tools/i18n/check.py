@@ -54,9 +54,10 @@ ENGLISH_WORD_EXCEPTIONS = {
 # Scripts each language is written in; a translation with letters but none of these
 # was left in English (or another language)
 SCRIPT = {
-    "ar": r"[؀-ۿ]", "fa": r"[؀-ۿ]", "he": r"[֐-׿]",
-    "el": r"[Ͱ-Ͽ]", "ru": r"[Ѐ-ӿ]", "uk": r"[Ѐ-ӿ]",
-    "hi": r"[ऀ-ॿ]", "th": r"[฀-๿]", "ja": r"[぀-ヿ一-鿿]",
+    "ar": r"[؀-ۿ]", "fa": r"[؀-ۿ]", "he": r"[֐-׿]", "ur": r"[؀-ۿ]",
+    "el": r"[Ͱ-Ͽ]", "ru": r"[Ѐ-ӿ]", "uk": r"[Ѐ-ӿ]", "bg": r"[Ѐ-ӿ]", "sr": r"[Ѐ-ӿ]",
+    "hi": r"[ऀ-ॿ]", "bn": r"[ঀ-৿]", "ta": r"[஀-௿]", "si": r"[඀-෿]",
+    "th": r"[฀-๿]", "ja": r"[぀-ヿ一-鿿]",
     "ko": r"[가-힯]", "zh_CN": r"[一-鿿]", "zh_TW": r"[一-鿿]",
 }
 

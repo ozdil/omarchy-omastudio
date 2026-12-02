@@ -8,7 +8,7 @@ use omastudio_engine::{
         self, JevDecisions, ai_auto_enhance, ai_classify_scene, ai_classify_scene_with_jev,
         ai_optimize_for_social, apply_jev_decisions_to_recipe,
     },
-    gpu, hash, icc, paths,
+    gpu, hash, hw, icc, paths,
     pipeline::{process_buffer_16_to_8_ex, process_split_comparison_16_to_8_ex},
     raw::{self, RawImage},
     recipe::{Catalog, CatalogItem, Recipe},
@@ -381,32 +381,41 @@ pub fn run_dag() {
     print_json(&ResponseWrapper::ok(info));
 }
 
-pub fn run_status() {
-    #[derive(Serialize)]
-    struct StatusInfo {
-        app: String,
-        version: String,
-        status: String,
-        active_mode: String,
-        active_theme: String,
-        supported_raw_formats: Vec<String>,
-        supported_cameras_count: usize,
-        icc_profiles_count: usize,
-        local_only_mode: bool,
-        gpu: gpu::GpuStatus,
-        features: Vec<String>,
-    }
-    let status = StatusInfo {
+#[derive(Serialize)]
+struct StatusInfo {
+    app: String,
+    version: String,
+    status: String,
+    platform: hw::Platform,
+    omarchy_platform: &'static str,
+    arch: &'static str,
+    memory: hw::MemoryInfo,
+    active_mode: String,
+    active_theme: String,
+    supported_raw_formats: Vec<String>,
+    supported_cameras_count: usize,
+    icc_profiles_count: usize,
+    local_only_mode: bool,
+    gpu: gpu::GpuStatus,
+    features: Vec<String>,
+}
+
+fn build_status_info_with(hw_info: hw::HardwareInfo, gpu_status: gpu::GpuStatus) -> StatusInfo {
+    StatusInfo {
         app: "OmaStudio".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         status: "ready".to_string(),
+        platform: hw_info.platform,
+        omarchy_platform: hw_info.omarchy_platform,
+        arch: hw_info.arch,
+        memory: hw_info.memory,
         active_mode: "studio".to_string(),
         active_theme: theme::active_theme_name(),
         supported_raw_formats: raw::RAW_EXTENSIONS.iter().map(|e| e.to_uppercase()).collect(),
         supported_cameras_count: raw::supported_cameras().len(),
         icc_profiles_count: icc::list_icc_profiles().len(),
         local_only_mode: true,
-        gpu: gpu::status(),
+        gpu: gpu_status,
         features: vec![
             "colour_grading".into(),
             "channel_mixer".into(),
@@ -437,6 +446,128 @@ pub fn run_status() {
             "omarchy_theme_and_font".into(),
             "control_socket".into(),
         ],
-    };
-    print_json(&ResponseWrapper::ok(status));
+    }
+}
+
+fn build_status_info() -> StatusInfo {
+    build_status_info_with(hw::detect(), gpu::status())
+}
+
+pub fn run_status() {
+    print_json(&ResponseWrapper::ok(build_status_info()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_gpu_status(platform: hw::Platform) -> gpu::GpuStatus {
+        gpu::GpuStatus {
+            enabled: false,
+            name: None,
+            vendor: None,
+            backend: None,
+            device_type: None,
+            driver: None,
+            features: Vec::new(),
+            stages_enabled: false,
+            dma_buf_export: false,
+            platform,
+            unified_memory: platform.is_unified_memory_platform(),
+            vram_cap_mib: 160,
+            reason: Some("test".to_string()),
+        }
+    }
+
+    #[test]
+    fn status_info_serializes_legacy_and_hardware_platform_fields() {
+        let cases = [
+            (
+                hw::HardwareInfo {
+                    platform: hw::Platform::X86_64,
+                    omarchy_platform: "x86",
+                    arch: "x86_64",
+                    qualcomm_soc: None,
+                    n1x_legacy_bios: false,
+                    memory: hw::MemoryInfo {
+                        total_mib: 32768,
+                        available_mib: 24000,
+                        gpu_reclaim_mib: 0,
+                        low_memory: false,
+                        unified_memory: false,
+                    },
+                },
+                "x86_64",
+                "x86",
+            ),
+            (
+                hw::HardwareInfo {
+                    platform: hw::Platform::Aarch64N1x,
+                    omarchy_platform: "aarch64-n1x",
+                    arch: "aarch64",
+                    qualcomm_soc: None,
+                    n1x_legacy_bios: false,
+                    memory: hw::MemoryInfo {
+                        total_mib: 65536,
+                        available_mib: 50000,
+                        gpu_reclaim_mib: 4096,
+                        low_memory: false,
+                        unified_memory: true,
+                    },
+                },
+                "aarch64-n1x",
+                "aarch64-n1x",
+            ),
+            (
+                hw::HardwareInfo {
+                    platform: hw::Platform::Aarch64QualcommX2,
+                    omarchy_platform: "aarch64-qualcomm",
+                    arch: "aarch64",
+                    qualcomm_soc: Some("qcom,glymur"),
+                    n1x_legacy_bios: false,
+                    memory: hw::MemoryInfo {
+                        total_mib: 8192,
+                        available_mib: 5120,
+                        gpu_reclaim_mib: 512,
+                        low_memory: true,
+                        unified_memory: true,
+                    },
+                },
+                "aarch64-qualcomm-x2",
+                "aarch64-qualcomm",
+            ),
+        ];
+
+        for (hw_info, expected_platform, expected_omarchy) in cases {
+            let status = build_status_info_with(hw_info, sample_gpu_status(hw_info.platform));
+            let val = serde_json::to_value(&status).unwrap();
+            for key in [
+                "app",
+                "version",
+                "status",
+                "active_mode",
+                "active_theme",
+                "supported_raw_formats",
+                "supported_cameras_count",
+                "icc_profiles_count",
+                "local_only_mode",
+                "gpu",
+                "features",
+                "platform",
+                "omarchy_platform",
+                "arch",
+                "memory",
+            ] {
+                assert!(val.get(key).is_some(), "missing status key {key}");
+            }
+            assert_eq!(val["platform"], expected_platform);
+            assert_eq!(val["omarchy_platform"], expected_omarchy);
+            assert_eq!(val["arch"], hw_info.arch);
+            assert_eq!(val["memory"]["total_mib"], hw_info.memory.total_mib);
+            assert_eq!(val["memory"]["available_mib"], hw_info.memory.available_mib);
+            assert_eq!(val["memory"]["gpu_reclaim_mib"], hw_info.memory.gpu_reclaim_mib);
+            assert_eq!(val["memory"]["low_memory"], hw_info.memory.low_memory);
+            assert_eq!(val["memory"]["unified_memory"], hw_info.memory.unified_memory);
+        }
+    }
 }
