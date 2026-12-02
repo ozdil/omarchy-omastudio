@@ -58,7 +58,11 @@ impl CfaFrame {
                     if !(0..=2).contains(v) {
                         return None;
                     }
-                    xt[r][c] = *v as u8;
+                    // `c_char` is `i8` on x86_64 and `u8` on aarch64.
+                    #[allow(clippy::unnecessary_cast)]
+                    {
+                        xt[r][c] = *v as u8;
+                    }
                 }
             }
             CfaPattern::XTrans(xt)
