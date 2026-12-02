@@ -6,7 +6,7 @@ use std::sync::{Mutex, OnceLock};
 
 use cxx_qt_lib::QQmlApplicationEngine;
 
-use crate::preview_shm::{ReceivedDmaBufFrame, dmabuf_enabled_by_env};
+use crate::preview_shm::{ReceivedDmaBufFrame, dmabuf_enabled_for_env};
 
 #[cxx_qt::bridge]
 pub mod ffi {
@@ -34,6 +34,7 @@ pub mod ffi {
         type QQmlApplicationEngine = cxx_qt_lib::QQmlApplicationEngine;
 
         include!("viewport_rhi_bridge.h");
+        fn probe_vulkan_rhi_capabilities() -> u8;
         fn configure_vulkan_graphics_api(allow_vulkan: bool);
         fn configure_surface_format(prefer_hdr_float: bool, prefer_10bit: bool, color_space_code: i32);
         fn configure_window_and_show(
@@ -60,17 +61,113 @@ fn inbox() -> &'static Mutex<Option<ParkedFrame>> {
     INBOX.get_or_init(|| Mutex::new(None))
 }
 
+const VULKAN_PROBE_HW_DEVICE: u8 = 1 << 0;
+const VULKAN_PROBE_EXT_EXTERNAL_MEMORY: u8 = 1 << 1;
+const VULKAN_PROBE_EXT_EXTERNAL_MEMORY_FD: u8 = 1 << 2;
+const VULKAN_PROBE_EXT_EXTERNAL_MEMORY_DMA_BUF: u8 = 1 << 3;
+const VULKAN_PROBE_EXT_IMAGE_DRM_FORMAT_MODIFIER: u8 = 1 << 4;
+const VULKAN_PROBE_EXT_EXTERNAL_SEMAPHORE_FD: u8 = 1 << 5;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct VulkanProbe {
+    hardware_vulkan: bool,
+    ext_external_memory: bool,
+    ext_external_memory_fd: bool,
+    ext_external_memory_dma_buf: bool,
+    ext_image_drm_format_modifier: bool,
+    ext_external_semaphore_fd: bool,
+}
+
+impl VulkanProbe {
+    const fn from_mask(mask: u8) -> Self {
+        Self {
+            hardware_vulkan: (mask & VULKAN_PROBE_HW_DEVICE) != 0,
+            ext_external_memory: (mask & VULKAN_PROBE_EXT_EXTERNAL_MEMORY) != 0,
+            ext_external_memory_fd: (mask & VULKAN_PROBE_EXT_EXTERNAL_MEMORY_FD) != 0,
+            ext_external_memory_dma_buf: (mask & VULKAN_PROBE_EXT_EXTERNAL_MEMORY_DMA_BUF) != 0,
+            ext_image_drm_format_modifier: (mask & VULKAN_PROBE_EXT_IMAGE_DRM_FORMAT_MODIFIER) != 0,
+            ext_external_semaphore_fd: (mask & VULKAN_PROBE_EXT_EXTERNAL_SEMAPHORE_FD) != 0,
+        }
+    }
+
+    const fn supports_dmabuf_extensions(self) -> bool {
+        self.hardware_vulkan
+            && self.ext_external_memory
+            && self.ext_external_memory_fd
+            && self.ext_external_memory_dma_buf
+            && self.ext_image_drm_format_modifier
+            && self.ext_external_semaphore_fd
+    }
+}
+
+fn vulkan_probe() -> VulkanProbe {
+    static PROBE: OnceLock<VulkanProbe> = OnceLock::new();
+    *PROBE.get_or_init(|| VulkanProbe::from_mask(ffi::probe_vulkan_rhi_capabilities()))
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct RhiEnv<'a> {
+    qt_quick_backend: Option<&'a str>,
+    qsg_rhi_backend: Option<&'a str>,
+    omastudio_gpu: Option<&'a str>,
+    preview_mode: Option<&'a str>,
+}
+
+impl RhiEnv<'_> {
+    fn is_software(&self) -> bool {
+        self.qt_quick_backend
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("software"))
+    }
+
+    fn has_explicit_backend(&self) -> bool {
+        self.qsg_rhi_backend.is_some_and(|v| !v.trim().is_empty())
+    }
+
+    fn dmabuf_allowed_by_env(&self) -> bool {
+        dmabuf_enabled_for_env(
+            self.qt_quick_backend,
+            self.qsg_rhi_backend,
+            self.omastudio_gpu,
+            self.preview_mode,
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RhiStartupDecision {
+    request_vulkan_api: bool,
+    enable_dmabuf_extensions: bool,
+}
+
+fn decide_rhi_startup(env: RhiEnv<'_>, probe: VulkanProbe) -> RhiStartupDecision {
+    RhiStartupDecision {
+        request_vulkan_api: !env.has_explicit_backend() && !env.is_software() && probe.hardware_vulkan,
+        enable_dmabuf_extensions: env.dmabuf_allowed_by_env() && probe.supports_dmabuf_extensions(),
+    }
+}
+
 /// Configures Qt Quick to use the Vulkan RHI backend and 10-bit/FP16 `QSurfaceFormat`
-/// prior to `QGuiApplication::new()` unless overridden by `QSG_RHI_BACKEND` or software mode.
+/// prior to `QGuiApplication::new()` unless overridden by `QSG_RHI_BACKEND`, software mode,
+/// or absence of a non-CPU hardware Vulkan physical device.
 pub fn configure_graphics_api() {
-    let explicit_backend = std::env::var("QSG_RHI_BACKEND")
-        .ok()
-        .is_some_and(|v| !v.trim().is_empty());
-    let software = std::env::var("QT_QUICK_BACKEND")
-        .ok()
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("software"));
-    ffi::configure_vulkan_graphics_api(!explicit_backend && !software);
-    if !software {
+    let qt_quick = std::env::var("QT_QUICK_BACKEND").ok();
+    let qsg_rhi = std::env::var("QSG_RHI_BACKEND").ok();
+    let gpu = std::env::var("OMASTUDIO_GPU").ok();
+    let mode = std::env::var("OMASTUDIO_PREVIEW_MODE").ok();
+    let env = RhiEnv {
+        qt_quick_backend: qt_quick.as_deref(),
+        qsg_rhi_backend: qsg_rhi.as_deref(),
+        omastudio_gpu: gpu.as_deref(),
+        preview_mode: mode.as_deref(),
+    };
+    let probe = if !env.has_explicit_backend() && !env.is_software() {
+        vulkan_probe()
+    } else {
+        VulkanProbe::default()
+    };
+    let decision = decide_rhi_startup(env, probe);
+    ffi::configure_vulkan_graphics_api(decision.request_vulkan_api);
+    if !env.is_software() {
         let info = crate::wayland_color::detected();
         ffi::configure_surface_format(info.prefer_hdr_float, info.prefer_10bit, info.color_space_code);
     }
@@ -78,11 +175,29 @@ pub fn configure_graphics_api() {
 
 /// Applies per-window surface format and Vulkan DMA-BUF/SYNC_FD extensions on the root
 /// `QQuickWindow` before showing the window (`Main.qml` starts with `visible: false`).
+/// Extensions are only requested when both environment overrides and the cached pre-flight
+/// Vulkan probe confirm all 5 required extensions are advertised by Qt's target GPU.
 pub fn configure_window_and_show(engine: Pin<&mut QQmlApplicationEngine>) {
+    let qt_quick = std::env::var("QT_QUICK_BACKEND").ok();
+    let qsg_rhi = std::env::var("QSG_RHI_BACKEND").ok();
+    let gpu = std::env::var("OMASTUDIO_GPU").ok();
+    let mode = std::env::var("OMASTUDIO_PREVIEW_MODE").ok();
+    let env = RhiEnv {
+        qt_quick_backend: qt_quick.as_deref(),
+        qsg_rhi_backend: qsg_rhi.as_deref(),
+        omastudio_gpu: gpu.as_deref(),
+        preview_mode: mode.as_deref(),
+    };
+    let probe = if env.dmabuf_allowed_by_env() {
+        vulkan_probe()
+    } else {
+        VulkanProbe::default()
+    };
+    let decision = decide_rhi_startup(env, probe);
     let info = crate::wayland_color::detected();
     ffi::configure_window_and_show(
         engine,
-        dmabuf_enabled_by_env(),
+        decision.enable_dmabuf_extensions,
         info.prefer_hdr_float,
         info.prefer_10bit,
         info.color_space_code,
@@ -202,5 +317,217 @@ mod tests {
             drop(OwnedFd::from_raw_fd(taken.sync_fd));
         }
         assert!(!take_pending_dmabuf_frame().ok);
+    }
+
+    #[test]
+    fn vulkan_probe_mask_requires_hw_and_all_five_extensions() {
+        const ALL_EXTS: u8 = VULKAN_PROBE_EXT_EXTERNAL_MEMORY
+            | VULKAN_PROBE_EXT_EXTERNAL_MEMORY_FD
+            | VULKAN_PROBE_EXT_EXTERNAL_MEMORY_DMA_BUF
+            | VULKAN_PROBE_EXT_IMAGE_DRM_FORMAT_MODIFIER
+            | VULKAN_PROBE_EXT_EXTERNAL_SEMAPHORE_FD;
+        const FULL_MASK: u8 = VULKAN_PROBE_HW_DEVICE | ALL_EXTS;
+
+        let empty = VulkanProbe::from_mask(0);
+        assert!(!empty.hardware_vulkan);
+        assert!(!empty.supports_dmabuf_extensions());
+
+        // Extension bits without hardware device bit must never enable DMA-BUF extensions.
+        let exts_without_hw = VulkanProbe::from_mask(ALL_EXTS);
+        assert!(!exts_without_hw.hardware_vulkan);
+        assert!(!exts_without_hw.supports_dmabuf_extensions());
+
+        // Hardware GPU with 0 extensions: Vulkan RHI OK, DMA-BUF extensions disabled.
+        let hw_only = VulkanProbe::from_mask(VULKAN_PROBE_HW_DEVICE);
+        assert!(hw_only.hardware_vulkan);
+        assert!(!hw_only.supports_dmabuf_extensions());
+
+        // All 6 bits set: both HW Vulkan and DMA-BUF extensions supported.
+        let full = VulkanProbe::from_mask(FULL_MASK);
+        assert!(full.hardware_vulkan);
+        assert!(full.supports_dmabuf_extensions());
+
+        // Missing any single one of the 5 DMA-BUF/SYNC_FD extensions must disable extension requests.
+        for bit in [
+            VULKAN_PROBE_EXT_EXTERNAL_MEMORY,
+            VULKAN_PROBE_EXT_EXTERNAL_MEMORY_FD,
+            VULKAN_PROBE_EXT_EXTERNAL_MEMORY_DMA_BUF,
+            VULKAN_PROBE_EXT_IMAGE_DRM_FORMAT_MODIFIER,
+            VULKAN_PROBE_EXT_EXTERNAL_SEMAPHORE_FD,
+        ] {
+            let missing_one = VulkanProbe::from_mask(FULL_MASK & !bit);
+            assert!(missing_one.hardware_vulkan);
+            assert!(
+                !missing_one.supports_dmabuf_extensions(),
+                "missing extension bit 0x{bit:02x} must disable DMA-BUF extensions"
+            );
+        }
+    }
+
+    #[test]
+    fn rhi_startup_decision_matrix() {
+        const FULL_MASK: u8 = VULKAN_PROBE_HW_DEVICE
+            | VULKAN_PROBE_EXT_EXTERNAL_MEMORY
+            | VULKAN_PROBE_EXT_EXTERNAL_MEMORY_FD
+            | VULKAN_PROBE_EXT_EXTERNAL_MEMORY_DMA_BUF
+            | VULKAN_PROBE_EXT_IMAGE_DRM_FORMAT_MODIFIER
+            | VULKAN_PROBE_EXT_EXTERNAL_SEMAPHORE_FD;
+        let full_probe = VulkanProbe::from_mask(FULL_MASK);
+        let no_hw_probe = VulkanProbe::from_mask(0);
+
+        // 1. No hardware Vulkan (e.g. llvmpipe, N1X BIOS 0.x simpledrm): neither Vulkan API nor DMA-BUF.
+        assert_eq!(
+            decide_rhi_startup(RhiEnv::default(), no_hw_probe),
+            RhiStartupDecision {
+                request_vulkan_api: false,
+                enable_dmabuf_extensions: false,
+            }
+        );
+
+        // 2. Hardware Vulkan with all 5 extensions and clean env: both enabled.
+        assert_eq!(
+            decide_rhi_startup(RhiEnv::default(), full_probe),
+            RhiStartupDecision {
+                request_vulkan_api: true,
+                enable_dmabuf_extensions: true,
+            }
+        );
+
+        // 3. Hardware Vulkan missing each of the 5 extensions individually: Vulkan RHI + memfd fallback.
+        for bit in [
+            VULKAN_PROBE_EXT_EXTERNAL_MEMORY,
+            VULKAN_PROBE_EXT_EXTERNAL_MEMORY_FD,
+            VULKAN_PROBE_EXT_EXTERNAL_MEMORY_DMA_BUF,
+            VULKAN_PROBE_EXT_IMAGE_DRM_FORMAT_MODIFIER,
+            VULKAN_PROBE_EXT_EXTERNAL_SEMAPHORE_FD,
+        ] {
+            assert_eq!(
+                decide_rhi_startup(RhiEnv::default(), VulkanProbe::from_mask(FULL_MASK & !bit)),
+                RhiStartupDecision {
+                    request_vulkan_api: true,
+                    enable_dmabuf_extensions: false,
+                }
+            );
+        }
+
+        // 4. OMASTUDIO_PREVIEW_MODE=shm / memfd: Vulkan RHI allowed, DMA-BUF extensions off.
+        for mode in ["shm", "memfd", "file"] {
+            assert_eq!(
+                decide_rhi_startup(
+                    RhiEnv {
+                        preview_mode: Some(mode),
+                        ..RhiEnv::default()
+                    },
+                    full_probe,
+                ),
+                RhiStartupDecision {
+                    request_vulkan_api: true,
+                    enable_dmabuf_extensions: false,
+                }
+            );
+        }
+
+        // 5. OMASTUDIO_GPU=off|0|cpu: DMA-BUF extensions never requested.
+        for gpu in ["off", "OFF", "0", "cpu", "CPU"] {
+            assert_eq!(
+                decide_rhi_startup(
+                    RhiEnv {
+                        omastudio_gpu: Some(gpu),
+                        ..RhiEnv::default()
+                    },
+                    full_probe,
+                ),
+                RhiStartupDecision {
+                    request_vulkan_api: true,
+                    enable_dmabuf_extensions: false,
+                }
+            );
+        }
+
+        // 6. Explicit QSG_RHI_BACKEND=opengl: do not override graphics API, no DMA-BUF extensions.
+        assert_eq!(
+            decide_rhi_startup(
+                RhiEnv {
+                    qsg_rhi_backend: Some("opengl"),
+                    ..RhiEnv::default()
+                },
+                full_probe,
+            ),
+            RhiStartupDecision {
+                request_vulkan_api: false,
+                enable_dmabuf_extensions: false,
+            }
+        );
+
+        // 7. Explicit QSG_RHI_BACKEND=vulkan: do not call setGraphicsApi override, still guard DMA-BUF by probe.
+        assert_eq!(
+            decide_rhi_startup(
+                RhiEnv {
+                    qsg_rhi_backend: Some("vulkan"),
+                    ..RhiEnv::default()
+                },
+                full_probe,
+            ),
+            RhiStartupDecision {
+                request_vulkan_api: false,
+                enable_dmabuf_extensions: true,
+            }
+        );
+        assert_eq!(
+            decide_rhi_startup(
+                RhiEnv {
+                    qsg_rhi_backend: Some("vulkan"),
+                    ..RhiEnv::default()
+                },
+                VulkanProbe::from_mask(FULL_MASK & !VULKAN_PROBE_EXT_EXTERNAL_SEMAPHORE_FD),
+            ),
+            RhiStartupDecision {
+                request_vulkan_api: false,
+                enable_dmabuf_extensions: false,
+            }
+        );
+
+        // 8. Whitespace-only QSG_RHI_BACKEND is treated as unset.
+        assert_eq!(
+            decide_rhi_startup(
+                RhiEnv {
+                    qsg_rhi_backend: Some("   "),
+                    ..RhiEnv::default()
+                },
+                full_probe,
+            ),
+            RhiStartupDecision {
+                request_vulkan_api: true,
+                enable_dmabuf_extensions: true,
+            }
+        );
+
+        // 9. QT_QUICK_BACKEND=software: neither Vulkan API nor DMA-BUF extensions.
+        assert_eq!(
+            decide_rhi_startup(
+                RhiEnv {
+                    qt_quick_backend: Some("software"),
+                    ..RhiEnv::default()
+                },
+                full_probe,
+            ),
+            RhiStartupDecision {
+                request_vulkan_api: false,
+                enable_dmabuf_extensions: false,
+            }
+        );
+    }
+
+    #[test]
+    fn live_vulkan_probe_ffi_returns_valid_mask_and_caches() {
+        let raw = ffi::probe_vulkan_rhi_capabilities();
+        // Only the 6 defined capability bits may ever be set.
+        assert_eq!(raw & !0x3F, 0, "unexpected high bits in Vulkan probe mask: 0x{raw:02x}");
+        // Extension bits must never be set when no non-CPU hardware Vulkan device is selected.
+        if (raw & VULKAN_PROBE_HW_DEVICE) == 0 {
+            assert_eq!(raw, 0, "extension bits set without hardware Vulkan device: 0x{raw:02x}");
+        }
+        // Cached OnceLock probe must be idempotent.
+        assert_eq!(vulkan_probe(), vulkan_probe());
     }
 }

@@ -10,18 +10,20 @@ depends=('libraw>=0.22' 'lcms2' 'sqlite' 'xdg-desktop-portal' 'qt6-base>=6.12' '
 optdepends=(
     'quickshell: OmaStudio button in the Omarchy bar'
     'vulkan-icd-loader: GPU compute pipeline (demosaic, point ops, local filters)'
-    'nvidia-utils: NVIDIA RTX 20–50 Vulkan driver (with nvidia-open; legacy GTX 900/10xx use AUR nvidia-580xx-utils or vulkan-nouveau)'
+    'nvidia-utils: NVIDIA RTX 20–50 (nvidia-open) and aarch64 N1/N1X & GB10 (linux-omarchy-nvidia-open) Vulkan driver (legacy GTX 900/10xx: AUR nvidia-580xx-utils or vulkan-nouveau)'
     'vulkan-nouveau: open-source Mesa NVK Vulkan driver for NVIDIA GPUs (including legacy GTX 900/10xx)'
     'vulkan-radeon: AMD Radeon RDNA 2–4 & Strix Halo APU Vulkan driver (Mesa RADV)'
     'vulkan-intel: Intel Arc Alchemist/Battlemage & Core Ultra Xe2/Xe3 Vulkan driver (Mesa ANV)'
     'vulkan-asahi: Apple Silicon M1–M4 Vulkan driver on Linux (Mesa Honeykrisp)'
-    'vulkan-freedreno: Qualcomm Snapdragon X/X2 Adreno Vulkan driver (Mesa Turnip)'
+    'vulkan-freedreno: Qualcomm Snapdragon X1 (Hamoa/Purwa) & X2 (Glymur/Mahua/Kalambo) Adreno Vulkan driver (Mesa Turnip; pair with qcom-firmware-extract)'
+    'qcom-firmware-extract: extract Qualcomm Adreno GPU and Hexagon NPU firmware on Snapdragon X1/X2 laptops'
     'lensfun: medium format lens correction profiles'
     'perl-image-exiftool: preserve EXIF metadata on export'
     'libultrahdr: ISO 21496-1 Ultra HDR JPEG gain-map export (ultrahdr_app)'
     'ffmpeg: AVIF export fallback'
     'curl: AI edit assistant'
     'libsecret: keep AI provider keys and cloud account keys in the keyring (secret-tool)'
+    'omarchy-local-ai: Omarchy 4.6 local and Tailscale-shared AI models (omarchy models)'
     'ollama: local AI models'
     'onnxruntime: local AI masks on the NPU, GPU or CPU'
     'onnxruntime-cuda: NVIDIA CUDA / TensorRT / TensorRT-RTX acceleration for local AI masks'
@@ -68,9 +70,11 @@ package() {
     install -Dm644 omastudio.desktop "$pkgdir/usr/share/applications/omastudio.desktop"
     install -Dm644 assets/icon.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/omastudio.svg"
     install -Dm644 assets/icon-mono.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/omastudio-mono.svg"
+    install -Dm644 assets/icons/papercraft/omastudio.svg.tpl "$pkgdir/usr/share/omastudio/icons/papercraft/omastudio.svg.tpl"
     ln -sf "omastudio.desktop" "$pkgdir/usr/share/applications/omaraw.desktop"
-    # Omarchy bar widget; `omastudio omarchy-plugin install` links it into ~/.config/omarchy/plugins
+    # Omarchy bar widget; `omastudio omarchy-plugin install` copies it into ~/.config/omarchy/plugins
     install -Dm644 -t "$pkgdir/usr/share/omastudio/omarchy-plugin" omarchy-plugin/Panel.qml omarchy-plugin/manifest.json
+    install -Dm644 -t "$pkgdir/usr/share/omastudio/omarchy-plugin/i18n" omarchy-plugin/i18n/*.json
     install -Dm644 skill/omastudio/SKILL.md "$pkgdir/usr/share/omastudio/skill/omastudio/SKILL.md"
     install -Dm644 README.md "$pkgdir/usr/share/doc/omastudio/README.md"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

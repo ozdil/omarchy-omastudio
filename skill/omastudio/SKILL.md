@@ -15,6 +15,7 @@ OmaStudio is the RAW photo editor of the user's Omarchy desktop. It has an engin
    (stdio). To add it to Claude Code: `claude mcp add omastudio -- omastudio mcp`.
 2. **Command line.** Every engine command prints one JSON object
    `{"success": bool, "data": ..., "error": ...}`:
+   - `omastudio status`: engine status, detected hardware platform (`platform`, `omarchy_platform`, `arch`), `/proc/meminfo` snapshot (`memory`: `total_mib`, `available_mib`, `gpu_reclaim_mib`, `low_memory`, `unified_memory`) and embedded `gpu` status
    - `omastudio inspect <photo>`: camera, lens, exposure, histogram, scene
    - `omastudio ai-auto <photo>`: suggested recipe
    - `omastudio render <photo> --recipe '<json>' --out /tmp/preview.ppm`
@@ -29,10 +30,10 @@ OmaStudio is the RAW photo editor of the user's Omarchy desktop. It has an engin
    - `omastudio medium-format info|lcc-create|multishot|tether ...`: Hasselblad/Phase One metadata, flat-field LCC calibration, 4-shot merge
    - `omastudio xmp export <photo>` / `xmp import <photo>`: XMP sidecars for Lightroom, Capture One, darktable
    - `omastudio cloud status|connect|list|fetch|upload|disconnect`: cloud accounts through rclone and `gh`
-   - `omastudio ai edit <photo> --prompt "..." --recipe '<json|->'`: the user's configured AI provider proposes a recipe
-   - `omastudio gpu`: GPU compute pipeline status (Vulkan / OpenGL ES, `OMASTUDIO_GPU`, `OMASTUDIO_GPU_STAGES`, `OMASTUDIO_GPU_DEVICE`)
+   - `omastudio ai providers|local|use <provider> [model]|key <provider>|edit <photo> --prompt "..." --recipe '<json|->'`: inspect/select AI providers (`omarchy`, `omarchy-local`, `ollama`, `lmstudio`, cloud APIs) or propose a recipe with the configured provider
+   - `omastudio gpu`: GPU compute pipeline status (`platform`, `unified_memory`, `vram_cap_mib` [160 MiB default / 96 MiB on 8 GiB hosts], `dma_buf_export`, Vulkan / OpenGL ES, `OMASTUDIO_GPU=off|0|cpu|software`, `OMASTUDIO_GPU_STAGES`, `OMASTUDIO_GPU_DEVICE`, `OMASTUDIO_PREVIEW_MODE`)
    - `omastudio bench [photo] [--runs N]`: stage-by-stage preview benchmark (set `OMASTUDIO_PROFILE=1` for per-pass GPU timings)
-   - `omastudio npu`: local model runtime (ONNX Runtime), hardware-verified NPU/GPU providers, installed models
+   - `omastudio npu`: local model runtime (ONNX Runtime), `platform`, actionable setup `hints`, hardware-verified `providers`, `compiled_providers`, and installed `models` (verifies `libQnnHtp.so` + `/dev/fastrpc-*` on Snapdragon X1/X2 and CUDA/TensorRT or BIOS `0.x` on NVIDIA N1X/GB10)
    - `omastudio ai-mask <photo> --kind subject|sky`: mask image from a local model, usable as a
      `{"type": "bitmap", "path": ...}` layer shape
 3. **The open window.** `omastudio ipc <method> [args]` answers with one line:
@@ -73,6 +74,23 @@ field and send it with `apply_recipe`, or use `adjust` for exposure and white ba
 `rendering_intent` (perceptual, relative_colorimetric, saturation, absolute_colorimetric),
 `output_dir` (default `~/Pictures/OmaStudio_Exports`), `name_tag`, `watermark`,
 `artist_copyright`, `strip_gps`, `preserve_exif`.
+
+## Omarchy 4.6 integration
+
+- **Shared skill installation:** `omastudio skill` (launcher command, plain text) installs canonically into `~/.agents/skills/omastudio/SKILL.md` and symlinks `omastudio` into `skills/` inside each existing harness directory (`~/.claude`, `~/.codex`, `~/.pi/agent`, `~/.gemini/config`, `~/.hermes`, `~/.hermes/profiles/*`) without overwriting user-managed files. Pass `omastudio skill <dir>` to install into a custom directory instead.
+- **Omarchy Local AI & Tailscale sharing:** Provider `omarchy-local` (`Omarchy Local`) discovers running `kind == "text"` models from `omarchy/agent-local/status.json` (`unit == "active" && sub_state == "running"`) and paired Tailscale peers from `network.json` (`<host>/<recipe>`, ready when `paired && offline == "" && unit == "active"`, no `sub_state`; `$XDG_STATE_HOME` with `$HOME/.local/state` fallback). Auth keys are passed over stdin (`curl -K -`, never argv): local `omarchy/agent-local/key`, remote per-host `omarchy/agent-local/remotes/<host>.key`. Selection priority: explicit `--model` > saved `omastudio ai use omarchy-local <model>` choice (when running; not used when routed via `defaults/agent = local`) > `omarchy/defaults/local-model` > `status.json.last` > local > remote.
+- **Default agent `"local"` & multi-account dispatch:** Setting `~/.config/omarchy/defaults/agent` to `local` routes the `omarchy` provider directly to `omarchy-local` without spawning a CLI or container. For multi-account `claude`, `codex`, and `grok`, `~/.local/share/omarchy/agent-accounts/bin` is prepended first on `PATH`, and `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME` plus empty-string-preserving `OMARCHY_AGENT_{CLAUDE,CODEX,GROK}_HOME` pins are forwarded, while headless photo-edit dispatch via `omarchy` uses `claude`, `codex`, or `local`.
+- **ARM64 & platform JSON fields:** `status` reports `platform` (`x86_64`, `aarch64`, `aarch64-apple`, `aarch64-qualcomm-x1`, `aarch64-qualcomm-x2`, `aarch64-qualcomm`, `aarch64-n1x`, `aarch64-gb10`), `omarchy_platform` (`x86`, `aarch64`, `aarch64-apple`, `aarch64-qualcomm`, `aarch64-n1x`, `aarch64-gb10`), `arch`, and `memory` (`total_mib`, `available_mib`, `gpu_reclaim_mib`, `low_memory`, `unified_memory`). `gpu` reports `platform`, `unified_memory`, and `vram_cap_mib`; `npu` reports `platform` and `hints`.
+- **Managed bar plugin:** `omastudio omarchy-plugin install|remove|status` (launcher command, plain text) copies real files with zero symlinks (`manifest.json`, `Panel.qml`, 50-language `i18n/*.json` for `Commons.Translations`, `.omastudio-managed`) atomically into `~/.config/omarchy/plugins/ozdil.omastudio`, validates with `omarchy-plugin-validate`, triggers `omarchy-shell -q shell rescanPlugins`, and enables it.
+- **Glassy windows color-accuracy override:** To keep OmaStudio opaque and unblurred when Omarchy's Glassy toggle is enabled, append this rule at the **bottom of `~/.config/hypr/hyprland.lua` AFTER `require("default.hypr.toggles")`** (do **not** put it in `~/.config/hypr/looknfeel.lua`, which loads before `default.hypr.toggles` and gets overridden by `window-glassy.lua`):
+  ```lua
+  o.window("^omastudio$", { opacity = "1.0 override 1.0 override 1.0 override", no_blur = true })
+  ```
+  Reload and verify with `hyprctl reload && hyprctl configerrors`.
+- **Papercraft themed SVG icon:** Activate the packaged template into Omarchy's user icon directory with:
+  ```bash
+  install -Dm644 /usr/share/omastudio/icons/papercraft/omastudio.svg.tpl ~/.config/omarchy/icons/papercraft/omastudio.svg.tpl && omarchy-theme-set-icons
+  ```
 
 ## Rules
 

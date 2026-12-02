@@ -31,6 +31,28 @@ LANGS = sorted(p.stem.removeprefix("qml_") for p in (ROOT / "app" / "i18n").glob
 STATE = {"lang": "en", "ui_state": ""}
 
 
+def _normalize_abs_dir(raw):
+    trimmed = raw.strip()
+    if not trimmed or "\x00" in trimmed or not trimmed.startswith("/"):
+        return None
+    if ".." in Path(trimmed).parts:
+        return None
+    return trimmed.rstrip("/") or "/"
+
+
+def _xdg_dir(env_name, fallback_rel):
+    env_dir = _normalize_abs_dir(os.environ.get(env_name, ""))
+    if env_dir is not None:
+        return env_dir
+    base = _normalize_abs_dir(os.environ.get("HOME", ""))
+    if base is None:
+        return ""
+    rel = fallback_rel.strip("/")
+    if not rel:
+        return base
+    return f"/{rel}" if base == "/" else f"{base}/{rel}"
+
+
 @QmlElement
 @QmlSingleton
 class Host(QObject):
@@ -38,6 +60,7 @@ class Host(QObject):
     uiLanguageChanged = Signal()
     languageChoiceChanged = Signal()
     systemLanguageChanged = Signal()
+    formatLocaleChanged = Signal()
 
     @Property(str, constant=True)
     def openPath(self):
@@ -46,6 +69,14 @@ class Host(QObject):
     @Property(str, constant=True)
     def homeDir(self):
         return str(Path.home())
+
+    @Property(str, constant=True)
+    def xdgStateDir(self):
+        return _xdg_dir("XDG_STATE_HOME", ".local/state")
+
+    @Property(str, constant=True)
+    def xdgConfigDir(self):
+        return _xdg_dir("XDG_CONFIG_HOME", ".config")
 
     @Property(str, constant=True)
     def enginePath(self):
@@ -69,6 +100,14 @@ class Host(QObject):
 
     @Property(str, constant=True)
     def omarchyLanguageFile(self):
+        return ""
+
+    @Property(str, notify=formatLocaleChanged)
+    def formatLocale(self):
+        return ""
+
+    @Property(str, constant=True)
+    def omarchyRegionFile(self):
         return ""
 
     @Property(str, constant=True)
@@ -101,6 +140,10 @@ class Host(QObject):
 
     @Slot()
     def refreshSystemLanguage(self):
+        pass
+
+    @Slot()
+    def refreshFormatLocale(self):
         pass
 
     @Slot(result=str)
@@ -231,6 +274,9 @@ def main():
         shutil.copytree(ROOT / "app" / "qml", qml)
         (qml / "i18n").mkdir()
         for ts in (ROOT / "app" / "i18n").glob("qml_*.ts"):
+            # Mirror app/build.rs (QTBUG-124898): alias qml_pt.ts -> qml_pt_PT.qm so bare
+            # qml_pt.qm does not shadow qml_pt_BR.qm on Qt < 6.7.2.
+            qm_stem = "qml_pt_PT" if ts.stem == "qml_pt" else ts.stem
             subprocess.run(
                 [
                     lrelease,
@@ -239,7 +285,7 @@ def main():
                     "-removeidentical",
                     str(ts),
                     "-qm",
-                    str(qml / "i18n" / (ts.stem + ".qm")),
+                    str(qml / "i18n" / (qm_stem + ".qm")),
                 ],
                 check=True,
             )
@@ -260,7 +306,7 @@ def main():
                 return
             code = pending.pop(0)
             STATE["lang"] = code
-            engine.setUiLanguage(code)
+            engine.setUiLanguage("pt_PT" if code == "pt" else code)
             # Let bindings and layouts settle before grabbing
             QTimer.singleShot(
                 400,

@@ -1,5 +1,6 @@
-//! GPU compute through wgpu: Vulkan on NVIDIA (proprietary driver and NVK), AMD
-//! (RADV), Intel (ANV) and Qualcomm Adreno (Turnip), OpenGL ES 3.1 where Vulkan is
+//! GPU compute through wgpu: Vulkan on NVIDIA (proprietary driver, N1X/GB10
+//! Blackwell, and NVK), AMD (RADV), Intel (ANV), Apple Silicon (Honeykrisp), and
+//! Qualcomm Snapdragon X1/X2 Adreno (Turnip), OpenGL ES 3.1 where Vulkan is
 //! missing. Every GPU path has a CPU twin and any failure falls back to it, so the
 //! GPU only ever makes things faster.
 //!
@@ -34,10 +35,39 @@ const MAX_TIMEOUT_MS: u64 = 300_000;
 /// Maximum persisted Vulkan pipeline cache blob size (64 MiB).
 const MAX_PIPELINE_CACHE_BYTES: usize = 64 << 20;
 
-/// Persistent cached buffer pool cap per stage; larger export allocations are evicted
-/// after use or after `OVERSIZED_IDLE_EVICT` to keep VRAM bounded.
-pub(super) const PREVIEW_VRAM_CAP: u64 = 160 << 20;
-pub(super) const OVERSIZED_IDLE_EVICT: Duration = Duration::from_secs(10);
+/// Persistent cached buffer pool cap per stage on standard (>= 12 GiB) systems;
+/// larger export allocations are evicted after use or idle timeout to keep VRAM bounded.
+const PREVIEW_VRAM_CAP_DEFAULT: u64 = 160 << 20;
+/// Tighter cap on 8 GiB (`low_memory`) systems so OmaStudio stays clear of zram/swap.
+const PREVIEW_VRAM_CAP_LOW_MEM: u64 = 96 << 20;
+const OVERSIZED_IDLE_EVICT_DEFAULT: Duration = Duration::from_secs(10);
+const OVERSIZED_IDLE_EVICT_LOW_MEM: Duration = Duration::from_secs(4);
+
+pub(super) const fn preview_vram_cap_for(low_memory: bool) -> u64 {
+    if low_memory { PREVIEW_VRAM_CAP_LOW_MEM } else { PREVIEW_VRAM_CAP_DEFAULT }
+}
+
+pub(super) const fn oversized_idle_evict_for(low_memory: bool) -> Duration {
+    if low_memory { OVERSIZED_IDLE_EVICT_LOW_MEM } else { OVERSIZED_IDLE_EVICT_DEFAULT }
+}
+
+pub(super) fn preview_vram_cap() -> u64 {
+    preview_vram_cap_for(crate::hw::is_low_memory())
+}
+
+pub(super) fn oversized_idle_evict() -> Duration {
+    oversized_idle_evict_for(crate::hw::is_low_memory())
+}
+
+fn is_unified_memory_gpu(
+    platform: crate::hw::Platform,
+    mem_unified: bool,
+    device_type: Option<wgpu::DeviceType>,
+) -> bool {
+    platform.is_unified_memory_platform()
+        || mem_unified
+        || matches!(device_type, Some(wgpu::DeviceType::IntegratedGpu))
+}
 
 /// Window within which repeated device losses count as a rapid reset loop.
 const RAPID_LOSS_WINDOW: Duration = Duration::from_secs(5);
@@ -151,6 +181,13 @@ impl Gpu {
         }
     }
 
+    /// Whether this adapter shares unified system memory with the CPU (ARM64 unified-memory SoCs
+    /// such as N1X/GB10/Snapdragon/Apple Silicon, or integrated x86/ARM APUs).
+    pub(super) fn is_unified_memory(&self) -> bool {
+        let platform = crate::hw::platform();
+        is_unified_memory_gpu(platform, platform.is_unified_memory_platform(), Some(self.info.device_type))
+    }
+
     /// Acquires exclusive access to submit GPU work. Interactive callers register as
     /// waiters so background multi-band work yields between bands.
     pub(super) fn lock_job(&self, interactive: bool) -> JobGuard<'_> {
@@ -199,7 +236,7 @@ impl Gpu {
         }
         let raw_bytes = (needed_samples as u64).checked_mul(2)?;
         let alloc_bytes = raw_bytes.next_multiple_of(4).max(4);
-        if alloc_bytes > max_bytes || alloc_bytes > PREVIEW_VRAM_CAP {
+        if alloc_bytes > max_bytes || alloc_bytes > preview_vram_cap() {
             return None;
         }
         let slice = &input[..needed_samples];
@@ -362,6 +399,12 @@ pub struct GpuStatus {
     pub stages_enabled: bool,
     /// Whether zero-copy Vulkan DMA-BUF + explicit SYNC_FD preview export is supported.
     pub dma_buf_export: bool,
+    /// Detected hardware platform (`x86_64`, `aarch64-n1x`, `aarch64-qualcomm-x2`, etc.).
+    pub platform: crate::hw::Platform,
+    /// Whether this GPU shares unified system memory with the CPU.
+    pub unified_memory: bool,
+    /// Active persistent per-stage VRAM pool cap in MiB (160 normal, 96 on 8 GiB hosts).
+    pub vram_cap_mib: u64,
     /// Why no GPU is used, when none is.
     pub reason: Option<String>,
 }
@@ -504,6 +547,9 @@ fn feature_names(features: wgpu::Features) -> Vec<&'static str> {
 }
 
 pub fn status() -> GpuStatus {
+    let platform = crate::hw::platform();
+    let mem = crate::hw::memory_info();
+    let vram_cap_mib = preview_vram_cap_for(mem.low_memory) >> 20;
     match acquire_result() {
         Ok(g) => GpuStatus {
             enabled: true,
@@ -515,6 +561,9 @@ pub fn status() -> GpuStatus {
             features: feature_names(g.features),
             stages_enabled: stages_worthwhile(&g),
             dma_buf_export: g.dmabuf_caps.is_some_and(dmabuf::DmaBufCaps::is_supported),
+            platform,
+            unified_memory: is_unified_memory_gpu(platform, mem.unified_memory, Some(g.info.device_type)),
+            vram_cap_mib,
             reason: None,
         },
         Err(e) => GpuStatus {
@@ -527,6 +576,9 @@ pub fn status() -> GpuStatus {
             features: Vec::new(),
             stages_enabled: false,
             dma_buf_export: false,
+            platform,
+            unified_memory: is_unified_memory_gpu(platform, mem.unified_memory, None),
+            vram_cap_mib,
             reason: Some(e),
         },
     }
@@ -652,12 +704,16 @@ fn load_pipeline_cache(device: &wgpu::Device, info: &wgpu::AdapterInfo, features
     (Some(cache), path)
 }
 
+fn gpu_software_value(raw: Option<&str>) -> bool {
+    raw.is_some_and(|v| v.trim().eq_ignore_ascii_case("software"))
+}
+
 fn init() -> Result<Gpu, InitError> {
-    let mode = std::env::var("OMASTUDIO_GPU").unwrap_or_default();
-    if matches!(mode.as_str(), "off" | "0" | "cpu") {
+    let mode = std::env::var("OMASTUDIO_GPU").ok();
+    if crate::preview_shm::gpu_disabled_value(mode.as_deref()) {
         return Err(InitError::Permanent("Disabled by OMASTUDIO_GPU".to_string()));
     }
-    let allow_software = mode == "software";
+    let allow_software = gpu_software_value(mode.as_deref());
     let backends = wgpu::Backends::VULKAN | wgpu::Backends::GL;
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends,
@@ -734,20 +790,28 @@ fn init() -> Result<Gpu, InitError> {
                 hal_adapter.shared_instance().raw_instance(),
                 hal_adapter.raw_physical_device(),
             );
-            let supports_ext_sem_fd = hal_adapter
-                .physical_device_capabilities()
-                .supports_extension(ash::khr::external_semaphore_fd::NAME);
-            if has_dmabuf_features && supports_ext_sem_fd {
-                // SAFETY: `VK_KHR_external_semaphore_fd` was just verified in `physical_device_capabilities()`;
-                // callback only appends that supported extension without removing any wgpu-required features.
+            let caps = hal_adapter.physical_device_capabilities();
+            let supports_ext_mem = has_dmabuf_features
+                && caps.supports_extension(ash::khr::external_memory_fd::NAME)
+                && caps.supports_extension(ash::ext::external_memory_dma_buf::NAME);
+            let supports_drm_mod = caps.supports_extension(ash::ext::image_drm_format_modifier::NAME);
+            let supports_ext_sem_fd = caps.supports_extension(ash::khr::external_semaphore_fd::NAME);
+            if supports_ext_mem && supports_drm_mod && supports_ext_sem_fd {
+                // SAFETY: Both extensions were just verified in `physical_device_capabilities()`;
+                // callback only appends them if absent without removing any wgpu-required features.
                 let opened = unsafe {
                     hal_adapter.open_with_callback(
                         features,
                         &limits,
                         &wgpu::MemoryHints::Performance,
                         Some(Box::new(|args| {
-                            if !args.extensions.contains(&ash::khr::external_semaphore_fd::NAME) {
-                                args.extensions.push(ash::khr::external_semaphore_fd::NAME);
+                            for ext in [
+                                ash::khr::external_semaphore_fd::NAME,
+                                ash::ext::image_drm_format_modifier::NAME,
+                            ] {
+                                if !args.extensions.contains(&ext) {
+                                    args.extensions.push(ext);
+                                }
                             }
                         })),
                     )
@@ -762,6 +826,7 @@ fn init() -> Result<Gpu, InitError> {
                             dmabuf_caps = Some(dmabuf::DmaBufCaps {
                                 device_uuid,
                                 external_memory_dma_buf: true,
+                                image_drm_format_modifier: true,
                                 external_semaphore_fd: true,
                             });
                         }
@@ -772,14 +837,16 @@ fn init() -> Result<Gpu, InitError> {
                 } else {
                     dmabuf_caps = Some(dmabuf::DmaBufCaps {
                         device_uuid,
-                        external_memory_dma_buf: has_dmabuf_features,
+                        external_memory_dma_buf: supports_ext_mem,
+                        image_drm_format_modifier: supports_drm_mod,
                         external_semaphore_fd: false,
                     });
                 }
             } else {
                 dmabuf_caps = Some(dmabuf::DmaBufCaps {
                     device_uuid,
-                    external_memory_dma_buf: has_dmabuf_features,
+                    external_memory_dma_buf: supports_ext_mem,
+                    image_drm_format_modifier: supports_drm_mod,
                     external_semaphore_fd: false,
                 });
             }
@@ -829,9 +896,12 @@ fn init() -> Result<Gpu, InitError> {
 }
 
 /// Persistent micro-benchmark record for integrated / unified-memory GPUs (AMD Strix
-/// Halo, Apple Silicon Honeykrisp, Intel Xe3, Qualcomm Adreno Turnip).
+/// Halo, Apple Silicon Honeykrisp, Intel Xe3, NVIDIA N1X/GB10 Blackwell, and Qualcomm
+/// Snapdragon X1/X2 Adreno Turnip).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct GpuBenchEntry {
+    #[serde(default)]
+    platform: String,
     vendor: u32,
     device: u32,
     driver: String,
@@ -843,12 +913,16 @@ struct GpuBenchEntry {
 }
 
 impl GpuBenchEntry {
-    fn matches(&self, info: &wgpu::AdapterInfo) -> bool {
+    fn matches_adapter(&self, info: &wgpu::AdapterInfo) -> bool {
         self.vendor == info.vendor
             && self.device == info.device
             && self.driver == info.driver
             && self.driver_info == info.driver_info
             && self.engine_version == env!("CARGO_PKG_VERSION")
+    }
+
+    fn matches(&self, info: &wgpu::AdapterInfo, platform: &str) -> bool {
+        self.platform == platform && self.matches_adapter(info)
     }
 }
 
@@ -886,9 +960,10 @@ fn save_gpu_bench_cache(path: &Path, cache: &GpuBenchCache) {
 }
 
 fn evaluate_integrated_gpu(gpu: &Gpu) -> bool {
+    let platform = crate::hw::platform().as_str();
     let path = gpu_bench_cache_path();
     let mut cache = load_gpu_bench_cache(&path);
-    if let Some(hit) = cache.entries.iter().find(|e| e.matches(&gpu.info)) {
+    if let Some(hit) = cache.entries.iter().find(|e| e.matches(&gpu.info, platform)) {
         return hit.worthwhile;
     }
     // One-time synthetic 2560x1707 resident-source GPU vs CPU comparison (~30-50 ms).
@@ -942,8 +1017,11 @@ fn evaluate_integrated_gpu(gpu: &Gpu) -> bool {
     let cpu_ms = t_cpu.elapsed().as_secs_f64() * 1000.0;
     let worthwhile = gpu_ms < cpu_ms * 0.85;
 
-    cache.entries.retain(|e| !e.matches(&gpu.info));
+    cache.entries.retain(|e| {
+        !(e.matches(&gpu.info, platform) || (e.platform.is_empty() && e.matches_adapter(&gpu.info)))
+    });
     cache.entries.push(GpuBenchEntry {
+        platform: platform.to_string(),
         vendor: gpu.info.vendor,
         device: gpu.info.device,
         driver: gpu.info.driver.clone(),
@@ -966,9 +1044,9 @@ fn evaluate_integrated_gpu(gpu: &Gpu) -> bool {
 /// 1. `OMASTUDIO_GPU_STAGES=on|off` explicit override.
 /// 2. Discrete GPUs always enable GPU stages.
 /// 3. Integrated / unified-memory APUs (AMD Strix Halo, Apple Honeykrisp, Intel Xe3,
-///    Qualcomm Adreno) run a cached one-time resident-source micro-benchmark
-///    (`$XDG_CACHE_HOME/omastudio/gpu-bench-v1.json`) and enable GPU stages when
-///    `gpu_ms < cpu_ms * 0.85`.
+///    NVIDIA N1X/GB10 Blackwell, Qualcomm Snapdragon X1/X2 Adreno) run a cached one-time
+///    resident-source micro-benchmark (`$XDG_CACHE_HOME/omastudio/gpu-bench-v1.json`) and
+///    enable GPU stages when `gpu_ms < cpu_ms * 0.85`.
 pub fn stages_worthwhile(gpu: &Gpu) -> bool {
     match std::env::var("OMASTUDIO_GPU_STAGES").as_deref() {
         Ok("on") => true,
@@ -1173,6 +1251,7 @@ mod tests {
         info.driver = "radv".into();
         info.driver_info = "Mesa 26.0.0".into();
         let entry = GpuBenchEntry {
+            platform: "x86_64".into(),
             vendor: info.vendor,
             device: info.device,
             driver: info.driver.clone(),
@@ -1188,17 +1267,127 @@ mod tests {
         let loaded = load_gpu_bench_cache(&path);
         assert_eq!(loaded.version, GPU_BENCH_CACHE_VERSION);
         assert_eq!(loaded.entries, vec![entry]);
-        assert!(loaded.entries[0].matches(&info));
+        assert!(loaded.entries[0].matches(&info, "x86_64"));
+        assert!(!loaded.entries[0].matches(&info, "aarch64-n1x"));
+
+        // Cross-platform entries (N1X vs GB10, X1 vs X2) must not collide.
+        let n1x_entry = GpuBenchEntry {
+            platform: "aarch64-n1x".into(),
+            ..loaded.entries[0].clone()
+        };
+        assert!(n1x_entry.matches(&info, "aarch64-n1x"));
+        assert!(!n1x_entry.matches(&info, "aarch64-gb10"));
+
+        let x1_entry = GpuBenchEntry {
+            platform: "aarch64-qualcomm-x1".into(),
+            ..loaded.entries[0].clone()
+        };
+        assert!(x1_entry.matches(&info, "aarch64-qualcomm-x1"));
+        assert!(!x1_entry.matches(&info, "aarch64-qualcomm-x2"));
+
+        // Legacy v1 JSON without `"platform"` deserializes cleanly and misses platform-keyed lookup.
+        let legacy_json = format!(
+            r#"{{"version":1,"entries":[{{"vendor":{},"device":{},"driver":"radv","driver_info":"Mesa 26.0.0","engine_version":"{}","gpu_ms":8.2,"cpu_ms":29.4,"worthwhile":true}}]}}"#,
+            info.vendor,
+            info.device,
+            env!("CARGO_PKG_VERSION")
+        );
+        std::fs::write(&path, legacy_json).unwrap();
+        let legacy = load_gpu_bench_cache(&path);
+        assert_eq!(legacy.entries.len(), 1);
+        assert!(legacy.entries[0].platform.is_empty());
+        assert!(legacy.entries[0].matches_adapter(&info));
+        assert!(!legacy.entries[0].matches(&info, "x86_64"));
 
         let mut bumped_driver = info.clone();
         bumped_driver.driver_info = "Mesa 26.1.0".into();
-        assert!(!loaded.entries[0].matches(&bumped_driver));
+        assert!(!loaded.entries[0].matches(&bumped_driver, "x86_64"));
 
         let mut other_device = info;
         other_device.device = 0x9999;
-        assert!(!loaded.entries[0].matches(&other_device));
+        assert!(!loaded.entries[0].matches(&other_device, "x86_64"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dynamic_vram_cap_and_evict_respect_low_memory() {
+        assert_eq!(preview_vram_cap_for(false), 160 << 20);
+        assert_eq!(preview_vram_cap_for(true), 96 << 20);
+        assert_eq!(oversized_idle_evict_for(false), Duration::from_secs(10));
+        assert_eq!(oversized_idle_evict_for(true), Duration::from_secs(4));
+    }
+
+    #[test]
+    fn unified_memory_gpu_policy_covers_arm64_and_x86_adapters() {
+        use crate::hw::Platform;
+        for unified_plat in [
+            Platform::Aarch64N1x,
+            Platform::Aarch64Gb10,
+            Platform::Aarch64QualcommX1,
+            Platform::Aarch64QualcommX2,
+            Platform::Aarch64Qualcomm,
+            Platform::Aarch64Apple,
+        ] {
+            for dev in [
+                None,
+                Some(wgpu::DeviceType::DiscreteGpu),
+                Some(wgpu::DeviceType::IntegratedGpu),
+                Some(wgpu::DeviceType::Cpu),
+            ] {
+                assert!(
+                    is_unified_memory_gpu(unified_plat, false, dev),
+                    "{unified_plat} with {dev:?} must report unified_memory"
+                );
+            }
+        }
+        for non_unified in [Platform::X86_64, Platform::Aarch64] {
+            assert!(is_unified_memory_gpu(non_unified, false, Some(wgpu::DeviceType::IntegratedGpu)));
+            assert!(!is_unified_memory_gpu(non_unified, false, Some(wgpu::DeviceType::DiscreteGpu)));
+            assert!(!is_unified_memory_gpu(non_unified, false, Some(wgpu::DeviceType::Cpu)));
+            assert!(!is_unified_memory_gpu(non_unified, false, None));
+            assert!(is_unified_memory_gpu(non_unified, true, None));
+        }
+    }
+
+    #[test]
+    fn gpu_status_reports_platform_and_vram_cap() {
+        let st = status();
+        assert_eq!(st.platform, crate::hw::platform());
+        assert_eq!(st.vram_cap_mib, preview_vram_cap() >> 20);
+        assert!(st.vram_cap_mib == 96 || st.vram_cap_mib == 160);
+        let val = serde_json::to_value(&st).unwrap();
+        assert_eq!(val["platform"], crate::hw::platform().as_str());
+        assert!(val["unified_memory"].is_boolean());
+        assert_eq!(val["vram_cap_mib"], st.vram_cap_mib);
+    }
+
+    #[test]
+    fn gpu_env_mode_parsing_is_case_insensitive_and_trimmed() {
+        for disabled in ["off", "OFF", "Off", "0", " 0 ", "cpu", "CPU", " off ", "\tCPU\n"] {
+            assert!(
+                crate::preview_shm::gpu_disabled_value(Some(disabled)),
+                "{disabled:?} should disable GPU"
+            );
+            assert!(
+                !gpu_software_value(Some(disabled)),
+                "{disabled:?} should not enable software GPU"
+            );
+        }
+        for sw in ["software", "SOFTWARE", "Software", " software ", "\tSOFTWARE\n"] {
+            assert!(
+                !crate::preview_shm::gpu_disabled_value(Some(sw)),
+                "{sw:?} should not disable GPU"
+            );
+            assert!(gpu_software_value(Some(sw)), "{sw:?} should enable software GPU");
+        }
+        for neutral in [None, Some(""), Some("   "), Some("auto"), Some("AUTO"), Some("on")] {
+            assert!(
+                !crate::preview_shm::gpu_disabled_value(neutral),
+                "{neutral:?} should not disable GPU"
+            );
+            assert!(!gpu_software_value(neutral), "{neutral:?} should not enable software GPU");
+        }
     }
 
     #[test]
@@ -1273,9 +1462,11 @@ mod tests {
         };
         let st = status();
         assert!(st.enabled);
+        assert_eq!(st.platform, crate::hw::platform());
+        assert_eq!(st.vram_cap_mib, preview_vram_cap() >> 20);
         eprintln!(
-            "GPU status: name={:?} features={:?} stages_enabled={} max_wg_storage={}",
-            st.name, st.features, st.stages_enabled, gpu.limits.max_compute_workgroup_storage_size
+            "GPU status: name={:?} platform={} vram_cap_mib={} features={:?} stages_enabled={} max_wg_storage={}",
+            st.name, st.platform, st.vram_cap_mib, st.features, st.stages_enabled, gpu.limits.max_compute_workgroup_storage_size
         );
         if gpu.features.contains(wgpu::Features::PIPELINE_CACHE) {
             assert!(gpu.pipeline_cache.is_some());

@@ -4,7 +4,7 @@ import QtQuick.Controls
 import OmaStudio.Host
 
 // Edit assistant: a vision model (Claude, OpenAI, OpenRouter, Gemini, Omarchy's default
-// agent, Ollama or LM Studio) looks at the developed photo and sets the global
+// agent, Omarchy Local, Ollama or LM Studio) looks at the developed photo and sets the global
 // adjustments from a request in plain words. Provider setup stores API keys in the Secret Service through the engine.
 ColumnLayout {
     id: root
@@ -25,15 +25,67 @@ ColumnLayout {
     property string explanation: ""
     property bool busy: editProc.running
     property bool connecting: setupProc.running && setupProc.action === "local"
+
+    // Normalizes an absolute directory without ".." traversal and without trailing slash
+    // (preserving "/"); returns "" for empty, undefined (preview mock), relative, or unsafe values.
+    function normalizeBase(base) {
+        var s = String(base || "").trim();
+        if (s === "" || s.charAt(0) !== "/" || /(^|\/)\.\.(\/|$)/.test(s)) return "";
+        while (s.length > 1 && s.charAt(s.length - 1) === "/")
+            s = s.slice(0, -1);
+        return s;
+    }
+
+    function joinPath(base, rel) {
+        var b = root.normalizeBase(base);
+        if (b === "") return "";
+        return (b === "/" ? "" : b) + rel;
+    }
+
+    // XDG bases from Host (already normalized in app/src/host.rs); optional $HOME fallbacks
+    // stay "" when identical to XDG (default Omarchy layout) so zero duplicate watches exist,
+    // and activate only when custom $XDG_*_HOME differs from $HOME (matching upstream
+    // omarchy-local-ai / omarchy-default-agent writing directly under $HOME).
+    readonly property string xdgConfigBase: root.normalizeBase(Host.xdgConfigDir)
+    readonly property string xdgStateBase: root.normalizeBase(Host.xdgStateDir)
+    readonly property string homeBase: root.normalizeBase(Host.homeDir)
+    readonly property string fallbackConfigBase: {
+        var h = root.joinPath(root.homeBase, "/.config");
+        return (root.xdgConfigBase !== "" && h !== "" && h !== root.xdgConfigBase) ? h : "";
+    }
+    readonly property string fallbackStateBase: {
+        var h = root.joinPath(root.homeBase, "/.local/state");
+        return (root.xdgStateBase !== "" && h !== "" && h !== root.xdgStateBase) ? h : "";
+    }
+
     // Omarchy's default agent (omarchy-default-agent), read live: edits through the
     // "omarchy" provider always go to whichever agent is set there
     property string omarchyAgent: ""
     property bool agentSeen: false
-    readonly property bool omarchyAgentUsable: root.omarchyAgent === "claude" || root.omarchyAgent === "codex"
-    // The saved choice is a local server (Ollama, LM Studio) that answers
+    property bool xdgAgentReady: false
+    property bool xdgAgentPresent: false
+    property string xdgAgentName: ""
+    property bool homeAgentReady: false
+    property string homeAgentName: ""
+    property bool pendingLocalAgentFollow: false
+    readonly property bool omarchyLocalReady: {
+        var i = 0;
+        var p;
+        for (i = 0; i < root.providers.length; i++) {
+            p = root.providers[i];
+            if (p.id === "omarchy-local") return !!p.ready;
+        }
+        return false;
+    }
+    readonly property bool omarchyAgentUsable: root.omarchyAgent === "claude"
+        || root.omarchyAgent === "codex"
+        || (root.omarchyAgent === "local" && root.omarchyLocalReady)
+    // The saved choice is a local server (Omarchy AI, Omarchy Local, Ollama, LM Studio) that answers
     readonly property bool localConnected: {
-        for (var i = 0; i < root.providers.length; i++) {
-            var p = root.providers[i];
+        var i = 0;
+        var p;
+        for (i = 0; i < root.providers.length; i++) {
+            p = root.providers[i];
             if (p.id === root.choice.provider) return p.local && p.ready;
         }
         return false;
@@ -46,10 +98,28 @@ ColumnLayout {
     // A local AI answered the connect request
     signal localConnectedNow()
 
-    Component.onCompleted: refresh()
+    Component.onCompleted: root.refresh()
+
+    Timer {
+        id: refreshTimer
+        interval: 100
+        repeat: false
+        onTriggered: root.refresh()
+    }
+
+    function scheduleRefresh() {
+        if (root.enginePath === "") return;
+        refreshTimer.restart();
+    }
 
     function refresh() {
-        if (root.enginePath === "" || listProc.running) return;
+        if (root.enginePath === "") return;
+        refreshTimer.stop();
+        if (listProc.running) {
+            listProc.pendingRefresh = true;
+            return;
+        }
+        listProc.pendingRefresh = false;
         listProc.command = [root.enginePath, "ai", "providers"];
         listProc.running = true;
     }
@@ -91,11 +161,22 @@ ColumnLayout {
 
     Process {
         id: listProc
+        property bool pendingRefresh: false
         onFinished: function(exitCode, output) {
             var resp = root.parse(output);
             if (resp.success) {
                 root.providers = resp.data.providers || [];
                 root.choice = resp.data.choice || {};
+            }
+            if (listProc.pendingRefresh) {
+                listProc.pendingRefresh = false;
+                root.refresh();
+                return;
+            }
+            if (root.pendingLocalAgentFollow) {
+                root.pendingLocalAgentFollow = false;
+                if (resp.success && root.omarchyAgent === "local")
+                    root.followOrNotifyOmarchyAgent("local");
             }
         }
     }
@@ -148,8 +229,11 @@ ColumnLayout {
         }
         onFinished: function(exitCode, output) {
             var resp = root.parse(output);
+            var localModel = resp.success
+                ? (resp.data.provider === "omarchy" ? root.agentLabel(resp.data.model) : resp.data.model)
+                : "";
             var ok = setupProc.action === "key" ? qsTr("API key stored in the keyring")
-                   : setupProc.action === "local" ? qsTr("Connected to local AI: %1").arg(resp.success ? resp.data.model : "")
+                   : setupProc.action === "local" ? qsTr("Connected to local AI: %1").arg(localModel)
                    : setupProc.action === "follow" ? qsTr("Omarchy's default AI is now %1").arg(root.agentLabel(root.omarchyAgent))
                    : qsTr("Provider saved");
             root.notify(resp.success ? ok : String(resp.error || qsTr("Failed")).split("\n")[0], !resp.success);
@@ -158,23 +242,167 @@ ColumnLayout {
         }
     }
 
-    WatchedFile {
-        path: Host.homeDir + "/.config/omarchy/defaults/agent"
-        watch: true
-        onLoaded: root.agentChanged(String(text).split("\n")[0].trim())
-        onLoadFailed: root.agentChanged("")
+    // Digests keep only fields that affect provider readiness/ordering, preventing
+    // status.json download progress ticks or network.json heartbeats from thrashing
+    // `omastudio-engine ai providers` (secret-tool + localhost probes).
+    function statusDigest(raw) {
+        var d, models, keys, parts, i, m;
+        try {
+            d = JSON.parse(String(raw || ""));
+            if (!d || typeof d !== "object") return "";
+            models = d.models && typeof d.models === "object" ? d.models : {};
+            keys = Object.keys(models).sort();
+            parts = [String(d.last || "")];
+            for (i = 0; i < keys.length; i++) {
+                m = models[keys[i]];
+                if (!m || typeof m !== "object") continue;
+                parts.push(keys[i] + "|" + String(m.recipe || "") + "|" + String(m.kind || "")
+                    + "|" + String(m.unit || "") + "|" + String(m.sub_state || "")
+                    + "|" + String(m.endpoint || ""));
+            }
+            return parts.join("\n");
+        } catch (e) {
+            return String(raw || "");
+        }
     }
 
-    // When the user picks another default agent in Omarchy, OmaStudio follows it
-    // without a restart: the button and chat show the new agent, and a local server
-    // chosen earlier gives way to it
-    function agentChanged(name) {
-        var first = !root.agentSeen;
-        root.agentSeen = true;
-        if (!first && name === root.omarchyAgent) return;
-        root.omarchyAgent = name;
-        root.refresh();
-        if (first || root.enginePath === "") return;
+    function networkDigest(raw) {
+        var d, models, keys, parts, i, m;
+        try {
+            d = JSON.parse(String(raw || ""));
+            if (!d || typeof d !== "object") return "";
+            models = d.models && typeof d.models === "object" ? d.models : {};
+            keys = Object.keys(models).sort();
+            parts = [];
+            for (i = 0; i < keys.length; i++) {
+                m = models[keys[i]];
+                if (!m || typeof m !== "object") continue;
+                parts.push(keys[i] + "|" + String(m.host || "") + "|" + String(m.recipe || "")
+                    + "|" + String(m.kind || "") + "|" + String(m.paired === true)
+                    + "|" + String(m.offline || "") + "|" + String(m.unit || "")
+                    + "|" + String(m.endpoint || ""));
+            }
+            return parts.join("\n");
+        } catch (e) {
+            return String(raw || "");
+        }
+    }
+
+    function handleLocalWatchUpdate(watcher, digest) {
+        var first = !watcher.seen;
+        watcher.seen = true;
+        if (first) {
+            watcher.lastDigest = digest;
+            return;
+        }
+        if (digest === watcher.lastDigest) return;
+        watcher.lastDigest = digest;
+        root.scheduleRefresh();
+    }
+
+    function syncOmarchyAgent() {
+        var name;
+        if (agentFile.path !== "" && !root.xdgAgentReady) return;
+        if (agentFallbackFile.path !== "" && !root.homeAgentReady) return;
+        name = root.xdgAgentPresent ? root.xdgAgentName : root.homeAgentName;
+        root.agentChanged(name);
+    }
+
+    WatchedFile {
+        id: agentFile
+        path: root.joinPath(root.xdgConfigBase, "/omarchy/defaults/agent")
+        watch: true
+        onLoaded: {
+            root.xdgAgentPresent = true;
+            root.xdgAgentName = String(agentFile.text).split("\n")[0].trim();
+            root.xdgAgentReady = true;
+            root.syncOmarchyAgent();
+        }
+        onLoadFailed: {
+            root.xdgAgentPresent = false;
+            root.xdgAgentName = "";
+            root.xdgAgentReady = true;
+            root.syncOmarchyAgent();
+        }
+    }
+
+    WatchedFile {
+        id: agentFallbackFile
+        path: root.joinPath(root.fallbackConfigBase, "/omarchy/defaults/agent")
+        watch: true
+        onLoaded: {
+            root.homeAgentName = String(agentFallbackFile.text).split("\n")[0].trim();
+            root.homeAgentReady = true;
+            root.syncOmarchyAgent();
+        }
+        onLoadFailed: {
+            root.homeAgentName = "";
+            root.homeAgentReady = true;
+            root.syncOmarchyAgent();
+        }
+    }
+
+    WatchedFile {
+        id: localModelFile
+        property bool seen: false
+        property string lastDigest: ""
+        path: root.joinPath(root.xdgConfigBase, "/omarchy/defaults/local-model")
+        watch: true
+        onLoaded: root.handleLocalWatchUpdate(localModelFile, String(localModelFile.text).split("\n")[0].trim())
+        onLoadFailed: root.handleLocalWatchUpdate(localModelFile, "")
+    }
+
+    WatchedFile {
+        id: localModelFallbackFile
+        property bool seen: false
+        property string lastDigest: ""
+        path: root.joinPath(root.fallbackConfigBase, "/omarchy/defaults/local-model")
+        watch: true
+        onLoaded: root.handleLocalWatchUpdate(localModelFallbackFile, String(localModelFallbackFile.text).split("\n")[0].trim())
+        onLoadFailed: root.handleLocalWatchUpdate(localModelFallbackFile, "")
+    }
+
+    WatchedFile {
+        id: localStatusFile
+        property bool seen: false
+        property string lastDigest: ""
+        path: root.joinPath(root.xdgStateBase, "/omarchy/agent-local/status.json")
+        watch: true
+        onLoaded: root.handleLocalWatchUpdate(localStatusFile, root.statusDigest(localStatusFile.text))
+        onLoadFailed: root.handleLocalWatchUpdate(localStatusFile, "")
+    }
+
+    WatchedFile {
+        id: localStatusFallbackFile
+        property bool seen: false
+        property string lastDigest: ""
+        path: root.joinPath(root.fallbackStateBase, "/omarchy/agent-local/status.json")
+        watch: true
+        onLoaded: root.handleLocalWatchUpdate(localStatusFallbackFile, root.statusDigest(localStatusFallbackFile.text))
+        onLoadFailed: root.handleLocalWatchUpdate(localStatusFallbackFile, "")
+    }
+
+    WatchedFile {
+        id: localNetworkFile
+        property bool seen: false
+        property string lastDigest: ""
+        path: root.joinPath(root.xdgStateBase, "/omarchy/agent-local/network.json")
+        watch: true
+        onLoaded: root.handleLocalWatchUpdate(localNetworkFile, root.networkDigest(localNetworkFile.text))
+        onLoadFailed: root.handleLocalWatchUpdate(localNetworkFile, "")
+    }
+
+    WatchedFile {
+        id: localNetworkFallbackFile
+        property bool seen: false
+        property string lastDigest: ""
+        path: root.joinPath(root.fallbackStateBase, "/omarchy/agent-local/network.json")
+        watch: true
+        onLoaded: root.handleLocalWatchUpdate(localNetworkFallbackFile, root.networkDigest(localNetworkFallbackFile.text))
+        onLoadFailed: root.handleLocalWatchUpdate(localNetworkFallbackFile, "")
+    }
+
+    function followOrNotifyOmarchyAgent(name) {
         if (root.omarchyAgentUsable && root.choice.provider !== "omarchy" && !setupProc.running) {
             setupProc.action = "follow";
             setupProc.command = [root.enginePath, "ai", "use", "omarchy"];
@@ -186,8 +414,35 @@ ColumnLayout {
         }
     }
 
+    // When the user picks another default agent in Omarchy, OmaStudio follows it
+    // without a restart: the button and chat show the new agent, and a local server
+    // chosen earlier gives way to it
+    function agentChanged(name) {
+        var first = !root.agentSeen;
+        root.agentSeen = true;
+        if (!first && name === root.omarchyAgent) return;
+        root.omarchyAgent = name;
+        root.pendingLocalAgentFollow = false;
+        if (first) {
+            if (root.providers.length === 0 && !listProc.running) root.refresh();
+            return;
+        }
+        if (root.enginePath === "") return;
+        if (name === "local") {
+            // Re-probe omarchy-local readiness before deciding whether to auto-follow or error
+            root.pendingLocalAgentFollow = true;
+            root.refresh();
+            return;
+        }
+        root.refresh();
+        root.followOrNotifyOmarchyAgent(name);
+    }
+
     function agentLabel(name) {
-        return name === "claude" ? "Claude" : name === "codex" ? "Codex" : name;
+        if (name === "claude") return "Claude";
+        if (name === "codex") return "Codex";
+        if (name === "local") return "Omarchy Local";
+        return name;
     }
 
     function storeKey() {
@@ -197,7 +452,7 @@ ColumnLayout {
         setupProc.running = true;
     }
 
-    // Connects to the AI set up on this machine: Omarchy's default agent, Ollama, LM Studio
+    // Connects to the AI set up on this machine: Omarchy's default agent, Omarchy Local, Ollama, LM Studio
     function connectLocal() {
         if (root.enginePath === "" || setupProc.running) return;
         setupProc.action = "local";

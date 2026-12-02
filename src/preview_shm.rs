@@ -262,22 +262,51 @@ pub fn memfd_disabled_by_env() -> bool {
     preview_mode_from_env() == PreviewMode::File
 }
 
-/// Returns whether GPU-to-GPU DMA-BUF previews are permitted by environment overrides.
+/// Returns whether `OMASTUDIO_GPU` explicitly disables GPU execution (`off`, `0`, or `cpu`,
+/// case-insensitive and whitespace-trimmed).
 #[allow(dead_code)]
-pub fn dmabuf_enabled_by_env() -> bool {
-    if std::env::var("QT_QUICK_BACKEND")
-        .ok()
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("software"))
-    {
+pub fn gpu_disabled_value(raw: Option<&str>) -> bool {
+    raw.map(str::trim).is_some_and(|v| {
+        v.eq_ignore_ascii_case("off") || v == "0" || v.eq_ignore_ascii_case("cpu")
+    })
+}
+
+/// Pure decision helper for `dmabuf_enabled_by_env()`, accepting env values explicitly so
+/// parallel unit tests never mutate process-global environment variables.
+#[allow(dead_code)]
+pub fn dmabuf_enabled_for_env(
+    qt_quick_backend: Option<&str>,
+    qsg_rhi_backend: Option<&str>,
+    omastudio_gpu: Option<&str>,
+    preview_mode: Option<&str>,
+) -> bool {
+    if qt_quick_backend.is_some_and(|v| v.trim().eq_ignore_ascii_case("software")) {
         return false;
     }
-    if std::env::var("QSG_RHI_BACKEND")
-        .ok()
+    if qsg_rhi_backend
         .is_some_and(|v| !v.trim().is_empty() && !v.trim().eq_ignore_ascii_case("vulkan"))
     {
         return false;
     }
-    matches!(preview_mode_from_env(), PreviewMode::Auto | PreviewMode::DmaBuf)
+    if gpu_disabled_value(omastudio_gpu) {
+        return false;
+    }
+    matches!(parse_preview_mode(preview_mode), PreviewMode::Auto | PreviewMode::DmaBuf)
+}
+
+/// Returns whether GPU-to-GPU DMA-BUF previews are permitted by environment overrides.
+#[allow(dead_code)]
+pub fn dmabuf_enabled_by_env() -> bool {
+    let qt_quick = std::env::var("QT_QUICK_BACKEND").ok();
+    let qsg_rhi = std::env::var("QSG_RHI_BACKEND").ok();
+    let gpu = std::env::var("OMASTUDIO_GPU").ok();
+    let mode = std::env::var("OMASTUDIO_PREVIEW_MODE").ok();
+    dmabuf_enabled_for_env(
+        qt_quick.as_deref(),
+        qsg_rhi.as_deref(),
+        gpu.as_deref(),
+        mode.as_deref(),
+    )
 }
 
 /// Creates a connected Unix `SOCK_SEQPACKET | SOCK_CLOEXEC` socketpair for FD passing.
@@ -1301,5 +1330,47 @@ mod tests {
                 .write_rgb8_as_rgba8(SlotKind::Loupe, &dummy, 2000, 2000, ColorSpaceTag::Srgb)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn gpu_disabled_value_recognizes_off_zero_cpu_case_insensitively() {
+        for disabled in ["off", "OFF", " Off ", "0", " 0 ", "cpu", "CPU", "\tCpu\n"] {
+            assert!(gpu_disabled_value(Some(disabled)), "{disabled:?} should disable GPU");
+        }
+        for enabled in [None, Some(""), Some("   "), Some("auto"), Some("1"), Some("software"), Some("vulkan")] {
+            assert!(!gpu_disabled_value(enabled), "{enabled:?} should not disable GPU");
+        }
+    }
+
+    #[test]
+    fn dmabuf_enabled_for_env_honors_gpu_preview_mode_and_qt_overrides() {
+        // Default env allows DMA-BUF
+        assert!(dmabuf_enabled_for_env(None, None, None, None));
+        assert!(dmabuf_enabled_for_env(None, Some(""), Some("auto"), Some("dma-buf")));
+        assert!(dmabuf_enabled_for_env(None, Some("vulkan"), Some("software"), Some("auto")));
+
+        // OMASTUDIO_GPU=off|0|cpu disables DMA-BUF even if preview mode asks for dma-buf
+        for gpu in ["off", "OFF", " off ", "0", "cpu", "CPU"] {
+            assert!(
+                !dmabuf_enabled_for_env(None, None, Some(gpu), Some("dma-buf")),
+                "OMASTUDIO_GPU={gpu:?} must disable DMA-BUF"
+            );
+        }
+
+        // Preview mode overrides
+        for mode in ["shm", "memfd", "file", "ppm"] {
+            assert!(
+                !dmabuf_enabled_for_env(None, None, None, Some(mode)),
+                "OMASTUDIO_PREVIEW_MODE={mode:?} must disable DMA-BUF"
+            );
+        }
+
+        // Qt Quick / RHI backend overrides
+        assert!(!dmabuf_enabled_for_env(Some("software"), None, None, None));
+        assert!(!dmabuf_enabled_for_env(Some(" SOFTWARE "), None, None, None));
+        assert!(!dmabuf_enabled_for_env(None, Some("opengl"), None, None));
+        assert!(!dmabuf_enabled_for_env(None, Some("gles"), None, None));
+        assert!(dmabuf_enabled_for_env(None, Some("VULKAN"), None, None));
+        assert!(dmabuf_enabled_for_env(None, Some("   "), None, None));
     }
 }

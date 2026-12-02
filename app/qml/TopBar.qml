@@ -36,25 +36,32 @@ Rectangle {
     property string aiProvider: ""
     property string aiProviderName: ""
     // Who answers, as shown on the button: the agent behind Omarchy's default agent
-    // (claude, codex), else the local server's name and model
+    // (claude, codex, local), else the local server's name and model
     readonly property string aiLabel: {
         if (root.aiProvider === "omarchy") {
             if (root.aiModel === "claude") return "Claude";
             if (root.aiModel === "codex") return "Codex";
+            if (root.aiModel === "local") return "Omarchy Local";
             return root.aiModel !== "" ? root.aiModel : root.aiProviderName;
         }
-        var name = root.aiProviderName !== "" ? root.aiProviderName : root.aiProvider;
+        var name = root.aiProvider === "omarchy-local"
+            ? "Omarchy Local"
+            : (root.aiProviderName !== "" ? root.aiProviderName : root.aiProvider);
         return root.aiModel !== "" ? name + " · " + root.aiModel : name;
     }
     // Our own monogram badge per provider; no vendor logos are shipped
     readonly property string aiMonogram: {
-        if (root.aiProvider === "omarchy") return root.aiModel === "codex" ? "Cx" : (root.aiModel === "claude" ? "C" : "A");
+        if (root.aiProvider === "omarchy")
+            return root.aiModel === "codex" ? "Cx" : root.aiModel === "claude" ? "C" : root.aiModel === "local" ? "OL" : "A";
+        if (root.aiProvider === "omarchy-local") return "OL";
         if (root.aiProvider === "ollama") return "O";
         if (root.aiProvider === "lmstudio") return "LM";
         return root.aiProviderName !== "" ? root.aiProviderName.charAt(0).toUpperCase() : "A";
     }
     readonly property color aiBadgeColor: {
-        if (root.aiProvider === "omarchy") return root.aiModel === "codex" ? Theme.accentGreen : Theme.accentOrange;
+        if (root.aiProvider === "omarchy")
+            return root.aiModel === "codex" ? Theme.accentGreen : root.aiModel === "local" ? Theme.accentBlue : Theme.accentOrange;
+        if (root.aiProvider === "omarchy-local") return Theme.accentBlue;
         if (root.aiProvider === "ollama") return Theme.accentCyan;
         if (root.aiProvider === "lmstudio") return Theme.accentMagenta;
         return Theme.accent;

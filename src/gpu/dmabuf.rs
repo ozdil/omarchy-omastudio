@@ -19,16 +19,19 @@ use crate::preview_shm::{
 use super::Gpu;
 
 /// Vulkan capabilities probed once during `gpu::init()` to gate zero-copy DMA-BUF export.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DmaBufCaps {
     pub device_uuid: [u8; 16],
     pub external_memory_dma_buf: bool,
+    pub image_drm_format_modifier: bool,
     pub external_semaphore_fd: bool,
 }
 
 impl DmaBufCaps {
     pub fn is_supported(self) -> bool {
-        self.external_memory_dma_buf && self.external_semaphore_fd
+        self.external_memory_dma_buf
+            && self.image_drm_format_modifier
+            && self.external_semaphore_fd
     }
 }
 
@@ -117,11 +120,49 @@ impl Drop for ExportableSlot {
     }
 }
 
+enum SlotCreateError {
+    Permanent(String),
+    Transient(String),
+}
+
+struct RawSlotGuard<'a> {
+    device: &'a ash::Device,
+    image: vk::Image,
+    memory: Option<vk::DeviceMemory>,
+    semaphore: Option<vk::Semaphore>,
+    armed: bool,
+}
+
+impl RawSlotGuard<'_> {
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for RawSlotGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        // SAFETY: Handles were created on `self.device` and have not been transferred to
+        // `ExportableSlot` or submitted to a queue; destroy semaphore -> image -> memory.
+        unsafe {
+            if let Some(sem) = self.semaphore.take() {
+                self.device.destroy_semaphore(sem, None);
+            }
+            self.device.destroy_image(self.image, None);
+            if let Some(mem) = self.memory.take() {
+                self.device.free_memory(mem, None);
+            }
+        }
+    }
+}
+
 impl ExportableSlot {
-    fn create(gpu: &Gpu, width: u32, height: u32) -> Result<Self, String> {
+    fn create(gpu: &Gpu, width: u32, height: u32) -> Result<Self, SlotCreateError> {
         // SAFETY: `gpu.device` is a live Vulkan device; `as_hal` yields the active Vulkan HAL device guard.
         let hal_dev = unsafe { gpu.device.as_hal::<wgpu::hal::api::Vulkan>() }
-            .ok_or_else(|| "GPU backend is not Vulkan".to_string())?;
+            .ok_or_else(|| SlotCreateError::Permanent("GPU backend is not Vulkan".to_string()))?;
         Self::create_with_hal(gpu, &hal_dev, width, height)
     }
 
@@ -130,7 +171,7 @@ impl ExportableSlot {
         hal_dev: &wgpu::hal::vulkan::Device,
         width: u32,
         height: u32,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, SlotCreateError> {
         let raw_device = hal_dev.raw_device().clone();
         let instance = hal_dev.shared_instance().raw_instance();
         let phys = hal_dev.raw_physical_device();
@@ -140,7 +181,9 @@ impl ExportableSlot {
             vk::FormatFeatureFlags::STORAGE_IMAGE | vk::FormatFeatureFlags::SAMPLED_IMAGE;
         let modifiers = query_usable_drm_modifiers(instance, phys, format, needed_features);
         if modifiers.is_empty() {
-            return Err("no DRM format modifiers support Rgba16Float storage+sampled".to_string());
+            return Err(SlotCreateError::Permanent(
+                "no DRM format modifiers support Rgba16Float storage+sampled".to_string(),
+            ));
         }
 
         let mut ext_image_info = vk::ExternalMemoryImageCreateInfo::default()
@@ -168,23 +211,36 @@ impl ExportableSlot {
             .push_next(&mut mod_list_info);
 
         // SAFETY: `image_info` and its chained pNext structs are valid for the duration of `create_image`.
-        let raw_image = unsafe { raw_device.create_image(&image_info, None) }
-            .map_err(|e| format!("vkCreateImage (DMA-BUF): {e:?}"))?;
+        let raw_image = unsafe { raw_device.create_image(&image_info, None) }.map_err(|e| {
+            let msg = format!("vkCreateImage (DMA-BUF): {e:?}");
+            if matches!(
+                e,
+                vk::Result::ERROR_FORMAT_NOT_SUPPORTED | vk::Result::ERROR_FEATURE_NOT_PRESENT
+            ) {
+                SlotCreateError::Permanent(msg)
+            } else {
+                SlotCreateError::Transient(msg)
+            }
+        })?;
+        let mut guard = RawSlotGuard {
+            device: &raw_device,
+            image: raw_image,
+            memory: None,
+            semaphore: None,
+            armed: true,
+        };
 
-        // SAFETY: `raw_image` was just created on `raw_device`.
+        // SAFETY: `raw_image` was just created on `raw_device`; `instance` and `phys` are valid.
         let mem_reqs = unsafe { raw_device.get_image_memory_requirements(raw_image) };
-        let Some(memory_type_index) = find_memory_type(
-            instance,
-            phys,
+        let mem_props = unsafe { instance.get_physical_device_memory_properties(phys) };
+        let Some(memory_type_index) = select_dmabuf_memory_type(
+            &mem_props,
             mem_reqs.memory_type_bits,
-            vk::MemoryPropertyFlags::DEVICE_LOCAL,
-        )
-        .or_else(|| {
-            find_memory_type(instance, phys, mem_reqs.memory_type_bits, vk::MemoryPropertyFlags::empty())
-        }) else {
-            // SAFETY: cleanup `raw_image` before returning error.
-            unsafe { raw_device.destroy_image(raw_image, None) };
-            return Err("no compatible Vulkan memory type for DMA-BUF image".to_string());
+            gpu.is_unified_memory(),
+        ) else {
+            return Err(SlotCreateError::Permanent(
+                "no compatible Vulkan memory type for DMA-BUF image".to_string(),
+            ));
         };
 
         let mut export_alloc = vk::ExportMemoryAllocateInfo::default()
@@ -196,36 +252,32 @@ impl ExportableSlot {
             .push_next(&mut export_alloc)
             .push_next(&mut dedicated);
 
-        // SAFETY: `alloc_info` and its pNext chain are valid; on error we destroy `raw_image`.
-        let raw_memory = match unsafe { raw_device.allocate_memory(&alloc_info, None) } {
-            Ok(m) => m,
-            Err(e) => {
-                // SAFETY: `raw_image` has no bound memory yet and is owned by this function.
-                unsafe { raw_device.destroy_image(raw_image, None) };
-                return Err(format!("vkAllocateMemory (DMA-BUF): {e:?}"));
-            }
-        };
+        // SAFETY: `alloc_info` and its pNext chain are valid; `guard` frees `raw_image` on error.
+        let raw_memory = unsafe { raw_device.allocate_memory(&alloc_info, None) }
+            .map_err(|e| SlotCreateError::Transient(format!("vkAllocateMemory (DMA-BUF): {e:?}")))?;
+        guard.memory = Some(raw_memory);
 
-        // SAFETY: `raw_image` and `raw_memory` match `mem_reqs` with offset 0.
-        if let Err(e) = unsafe { raw_device.bind_image_memory(raw_image, raw_memory, 0) } {
-            // SAFETY: cleanup both Vulkan handles on bind failure.
-            unsafe {
-                raw_device.destroy_image(raw_image, None);
-                raw_device.free_memory(raw_memory, None);
-            }
-            return Err(format!("vkBindImageMemory (DMA-BUF): {e:?}"));
-        }
+        // SAFETY: `raw_image` and `raw_memory` match `mem_reqs` with offset 0; `guard` cleans up on error.
+        unsafe { raw_device.bind_image_memory(raw_image, raw_memory, 0) }
+            .map_err(|e| SlotCreateError::Transient(format!("vkBindImageMemory (DMA-BUF): {e:?}")))?;
 
-        // Query chosen DRM format modifier and plane-0 layout.
+        // Query chosen DRM format modifier and plane-0 layout; fail cleanly rather than falling
+        // back to `DRM_FORMAT_MOD_INVALID` (which consumers treat as LINEAR and corrupt tiled images).
         let drm_mod_fn = ash::ext::image_drm_format_modifier::Device::new(instance, &raw_device);
         let mut mod_props = vk::ImageDrmFormatModifierPropertiesEXT::default();
         // SAFETY: `raw_image` was created with `DRM_FORMAT_MODIFIER_EXT` and bound to memory.
-        let drm_modifier = match unsafe {
+        unsafe {
             drm_mod_fn.get_image_drm_format_modifier_properties(raw_image, &mut mod_props)
-        } {
-            Ok(()) => mod_props.drm_format_modifier,
-            Err(_) => DRM_FORMAT_MOD_INVALID,
-        };
+        }
+        .map_err(|e| {
+            SlotCreateError::Permanent(format!("vkGetImageDrmFormatModifierPropertiesEXT: {e:?}"))
+        })?;
+        let drm_modifier = mod_props.drm_format_modifier;
+        if drm_modifier == DRM_FORMAT_MOD_INVALID {
+            return Err(SlotCreateError::Permanent(
+                "vkGetImageDrmFormatModifierPropertiesEXT returned DRM_FORMAT_MOD_INVALID".to_string(),
+            ));
+        }
 
         let subresource = vk::ImageSubresource {
             aspect_mask: vk::ImageAspectFlags::MEMORY_PLANE_0_EXT,
@@ -238,7 +290,7 @@ impl ExportableSlot {
         let offset = u32::try_from(layout.offset).unwrap_or(0);
 
         // Probe that the driver actually supports exporting a DMA-BUF FD from this memory now
-        // (avoids allocating a broken pool on software ICDs that advertise extensions without export).
+        // (avoids allocating a broken pool on software or unified-memory ICDs without export).
         let ext_mem_fd = ash::khr::external_memory_fd::Device::new(instance, &raw_device);
         let fd_info = vk::MemoryGetFdInfoKHR::default()
             .memory(raw_memory)
@@ -249,13 +301,15 @@ impl ExportableSlot {
                 // SAFETY: `probe_fd` is a fresh FD returned by `vkGetMemoryFdKHR`.
                 drop(unsafe { OwnedFd::from_raw_fd(probe_fd) });
             }
-            Ok(_) | Err(_) => {
-                // SAFETY: cleanup Vulkan handles when DMA-BUF FD export is unsupported.
-                unsafe {
-                    raw_device.destroy_image(raw_image, None);
-                    raw_device.free_memory(raw_memory, None);
-                }
-                return Err("vkGetMemoryFdKHR (DMA_BUF_EXT) unsupported on this adapter".to_string());
+            Ok(neg_fd) => {
+                return Err(SlotCreateError::Permanent(format!(
+                    "vkGetMemoryFdKHR (DMA_BUF_EXT) unsupported on this adapter (fd {neg_fd})"
+                )));
+            }
+            Err(e) => {
+                return Err(SlotCreateError::Permanent(format!(
+                    "vkGetMemoryFdKHR (DMA_BUF_EXT) unsupported on this adapter: {e:?}"
+                )));
             }
         }
 
@@ -265,17 +319,18 @@ impl ExportableSlot {
             .handle_types(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
         let sem_info = vk::SemaphoreCreateInfo::default().push_next(&mut export_sem_info);
         // SAFETY: `sem_info` and `export_sem_info` are valid for `create_semaphore`.
-        let raw_semaphore = match unsafe { raw_device.create_semaphore(&sem_info, None) } {
-            Ok(s) => s,
-            Err(e) => {
-                // SAFETY: cleanup image and memory on semaphore creation failure.
-                unsafe {
-                    raw_device.destroy_image(raw_image, None);
-                    raw_device.free_memory(raw_memory, None);
-                }
-                return Err(format!("vkCreateSemaphore (SYNC_FD): {e:?}"));
+        let raw_semaphore = unsafe { raw_device.create_semaphore(&sem_info, None) }.map_err(|e| {
+            let msg = format!("vkCreateSemaphore (SYNC_FD): {e:?}");
+            if matches!(
+                e,
+                vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY
+            ) {
+                SlotCreateError::Transient(msg)
+            } else {
+                SlotCreateError::Permanent(msg)
             }
-        };
+        })?;
+        guard.semaphore = Some(raw_semaphore);
 
         let size = wgpu::Extent3d {
             width,
@@ -326,6 +381,7 @@ impl ExportableSlot {
         };
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
+        guard.disarm();
         Ok(Self {
             texture: ManuallyDrop::new(texture),
             view: ManuallyDrop::new(view),
@@ -398,37 +454,73 @@ fn query_usable_drm_modifiers(
         instance.get_physical_device_format_properties2(phys, format, &mut fmt_props);
     }
 
-    // Prefer single-plane modifiers that support both STORAGE_IMAGE and SAMPLED_IMAGE; put LINEAR (0) first.
-    let mut usable: Vec<u64> = props
-        .into_iter()
-        .filter(|p| {
-            p.drm_format_modifier_plane_count == 1
-                && p.drm_format_modifier_tiling_features.contains(needed_features)
-        })
-        .map(|p| p.drm_format_modifier)
-        .collect();
+    select_usable_drm_modifiers(&props, needed_features)
+}
+
+/// Filters single-plane DRM modifiers that support `needed_features`, strips
+/// `DRM_FORMAT_MOD_INVALID` and duplicates, and rotates `LINEAR (0)` to index 0
+/// while preserving the driver's relative order for tiled modifiers.
+fn select_usable_drm_modifiers(
+    props: &[vk::DrmFormatModifierPropertiesEXT],
+    needed_features: vk::FormatFeatureFlags,
+) -> Vec<u64> {
+    let mut usable = Vec::new();
+    for p in props {
+        let m = p.drm_format_modifier;
+        if p.drm_format_modifier_plane_count == 1
+            && m != DRM_FORMAT_MOD_INVALID
+            && p.drm_format_modifier_tiling_features.contains(needed_features)
+            && !usable.contains(&m)
+        {
+            usable.push(m);
+        }
+    }
     if let Some(pos) = usable.iter().position(|&m| m == 0) {
-        usable.swap(0, pos);
+        usable[..=pos].rotate_right(1);
     }
     usable
 }
 
-fn find_memory_type(
-    instance: &ash::Instance,
-    phys: vk::PhysicalDevice,
+fn find_memory_type_in(
+    mem_props: &vk::PhysicalDeviceMemoryProperties,
     type_bits: u32,
     required: vk::MemoryPropertyFlags,
 ) -> Option<u32> {
-    // SAFETY: `instance` and `phys` are valid Vulkan handles.
-    let mem_props = unsafe { instance.get_physical_device_memory_properties(phys) };
-    for idx in 0..mem_props.memory_type_count {
+    let count = (mem_props.memory_type_count as usize).min(mem_props.memory_types.len());
+    for (idx, mem_type) in mem_props.memory_types.iter().enumerate().take(count) {
         let supported = (type_bits & (1u32 << idx)) != 0;
-        let flags = mem_props.memory_types[idx as usize].property_flags;
-        if supported && flags.contains(required) {
-            return Some(idx);
+        if supported && mem_type.property_flags.contains(required) {
+            return Some(idx as u32);
         }
     }
     None
+}
+
+/// Selects a Vulkan memory type for an exportable DMA-BUF image.
+/// On unified-memory platforms (Turnip, Honeykrisp, NVIDIA N1X/GB10, x86/ARM APUs),
+/// prefers `DEVICE_LOCAL | HOST_VISIBLE` first to match shared system-RAM heaps.
+fn select_dmabuf_memory_type(
+    mem_props: &vk::PhysicalDeviceMemoryProperties,
+    type_bits: u32,
+    unified_memory: bool,
+) -> Option<u32> {
+    let tiers: &[vk::MemoryPropertyFlags] = if unified_memory {
+        &[
+            vk::MemoryPropertyFlags::DEVICE_LOCAL | vk::MemoryPropertyFlags::HOST_VISIBLE,
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+            vk::MemoryPropertyFlags::HOST_VISIBLE,
+            vk::MemoryPropertyFlags::empty(),
+        ]
+    } else {
+        &[
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+            vk::MemoryPropertyFlags::HOST_VISIBLE,
+            vk::MemoryPropertyFlags::empty(),
+        ]
+    };
+    tiers
+        .iter()
+        .find_map(|&required| find_memory_type_in(mem_props, type_bits, required))
 }
 
 /// Double-buffered `Rgba16Float` DMA-BUF swap pool + `pack_rgba16f` compute pipeline
@@ -441,6 +533,7 @@ pub(super) struct DmaBufPool {
     dummy_proof_view: wgpu::TextureView,
     proof_tex: Option<(u64, wgpu::Texture, wgpu::TextureView)>,
     slots: Option<[ExportableSlot; 2]>,
+    permanent_error: Option<String>,
     next_slot: usize,
     generation: u64,
 }
@@ -554,6 +647,7 @@ impl DmaBufPool {
             dummy_proof_view,
             proof_tex: None,
             slots: None,
+            permanent_error: None,
             next_slot: 0,
             generation: 0,
         })
@@ -597,14 +691,27 @@ impl DmaBufPool {
     }
 
     fn ensure_slots(&mut self, gpu: &Gpu, width: u32, height: u32) -> Result<usize, String> {
+        if let Some(reason) = &self.permanent_error {
+            return Err(reason.clone());
+        }
         let reuse = self
             .slots
             .as_ref()
             .is_some_and(|[a, _]| a.width == width && a.height == height);
         if !reuse {
             self.slots = None;
-            let s0 = ExportableSlot::create(gpu, width, height)?;
-            let s1 = ExportableSlot::create(gpu, width, height)?;
+            let create_one = |pool: &mut Self| -> Result<ExportableSlot, String> {
+                match ExportableSlot::create(gpu, width, height) {
+                    Ok(slot) => Ok(slot),
+                    Err(SlotCreateError::Permanent(reason)) => {
+                        pool.permanent_error = Some(reason.clone());
+                        Err(reason)
+                    }
+                    Err(SlotCreateError::Transient(reason)) => Err(reason),
+                }
+            };
+            let s0 = create_one(self)?;
+            let s1 = create_one(self)?;
             self.slots = Some([s0, s1]);
             self.next_slot = 0;
         }
@@ -724,5 +831,153 @@ impl DmaBufPool {
         };
 
         Ok((submission_index, desc, dmabuf_fd, sync_fd))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mem_props_with(flags_list: &[vk::MemoryPropertyFlags]) -> vk::PhysicalDeviceMemoryProperties {
+        let mut props = vk::PhysicalDeviceMemoryProperties {
+            memory_type_count: flags_list.len() as u32,
+            ..Default::default()
+        };
+        for (i, &flags) in flags_list.iter().enumerate() {
+            props.memory_types[i].property_flags = flags;
+        }
+        props
+    }
+
+    fn mod_prop(
+        modifier: u64,
+        planes: u32,
+        features: vk::FormatFeatureFlags,
+    ) -> vk::DrmFormatModifierPropertiesEXT {
+        vk::DrmFormatModifierPropertiesEXT {
+            drm_format_modifier: modifier,
+            drm_format_modifier_plane_count: planes,
+            drm_format_modifier_tiling_features: features,
+        }
+    }
+
+    #[test]
+    fn dmabuf_caps_requires_all_three_extensions() {
+        let full = DmaBufCaps {
+            device_uuid: [0x11; 16],
+            external_memory_dma_buf: true,
+            image_drm_format_modifier: true,
+            external_semaphore_fd: true,
+        };
+        assert!(full.is_supported());
+        assert!(!DmaBufCaps { external_memory_dma_buf: false, ..full }.is_supported());
+        assert!(!DmaBufCaps { image_drm_format_modifier: false, ..full }.is_supported());
+        assert!(!DmaBufCaps { external_semaphore_fd: false, ..full }.is_supported());
+    }
+
+    #[test]
+    fn select_memory_type_unified_prefers_device_local_host_visible() {
+        let props = mem_props_with(&[
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            vk::MemoryPropertyFlags::DEVICE_LOCAL | vk::MemoryPropertyFlags::HOST_VISIBLE,
+        ]);
+        // Unified-memory SoCs prefer DEVICE_LOCAL | HOST_VISIBLE (index 2) over DEVICE_LOCAL-only (0).
+        assert_eq!(select_dmabuf_memory_type(&props, 0b111, true), Some(2));
+        // Discrete GPUs prefer DEVICE_LOCAL first (index 0).
+        assert_eq!(select_dmabuf_memory_type(&props, 0b111, false), Some(0));
+    }
+
+    #[test]
+    fn select_memory_type_unified_fallbacks() {
+        // Fallback 1: DEVICE_LOCAL when DEVICE_LOCAL | HOST_VISIBLE is unavailable.
+        let p1 = mem_props_with(&[
+            vk::MemoryPropertyFlags::HOST_VISIBLE,
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        ]);
+        assert_eq!(select_dmabuf_memory_type(&p1, 0b11, true), Some(1));
+
+        // Fallback 2: HOST_VISIBLE when DEVICE_LOCAL is unavailable.
+        let p2 = mem_props_with(&[
+            vk::MemoryPropertyFlags::empty(),
+            vk::MemoryPropertyFlags::HOST_VISIBLE,
+        ]);
+        assert_eq!(select_dmabuf_memory_type(&p2, 0b11, true), Some(1));
+
+        // Fallback 3: empty() when neither DEVICE_LOCAL nor HOST_VISIBLE is present.
+        let p3 = mem_props_with(&[vk::MemoryPropertyFlags::LAZILY_ALLOCATED]);
+        assert_eq!(select_dmabuf_memory_type(&p3, 0b1, true), Some(0));
+    }
+
+    #[test]
+    fn select_memory_type_discrete_prefers_device_local_and_falls_back() {
+        let p_dl = mem_props_with(&[
+            vk::MemoryPropertyFlags::HOST_VISIBLE,
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        ]);
+        assert_eq!(select_dmabuf_memory_type(&p_dl, 0b11, false), Some(1));
+
+        let p_hv = mem_props_with(&[
+            vk::MemoryPropertyFlags::empty(),
+            vk::MemoryPropertyFlags::HOST_VISIBLE,
+        ]);
+        assert_eq!(select_dmabuf_memory_type(&p_hv, 0b11, false), Some(1));
+
+        let p_any = mem_props_with(&[vk::MemoryPropertyFlags::empty()]);
+        assert_eq!(select_dmabuf_memory_type(&p_any, 0b1, false), Some(0));
+    }
+
+    #[test]
+    fn select_memory_type_respects_type_bits_and_clamps_count() {
+        let props = mem_props_with(&[
+            vk::MemoryPropertyFlags::DEVICE_LOCAL | vk::MemoryPropertyFlags::HOST_VISIBLE,
+            vk::MemoryPropertyFlags::HOST_VISIBLE,
+        ]);
+        // type_bits == 0 -> None
+        assert_eq!(select_dmabuf_memory_type(&props, 0, true), None);
+        // Only bit 1 set -> must skip index 0
+        assert_eq!(select_dmabuf_memory_type(&props, 0b10, true), Some(1));
+        // Bit above memory_type_count -> None
+        assert_eq!(select_dmabuf_memory_type(&props, 0b100, true), None);
+
+        // Empty memory properties -> None
+        let empty = vk::PhysicalDeviceMemoryProperties::default();
+        assert_eq!(select_dmabuf_memory_type(&empty, u32::MAX, true), None);
+
+        // Malformed memory_type_count > 32 must clamp cleanly without panic or shift overflow.
+        let mut oversized = props;
+        oversized.memory_type_count = 64;
+        assert_eq!(select_dmabuf_memory_type(&oversized, 0b10, false), Some(1));
+    }
+
+    #[test]
+    fn select_usable_drm_modifiers_filters_dedups_and_prioritizes_linear() {
+        let needed = vk::FormatFeatureFlags::STORAGE_IMAGE | vk::FormatFeatureFlags::SAMPLED_IMAGE;
+        let all = needed | vk::FormatFeatureFlags::TRANSFER_SRC;
+
+        assert!(select_usable_drm_modifiers(&[], needed).is_empty());
+
+        let props = [
+            // Multi-plane (0 and 2) -> filtered
+            mod_prop(0x100, 0, all),
+            mod_prop(0x101, 2, all),
+            // Missing STORAGE_IMAGE or SAMPLED_IMAGE -> filtered
+            mod_prop(0x102, 1, vk::FormatFeatureFlags::SAMPLED_IMAGE),
+            mod_prop(0x103, 1, vk::FormatFeatureFlags::STORAGE_IMAGE),
+            // Invalid modifier -> filtered
+            mod_prop(DRM_FORMAT_MOD_INVALID, 1, all),
+            // Valid tiled modifiers + duplicate + LINEAR (0)
+            mod_prop(0x200, 1, all),
+            mod_prop(0x300, 1, all),
+            mod_prop(0x200, 1, all),
+            mod_prop(0, 1, all),
+            mod_prop(0x400, 1, all),
+        ];
+        // LINEAR (0) rotates to front while preserving driver order (0x200, 0x300, 0x400).
+        assert_eq!(select_usable_drm_modifiers(&props, needed), vec![0, 0x200, 0x300, 0x400]);
+
+        // Tiled-only list (no LINEAR) is accepted in driver order.
+        let tiled_only = [mod_prop(0x500, 1, all), mod_prop(0x600, 1, all)];
+        assert_eq!(select_usable_drm_modifiers(&tiled_only, needed), vec![0x500, 0x600]);
     }
 }

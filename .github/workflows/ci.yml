@@ -37,6 +37,36 @@ jobs:
         run: cargo build --locked --workspace --all-targets
       - name: Run CPU tests
         run: cargo test --locked --workspace
+      - name: Verify platform status & NPU JSON (x86_64)
+        run: |
+          target/debug/omastudio-engine status | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          assert d.get("success") is True, d
+          data = d.get("data") or {}
+          assert data.get("arch") == "x86_64", data
+          assert data.get("platform") == "x86_64", data
+          assert data.get("omarchy_platform") == "x86", data
+          mem = data.get("memory") or {}
+          assert type(mem.get("total_mib")) is int and mem["total_mib"] > 0, mem
+          assert type(mem.get("available_mib")) is int and mem["available_mib"] >= 0, mem
+          assert type(mem.get("gpu_reclaim_mib")) is int and mem["gpu_reclaim_mib"] >= 0, mem
+          assert isinstance(mem.get("low_memory"), bool), mem
+          assert isinstance(mem.get("unified_memory"), bool), mem
+          '
+          target/debug/omastudio-engine npu | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          assert d.get("success") is True, d
+          data = d.get("data") or {}
+          assert isinstance(data.get("available"), bool), data
+          assert data.get("platform") == "x86_64", data
+          assert isinstance(data.get("hints"), list) and all(isinstance(h, str) for h in data["hints"]), data
+          assert isinstance(data.get("providers"), list), data
+          assert isinstance(data.get("compiled_providers"), list), data
+          assert isinstance(data.get("models"), list), data
+          assert isinstance(data.get("models_dir"), str) and bool(data["models_dir"]), data
+          '
       - name: Run WGSL / GPU parity tests via Mesa lavapipe
         env:
           OMASTUDIO_GPU: "software"
@@ -48,7 +78,7 @@ jobs:
           done
           test -n "$LVP_ICD"
           OMASTUDIO_GPU=software VK_DRIVER_FILES="$LVP_ICD" target/debug/omastudio-engine gpu \
-            | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("success") is True and (d.get("data") or {}).get("enabled") is True, d'
+            | python3 -c 'import json,sys; d=json.load(sys.stdin); data=d.get("data") or {}; assert d.get("success") is True and data.get("enabled") is True and data.get("platform") == "x86_64" and isinstance(data.get("unified_memory"), bool) and data.get("vram_cap_mib") in (96, 160), d'
           VK_DRIVER_FILES="$LVP_ICD" cargo test --locked --workspace -- --nocapture gpu::
       - name: Check translations
         run: python3 tools/i18n/check.py
@@ -91,10 +121,10 @@ jobs:
   build-aarch64:
     name: Build, Unit/Integration Tests & GPU Parity (aarch64)
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 25
+    timeout-minutes: 30
     permissions:
       contents: read
-    # Digest-pinned actively maintained Arch Linux ARM base-devel image (Omarchy 4.5 Mac / Snapdragon X)
+    # Digest-pinned actively maintained Arch Linux ARM base-devel image (Omarchy 4.6 Mac / Snapdragon X1–X2 / NVIDIA N1X & GB10)
     container: lfdevs/archlinuxarm:base-devel@sha256:758b1987aaba2e34fd6f2451cfdc8008127e884d6f8adac38ebcf4b3623acfd2
     steps:
       - name: Install ARM64 build, Qt, and Mesa lavapipe dependencies
@@ -112,6 +142,38 @@ jobs:
         run: |
           cargo build --locked --workspace --all-targets
           cargo test --locked --workspace
+      - name: Clippy (aarch64)
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Verify platform status & NPU JSON (aarch64)
+        run: |
+          target/debug/omastudio-engine status | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          assert d.get("success") is True, d
+          data = d.get("data") or {}
+          assert data.get("arch") == "aarch64", data
+          assert isinstance(data.get("platform"), str) and data["platform"].startswith("aarch64"), data
+          assert data.get("omarchy_platform") in ("aarch64", "aarch64-apple", "aarch64-qualcomm", "aarch64-n1x", "aarch64-gb10"), data
+          mem = data.get("memory") or {}
+          assert type(mem.get("total_mib")) is int and mem["total_mib"] > 0, mem
+          assert type(mem.get("available_mib")) is int and mem["available_mib"] >= 0, mem
+          assert type(mem.get("gpu_reclaim_mib")) is int and mem["gpu_reclaim_mib"] >= 0, mem
+          assert isinstance(mem.get("low_memory"), bool), mem
+          assert isinstance(mem.get("unified_memory"), bool), mem
+          '
+          target/debug/omastudio-engine npu | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          assert d.get("success") is True, d
+          data = d.get("data") or {}
+          assert isinstance(data.get("available"), bool), data
+          assert isinstance(data.get("platform"), str) and data["platform"].startswith("aarch64"), data
+          assert isinstance(data.get("hints"), list) and all(isinstance(h, str) for h in data["hints"]), data
+          assert isinstance(data.get("providers"), list), data
+          assert isinstance(data.get("compiled_providers"), list), data
+          assert isinstance(data.get("models"), list), data
+          assert isinstance(data.get("models_dir"), str) and bool(data["models_dir"]), data
+          '
       - name: Run WGSL / GPU parity tests via Mesa lavapipe (aarch64)
         env:
           OMASTUDIO_GPU: "software"
@@ -123,5 +185,5 @@ jobs:
           done
           test -n "$LVP_ICD"
           OMASTUDIO_GPU=software VK_DRIVER_FILES="$LVP_ICD" target/debug/omastudio-engine gpu \
-            | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("success") is True and (d.get("data") or {}).get("enabled") is True, d'
+            | python3 -c 'import json,sys; d=json.load(sys.stdin); data=d.get("data") or {}; assert d.get("success") is True and data.get("enabled") is True and isinstance(data.get("platform"), str) and data["platform"].startswith("aarch64") and isinstance(data.get("unified_memory"), bool) and data.get("vram_cap_mib") in (96, 160), d'
           VK_DRIVER_FILES="$LVP_ICD" cargo test --locked --workspace -- --nocapture gpu::

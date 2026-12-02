@@ -33,10 +33,12 @@ Rectangle {
 
     property string gpuInfo: ""
     property string aiAccel: ""
+    property string platformInfo: ""
     property bool showThirdParty: false
 
     readonly property string systemInfo: [
         "OmaStudio " + root.version,
+        "Platform: " + (root.platformInfo || "unknown"),
         "Omarchy theme: " + Theme.themeName + ", font: " + Theme.systemFont + " " + Theme.fontBase + " px",
         "GPU: " + (root.gpuInfo || "unknown"),
         "AI acceleration: " + (root.aiAccel || "CPU"),
@@ -64,6 +66,8 @@ Rectangle {
         onFinished: function(exitCode, output) {
             var d = root.parseData(output);
             root.gpuInfo = d && d.enabled ? d.name + " (" + d.backend + ")" : qsTr("CPU only");
+            if (d && typeof d.platform === "string")
+                root.platformInfo = d.platform;
         }
     }
 
@@ -73,6 +77,8 @@ Rectangle {
         onFinished: function(exitCode, output) {
             var d = root.parseData(output);
             root.aiAccel = d && d.available && d.providers.length > 0 ? "ONNX Runtime: " + d.providers.join(", ") : "CPU";
+            if (root.platformInfo === "" && d && typeof d.platform === "string")
+                root.platformInfo = d.platform;
         }
     }
 
@@ -322,7 +328,9 @@ Rectangle {
                 model: [
                     [qsTr("Developer"), "Ozan Özdil · @ozdil"],
                     [qsTr("License"), qsTr("MIT License")],
-                    [qsTr("Platform"), "Omarchy Linux · Wayland · Hyprland"],
+                    [qsTr("Platform"), root.platformInfo !== ""
+                        ? "Omarchy Linux · " + root.platformInfo + " · Wayland · Hyprland"
+                        : "Omarchy Linux · Wayland · Hyprland"],
                     [qsTr("Graphics"), root.gpuInfo || "…"],
                     [qsTr("Appearance"), Theme.themeName + " · " + Theme.systemFont],
                     [qsTr("Source"), "github.com/ozdil/omarchy-omastudio"]

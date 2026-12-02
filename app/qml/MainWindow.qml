@@ -1351,7 +1351,8 @@ Rectangle {
                                    data.failed > 0 ? Theme.highlightClip : Theme.accentGreen);
                     root.notifyDesktop(qsTr("Export finished"),
                                        qsTr("Batch export: %1 succeeded, %2 failed").arg(data.succeeded).arg(data.failed),
-                                       exported.length > 0 ? exported[0] : "");
+                                       exported.length > 0 ? exported[0] : "",
+                                       exported.length === 1);
                 }
             }
         } catch(e) {
@@ -1619,7 +1620,10 @@ Rectangle {
                     root.exportDialog.exportStatusIsError = false;
                     root.exportDialog.exportStatusText = qsTr("Saved to %1").arg(resp.data.exported_path);
                     root.uploadExported([resp.data.exported_path]);
-                    root.notifyDesktop(qsTr("Export finished"), String(resp.data.exported_path).split("/").pop(), resp.data.exported_path);
+                    root.notifyDesktop(qsTr("Export finished"),
+                                       String(resp.data.exported_path || "").split("/").pop(),
+                                       resp.data.exported_path || "",
+                                       true);
                 } else {
                     root.exportDialog.exportStatusIsError = true;
                     root.exportDialog.exportStatusText = resp.error || qsTr("Export failed");
@@ -1633,14 +1637,33 @@ Rectangle {
 
     // A desktop notification for work that finishes while OmaStudio is in the
     // background (another workspace, another window focused): Omarchy's own
-    // notification card with a button that opens the folder, else notify-send
-    function notifyDesktop(title, body, path) {
+    // notification card with buttons that open the photo (Omaview) and folder
+    // (Folio), else notify-send
+    function notifyDesktop(title, body, path, includeFile) {
         if (Window.window && Window.window.active) return;
-        var dir = String(path || "");
-        dir = dir.lastIndexOf("/") > 0 ? dir.substring(0, dir.lastIndexOf("/")) : "";
-        var cmd = ["omarchy-notification-send", "--app-name", "OmaStudio", "-g", "󰄄", String(title), String(body || "")];
+        var safeTitle = String(title || "");
+        var safeBody = String(body || "");
+        // omarchy-notification-send has no "--" delimiter and matches known_flag in
+        // the headline/description slots; guard any leading "-" with U+200B (ZWSP).
+        var omarchyTitle = safeTitle.startsWith("-") ? ("\u200B" + safeTitle) : safeTitle;
+        var omarchyBody = safeBody.startsWith("-") ? ("\u200B" + safeBody) : safeBody;
+        var rawPath = String(path || "");
+        var absPath = rawPath.startsWith("/") ? rawPath : "";
+        var isFile = absPath.length > 1 && !absPath.endsWith("/");
+        var filePath = (includeFile !== false && isFile) ? absPath : "";
+        var dir = "";
+        if (absPath !== "") {
+            dir = isFile
+                ? (absPath.lastIndexOf("/") > 0 ? absPath.substring(0, absPath.lastIndexOf("/")) : "/")
+                : absPath;
+            while (dir.length > 1 && dir.endsWith("/")) dir = dir.substring(0, dir.length - 1);
+        }
+        var cmd = ["omarchy-notification-send", "--app-name", "OmaStudio", "-g", "󰄄", omarchyTitle, omarchyBody];
+        if (filePath !== "") cmd = cmd.concat(["--action", qsTr("Open photo"), "xdg-open", filePath]);
         if (dir !== "") cmd = cmd.concat(["--action", qsTr("Open folder"), "xdg-open", dir]);
-        desktopNotifyProc.fallback = ["notify-send", "--app-name=OmaStudio", "--icon=omastudio", String(title), String(body || "")];
+        desktopNotifyProc.fallback = [];
+        if (desktopNotifyProc.running) desktopNotifyProc.running = false;
+        desktopNotifyProc.fallback = ["notify-send", "--app-name=OmaStudio", "--icon=omastudio", "--", safeTitle, safeBody];
         desktopNotifyProc.command = cmd;
         desktopNotifyProc.running = true;
     }

@@ -22,6 +22,20 @@ use std::path::Path;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 
+#[cxx::bridge]
+mod quick_style_ffi {
+    // SAFETY: `cxx-qt-lib/qstring.h` and `quick_style.h` match our C++ implementation
+    // in `app/cpp/quick_style.cpp` and Qt 6's `QQuickStyle` static API.
+    unsafe extern "C++" {
+        include!("cxx-qt-lib/qstring.h");
+        type QString = cxx_qt_lib::QString;
+
+        include!("quick_style.h");
+        fn set_quick_controls_style(style: &QString);
+        fn quick_controls_style_name() -> QString;
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -76,12 +90,17 @@ fn ipc_command(args: &[String]) -> i32 {
 
 fn run(photo: Option<&Path>) -> i32 {
     // Native Wayland first (fractional scaling, Hyprland window rules), X11 only as
-    // a fallback; a fixed Controls style so the platform theme can't restyle the UI
+    // a fallback
     set_default_env("QT_QPA_PLATFORM", "wayland;xcb");
-    set_default_env("QT_QUICK_CONTROLS_STYLE", "Basic");
+    // Pre-set Basic before Qt initializes so any component reading the environment
+    // sees Basic; we also re-apply QQuickStyle::setStyle("Basic") immediately after
+    // QGuiApplication::new() because Omarchy 4.6's qtengine 0.2.4 unconditionally
+    // calls QQuickStyle::setStyle("Fusion") inside PlatformTheme::PlatformTheme().
+    // SAFETY: single-threaded at this point, before QGuiApplication or any worker threads start.
+    unsafe { std::env::set_var("QT_QUICK_CONTROLS_STYLE", "Basic") };
     // File and folder choosers through xdg-desktop-portal: the desktop's own dialog,
     // in its theme, with its bookmarks. A platform theme the session already sets
-    // (Omarchy's qtengine, KDE's) is kept
+    // (Omarchy's qtengine, KDE's) is kept so qtengine -> xdgdesktopportal -> Folio works.
     set_default_env("QT_QPA_PLATFORMTHEME", "xdgdesktopportal");
     if let Some(p) = photo {
         // SAFETY: single-threaded at this point, before Qt starts
@@ -99,6 +118,10 @@ fn run(photo: Option<&Path>) -> i32 {
     }
     // The Wayland app id, which Hyprland window rules and the dock match against
     QGuiApplication::set_desktop_file_name(&QString::from("omastudio"));
+
+    // Lock Qt Quick Controls to Basic after QGuiApplication::new() (after qtengine's
+    // PlatformTheme constructor has run) and before QQmlApplicationEngine loads QML.
+    enforce_basic_quick_style();
 
     let mut engine = QQmlApplicationEngine::new();
     if let Some(mut engine) = engine.as_mut() {
@@ -125,5 +148,39 @@ fn set_default_env(name: &str, value: &str) {
     if std::env::var_os(name).is_none_or(|v| v.is_empty()) {
         // SAFETY: called before Qt or any other thread starts
         unsafe { std::env::set_var(name, value) };
+    }
+}
+
+/// Enforces Qt Quick Controls 2 `"Basic"` style via `QQuickStyle::setStyle()` after
+/// `QGuiApplication::new()`, overriding platform theme plugins (such as Omarchy 4.6's
+/// `qtengine 0.2.4`) that force `"Fusion"` during QPA theme construction.
+fn enforce_basic_quick_style() {
+    quick_style_ffi::set_quick_controls_style(&QString::from("Basic"));
+    let active = String::from(&quick_style_ffi::quick_controls_style_name());
+    if active != "Basic" {
+        eprintln!("warning: expected Qt Quick Controls style Basic, got {active}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enforce_basic_quick_style_overrides_qtengine_fusion() {
+        // Simulate Omarchy 4.6's qtengine 0.2.4 unconditionally calling
+        // QQuickStyle::setStyle("Fusion") inside QGuiApplication::new().
+        quick_style_ffi::set_quick_controls_style(&QString::from("Fusion"));
+        assert_eq!(String::from(&quick_style_ffi::quick_controls_style_name()), "Fusion");
+
+        enforce_basic_quick_style();
+        assert_eq!(String::from(&quick_style_ffi::quick_controls_style_name()), "Basic");
+
+        // Also verify another built-in style is overridden cleanly back to Basic.
+        quick_style_ffi::set_quick_controls_style(&QString::from("Material"));
+        assert_eq!(String::from(&quick_style_ffi::quick_controls_style_name()), "Material");
+
+        enforce_basic_quick_style();
+        assert_eq!(String::from(&quick_style_ffi::quick_controls_style_name()), "Basic");
     }
 }

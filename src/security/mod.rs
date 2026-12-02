@@ -20,6 +20,7 @@ pub const WHITELISTED_ENV_VARS: &[&str] = &[
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
     "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
     "HTTP_PROXY",
@@ -470,7 +471,14 @@ impl std::os::unix::io::AsRawFd for SecureDir {
 /// root is still traversed strictly with `O_NOFOLLOW`.
 fn trusted_base_roots() -> Vec<std::path::PathBuf> {
     let mut roots = Vec::new();
-    for var in ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "HOME"] {
+    for var in [
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+        "HOME",
+    ] {
         if let Some(val) = std::env::var_os(var).filter(|v| !v.is_empty()) {
             let p = std::path::PathBuf::from(val);
             if p.is_absolute() && !p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
@@ -479,6 +487,7 @@ fn trusted_base_roots() -> Vec<std::path::PathBuf> {
                     roots.push(p.join(".cache"));
                     roots.push(p.join(".local"));
                     roots.push(p.join(".local/share"));
+                    roots.push(p.join(".local/state"));
                 }
                 roots.push(p);
             }
@@ -862,8 +871,14 @@ pub fn read_secure_file(path: &Path, max_bytes: usize) -> io::Result<Vec<u8>> {
     let c_path = CString::new(path.as_os_str().as_bytes())
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
 
-    // SAFETY: c_path is NUL-terminated; O_NOFOLLOW prevents following symlinks.
-    let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    // SAFETY: c_path is NUL-terminated; O_NOFOLLOW prevents following symlinks and
+    // O_NONBLOCK prevents blocking indefinitely when opening a FIFO before fstat().
+    let fd = unsafe {
+        libc::open(
+            c_path.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+        )
+    };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -1364,6 +1379,40 @@ mod tests {
             d.path().to_path_buf()
         };
         assert!(!dir_path.exists(), "TempDirGuard must clean up directory on drop");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn whitelisted_env_vars_includes_xdg_state_home() {
+        assert!(WHITELISTED_ENV_VARS.contains(&"XDG_STATE_HOME"));
+    }
+
+    #[test]
+    fn read_secure_file_rejects_fifo_without_blocking() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let base = std::path::PathBuf::from(format!(
+            "/tmp/omastudio_sec_fifo_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let fifo_path = base.join("pipe.json");
+        let c_fifo = CString::new(fifo_path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: c_fifo is a valid NUL-terminated path inside our unique temp dir.
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+
+        let err = read_secure_file(&fifo_path, 4096)
+            .expect_err("FIFO must be rejected immediately without hanging");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        // Verify regular files still read normally with O_NONBLOCK
+        let reg_path = base.join("ok.txt");
+        fs::write(&reg_path, b"hello").unwrap();
+        assert_eq!(read_secure_file(&reg_path, 4096).unwrap(), b"hello");
 
         let _ = fs::remove_dir_all(&base);
     }

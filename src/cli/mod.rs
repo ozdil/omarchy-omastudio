@@ -379,7 +379,8 @@ fn print_help() {
     println!("  fuji-compat <raf>... [--full]         Sensor, settings and camera-JPEG match report per file");
     println!("  fuji-pixel-shift <raf>... [--out F]   Merge a GFX Pixel Shift sequence into a linear DNG");
     println!("  medium-format info|lcc-create|multishot|tether  Medium format diagnostics, flat-field LCC and 4-shot merge");
-    println!("  ai providers                          AI providers, stored keys and local servers (Ollama, LM Studio)");
+    println!("  ai providers                          AI providers, stored keys and local servers (Omarchy Local, Ollama, LM Studio)");
+    println!("  ai local                              Connect to a local AI (Omarchy AI, Omarchy Local, Ollama, LM Studio)");
     println!("  ai key <provider> [--delete]          Store the API key read from stdin in the Secret Service");
     println!("  ai use <provider> [model]             Choose the provider and model for the edit assistant");
     println!("  ai edit <photo> [--prompt P] [--recipe JSON|-]  Let the chosen model edit the photo");

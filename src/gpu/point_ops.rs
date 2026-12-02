@@ -813,7 +813,7 @@ fn run_bands(
     let mut cache = pipeline.buffers.lock().map_err(|_| "GPU buffer lock poisoned")?;
     if cache
         .as_ref()
-        .is_some_and(|b| b.total_bytes() > super::PREVIEW_VRAM_CAP && b.last_used.elapsed() >= super::OVERSIZED_IDLE_EVICT)
+        .is_some_and(|b| b.total_bytes() > super::preview_vram_cap() && b.last_used.elapsed() >= super::oversized_idle_evict())
     {
         *cache = None;
     }
@@ -948,7 +948,7 @@ fn run_bands(
         scope_res?;
         return body;
     }
-    if cache.as_ref().is_some_and(|b| b.total_bytes() > super::PREVIEW_VRAM_CAP) {
+    if cache.as_ref().is_some_and(|b| b.total_bytes() > super::preview_vram_cap()) {
         *cache = None;
     } else if let Some(b) = cache.as_mut() {
         b.last_used = std::time::Instant::now();

@@ -41,7 +41,7 @@ Window {
     MainWindow {
         id: mainWin
         anchors.fill: parent
-        // Arabic, Hebrew and Persian lay the interface out right to left
+        // Arabic, Hebrew, Persian and Urdu lay the interface out right to left
         LayoutMirroring.enabled: I18n.rightToLeft
         LayoutMirroring.childrenInherit: true
     }

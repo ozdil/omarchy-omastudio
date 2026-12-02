@@ -55,9 +55,80 @@ fn build_tensorrt() -> ExecutionProviderDispatch {
     ep.build()
 }
 
+const QNN_HTP_LIB: &str = "libQnnHtp.so";
+
+fn qnn_backend_path_in(dirs: &[&Path]) -> Option<PathBuf> {
+    for dir in dirs {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let candidate = dir.join(QNN_HTP_LIB);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn qnn_search_dirs(
+    ort_dylib: Option<&OsStr>,
+    ld_library_path: Option<&OsStr>,
+    home: Option<&str>,
+    sys_dirs: &[&str],
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_dir = |p: PathBuf| {
+        if !p.as_os_str().is_empty() && seen.insert(p.clone()) {
+            dirs.push(p);
+        }
+    };
+    if let Some(p) = ort_dylib
+        && !p.is_empty()
+        && let Some(parent) = Path::new(p).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        push_dir(parent.to_path_buf());
+    }
+    if let Some(ld) = ld_library_path {
+        for p in std::env::split_paths(ld) {
+            push_dir(p);
+        }
+    }
+    if let Some(home) = home
+        && !home.is_empty()
+    {
+        push_dir(PathBuf::from(home).join(".local/lib"));
+    }
+    for dir in sys_dirs {
+        push_dir(PathBuf::from(dir));
+    }
+    dirs
+}
+
+fn current_qnn_search_dirs() -> Vec<PathBuf> {
+    let ort_dylib = std::env::var_os("ORT_DYLIB_PATH");
+    let ld_library_path = std::env::var_os("LD_LIBRARY_PATH");
+    let home = std::env::var("HOME").ok();
+    qnn_search_dirs(ort_dylib.as_deref(), ld_library_path.as_deref(), home.as_deref(), SYSTEM_LIB_DIRS)
+}
+
+fn qnn_backend_path() -> Option<PathBuf> {
+    let owned = current_qnn_search_dirs();
+    let refs: Vec<&Path> = owned.iter().map(PathBuf::as_path).collect();
+    qnn_backend_path_in(&refs)
+}
+
+fn build_qnn() -> ExecutionProviderDispatch {
+    let backend = qnn_backend_path()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| QNN_HTP_LIB.to_string());
+    ep::QNN::default().with_backend_path(backend).build()
+}
+
 const PROVIDERS: &[(&str, EpCheck, EpBuilder)] = &[
     ("openvino-npu", has::<ep::OpenVINO>, || ep::OpenVINO::default().with_device_type("NPU").build()),
-    ("qnn", has::<ep::QNN>, || ep::QNN::default().with_backend_path("libQnnHtp.so").build()),
+    ("qnn", has::<ep::QNN>, build_qnn),
     ("nvrtx", has::<ep::NVRTX>, build_nvrtx),
     ("tensorrt", has::<ep::TensorRT>, build_tensorrt),
     ("cuda", has::<ep::CUDA>, || ep::CUDA::default().build()),
@@ -73,9 +144,13 @@ const SYSTEM_LIB_DIRS: &[&str] = &[
     "/usr/lib",
     "/usr/lib64",
     "/usr/local/lib",
+    "/usr/local/lib64",
     "/opt/onnxruntime/lib",
+    "/opt/cuda/lib64",
     "/opt/rocm/lib",
     "/opt/intel/openvino/runtime/lib",
+    "/usr/lib/qnn",
+    "/opt/qcom/aistack/qairt/lib/aarch64-linux-gnu",
     "/usr/lib/aarch64-linux-gnu",
     "/usr/lib/x86_64-linux-gnu",
 ];
@@ -140,11 +215,21 @@ fn has_dev_prefix(dev_root: &Path, prefix: &str) -> bool {
         .any(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(prefix)))
 }
 
-fn hw_present_in(id: &str, dev_root: &Path, sys_root: &Path, is_aarch64: bool) -> bool {
+fn hw_present_in(
+    id: &str,
+    dev_root: &Path,
+    sys_root: &Path,
+    is_aarch64: bool,
+    qnn_lib_dirs: &[&Path],
+) -> bool {
     match id {
         "openvino-npu" => has_accel_vendor(dev_root, sys_root, "0x8086"),
         "vitis" => has_accel_vendor(dev_root, sys_root, "0x1022"),
-        "qnn" => is_aarch64 && has_dev_prefix(dev_root, "fastrpc"),
+        "qnn" => {
+            is_aarch64
+                && has_dev_prefix(dev_root, "fastrpc")
+                && qnn_backend_path_in(qnn_lib_dirs).is_some()
+        }
         "nvrtx" | "tensorrt" | "cuda" => dev_root.join("nvidiactl").exists(),
         "rocm" | "migraphx" => dev_root.join("kfd").exists(),
         "openvino-gpu" => has_drm_render_vendor(sys_root, Some("0x8086")),
@@ -157,7 +242,18 @@ fn hw_present_in(id: &str, dev_root: &Path, sys_root: &Path, is_aarch64: bool) -
 /// Zero-dependency Linux hardware presence check so auto-selection does not spend
 /// seconds probing unavailable vendor EPs (e.g. CUDA on AMD-only or ROCm on Intel-only).
 fn hw_present(id: &str) -> bool {
-    hw_present_in(id, Path::new("/dev"), Path::new("/sys"), cfg!(target_arch = "aarch64"))
+    if id == "qnn" {
+        let owned = current_qnn_search_dirs();
+        let refs: Vec<&Path> = owned.iter().map(PathBuf::as_path).collect();
+        return hw_present_in(
+            id,
+            Path::new("/dev"),
+            Path::new("/sys"),
+            cfg!(target_arch = "aarch64"),
+            &refs,
+        );
+    }
+    hw_present_in(id, Path::new("/dev"), Path::new("/sys"), cfg!(target_arch = "aarch64"), &[])
 }
 
 fn parse_so_version(file_name: &str) -> Option<Vec<u32>> {
@@ -249,11 +345,20 @@ where
     Err(format!("Cannot initialize ONNX Runtime ({})", errors.join("; ")))
 }
 
+fn npu_disabled_value(raw: Option<&str>) -> bool {
+    raw.is_some_and(|v| v.trim().eq_ignore_ascii_case("off"))
+}
+
+fn npu_disabled_by_env() -> bool {
+    let raw = std::env::var("OMASTUDIO_NPU").ok();
+    npu_disabled_value(raw.as_deref())
+}
+
 /// Loads ONNX Runtime once, trying every existing candidate library sequentially.
 fn environment() -> Result<&'static Environment, String> {
     static ENV: OnceLock<Result<Environment, String>> = OnceLock::new();
     ENV.get_or_init(|| {
-        if std::env::var("OMASTUDIO_NPU").is_ok_and(|v| v == "off") {
+        if npu_disabled_by_env() {
             return Err("Local models are disabled (OMASTUDIO_NPU=off)".to_string());
         }
         let candidates = library_candidates();
@@ -273,6 +378,10 @@ fn environment() -> Result<&'static Environment, String> {
 pub struct Status {
     pub available: bool,
     pub reason: Option<String>,
+    /// Detected hardware platform (`x86_64`, `aarch64-n1x`, `aarch64-qualcomm-x2`, etc.).
+    pub platform: crate::hw::Platform,
+    /// Actionable platform-specific setup hints when an NPU/GPU accelerator is absent or misconfigured.
+    pub hints: Vec<String>,
     /// Hardware-verified execution providers ready on this machine, best first.
     pub providers: Vec<&'static str>,
     /// Execution providers compiled into the loaded ONNX Runtime library, best first.
@@ -281,11 +390,123 @@ pub struct Status {
     pub models: Vec<String>,
 }
 
+fn build_hints_in(
+    hw: &crate::hw::HardwareInfo,
+    ort_available: bool,
+    compiled_providers: &[&str],
+    providers: &[&str],
+    dev_root: &Path,
+    qnn_lib_dirs: &[&Path],
+) -> Vec<String> {
+    use crate::hw::Platform;
+    let mut hints = Vec::new();
+    match hw.platform {
+        Platform::Aarch64QualcommX1 | Platform::Aarch64QualcommX2 | Platform::Aarch64Qualcomm => {
+            let has_fastrpc = has_dev_prefix(dev_root, "fastrpc");
+            let has_qnn_htp = qnn_backend_path_in(qnn_lib_dirs).is_some();
+            if !has_fastrpc {
+                hints.push(
+                    "Snapdragon Hexagon NPU (/dev/fastrpc-*) not detected; extract Qualcomm firmware with qcom-firmware-extract and ensure linux-firmware-qcom is installed."
+                        .to_string(),
+                );
+            } else if !has_qnn_htp {
+                hints.push(
+                    "Snapdragon FastRPC detected, but libQnnHtp.so was not found; install the Qualcomm QNN/QAIRT runtime in /usr/lib/qnn or /opt/qcom/aistack/qairt/lib/aarch64-linux-gnu to enable the Hexagon NPU."
+                        .to_string(),
+                );
+            } else if !ort_available {
+                hints.push(
+                    "Snapdragon Hexagon NPU and libQnnHtp.so are ready; install ONNX Runtime with QNN support (or standard onnxruntime for CPU/XNNPACK)."
+                        .to_string(),
+                );
+            } else if !compiled_providers.contains(&"qnn") {
+                hints.push(
+                    "Snapdragon Hexagon NPU and libQnnHtp.so are present, but the loaded ONNX Runtime lacks QNNExecutionProvider support; use a QNN-enabled libonnxruntime.so (via ORT_DYLIB_PATH) or rely on WebGPU/XNNPACK."
+                        .to_string(),
+                );
+            }
+        }
+        Platform::Aarch64N1x => {
+            let has_nvidia = dev_root.join("nvidiactl").exists();
+            let has_nvidia_ep = providers
+                .iter()
+                .any(|p| matches!(*p, "nvrtx" | "tensorrt" | "cuda"));
+            if hw.n1x_legacy_bios && !has_nvidia {
+                hints.push(
+                    "NVIDIA N1X pre-release BIOS (0.x) detected: NVIDIA kernel modules are disabled (simpledrm fallback). Update system firmware to release BIOS >= 1.0 to enable Blackwell GPU and CUDA/TensorRT acceleration."
+                        .to_string(),
+                );
+            } else if !has_nvidia {
+                hints.push(
+                    "NVIDIA N1X detected, but /dev/nvidiactl is absent; install linux-omarchy-nvidia-open and nvidia-utils to enable Blackwell GPU and CUDA/TensorRT acceleration."
+                        .to_string(),
+                );
+            } else if !has_nvidia_ep {
+                if ort_available {
+                    hints.push(
+                        "NVIDIA N1X Blackwell GPU is available, but the loaded ONNX Runtime lacks CUDA/TensorRT providers; install onnxruntime-cuda to accelerate local AI models."
+                            .to_string(),
+                    );
+                } else {
+                    hints.push(
+                        "NVIDIA N1X Blackwell GPU is available; install onnxruntime-cuda to enable CUDA/TensorRT AI acceleration."
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        Platform::Aarch64Gb10 => {
+            let has_nvidia = dev_root.join("nvidiactl").exists();
+            let has_nvidia_ep = providers
+                .iter()
+                .any(|p| matches!(*p, "nvrtx" | "tensorrt" | "cuda"));
+            if !has_nvidia {
+                hints.push(
+                    "NVIDIA GB10 detected, but /dev/nvidiactl is absent; install linux-omarchy-nvidia-open and nvidia-utils to enable Blackwell GPU and CUDA/TensorRT acceleration."
+                        .to_string(),
+                );
+            } else if !has_nvidia_ep {
+                if ort_available {
+                    hints.push(
+                        "NVIDIA GB10 Blackwell GPU is available, but the loaded ONNX Runtime lacks CUDA/TensorRT providers; install onnxruntime-cuda to accelerate local AI models."
+                            .to_string(),
+                    );
+                } else {
+                    hints.push(
+                        "NVIDIA GB10 Blackwell GPU is available; install onnxruntime-cuda to enable CUDA/TensorRT AI acceleration."
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        Platform::Aarch64Apple => {
+            if !ort_available {
+                hints.push(
+                    "Apple Silicon on Linux uses XNNPACK (CPU) or WebGPU (Honeykrisp) rather than ANE; install the onnxruntime package."
+                        .to_string(),
+                );
+            } else if !providers.contains(&"webgpu") {
+                hints.push(
+                    "Apple Silicon on Linux has no ANE provider in ONNX Runtime; running on CPU/XNNPACK (WebGPU requires a WebGPU-enabled onnxruntime build and vulkan-asahi)."
+                        .to_string(),
+                );
+            }
+        }
+        Platform::X86_64 | Platform::Aarch64 => {}
+    }
+    hints
+}
+
 pub fn models_dir() -> PathBuf {
     crate::paths::app_data_dir().join("models")
 }
 
 pub fn status() -> Status {
+    let hw = crate::hw::detect();
+    let qnn_owned = current_qnn_search_dirs();
+    let qnn_dirs: Vec<&Path> = qnn_owned.iter().map(PathBuf::as_path).collect();
+    let disabled_by_env = npu_disabled_by_env();
+
     let models = std::fs::read_dir(models_dir())
         .map(|d| {
             let mut m: Vec<String> = d
@@ -309,27 +530,54 @@ pub fn status() -> Status {
             let mut providers: Vec<&'static str> = compiled_providers
                 .iter()
                 .copied()
-                .filter(|id| hw_present(id))
+                .filter(|id| {
+                    hw_present_in(
+                        id,
+                        Path::new("/dev"),
+                        Path::new("/sys"),
+                        cfg!(target_arch = "aarch64"),
+                        &qnn_dirs,
+                    )
+                })
                 .collect();
             compiled_providers.push("cpu");
             providers.push("cpu");
+            let hints = build_hints_in(
+                &hw,
+                true,
+                &compiled_providers,
+                &providers,
+                Path::new("/dev"),
+                &qnn_dirs,
+            );
             Status {
                 available: true,
                 reason: None,
+                platform: hw.platform,
+                hints,
                 providers,
                 compiled_providers,
                 models_dir,
                 models,
             }
         }
-        Err(e) => Status {
-            available: false,
-            reason: Some(e),
-            providers: Vec::new(),
-            compiled_providers: Vec::new(),
-            models_dir,
-            models,
-        },
+        Err(e) => {
+            let hints = if disabled_by_env {
+                Vec::new()
+            } else {
+                build_hints_in(&hw, false, &[], &[], Path::new("/dev"), &qnn_dirs)
+            };
+            Status {
+                available: false,
+                reason: Some(e),
+                platform: hw.platform,
+                hints,
+                providers: Vec::new(),
+                compiled_providers: Vec::new(),
+                models_dir,
+                models,
+            }
+        }
     }
 }
 
@@ -656,42 +904,46 @@ mod tests {
 
         // Empty fake /dev and /sys: only CPU / XNNPACK should report present.
         for id in ["openvino-npu", "qnn", "nvrtx", "tensorrt", "cuda", "rocm", "migraphx", "openvino-gpu", "webgpu", "vitis"] {
-            assert!(!hw_present_in(id, &dev, &sys, false), "{id} should be absent");
+            assert!(!hw_present_in(id, &dev, &sys, false, &[]), "{id} should be absent");
         }
-        assert!(hw_present_in("xnnpack", &dev, &sys, false));
-        assert!(hw_present_in("cpu", &dev, &sys, false));
+        assert!(hw_present_in("xnnpack", &dev, &sys, false, &[]));
+        assert!(hw_present_in("cpu", &dev, &sys, false, &[]));
 
         // Intel NPU (/dev/accel/accel0 + vendor 0x8086) and AMD XDNA (/dev/accel/accel1 + vendor 0x1022).
         std::fs::create_dir_all(dev.join("accel")).unwrap();
         std::fs::write(dev.join("accel/accel0"), b"").unwrap();
         std::fs::create_dir_all(sys.join("class/accel/accel0/device")).unwrap();
         std::fs::write(sys.join("class/accel/accel0/device/vendor"), b"0x8086\n").unwrap();
-        assert!(hw_present_in("openvino-npu", &dev, &sys, false));
-        assert!(!hw_present_in("vitis", &dev, &sys, false));
+        assert!(hw_present_in("openvino-npu", &dev, &sys, false, &[]));
+        assert!(!hw_present_in("vitis", &dev, &sys, false, &[]));
 
         std::fs::write(dev.join("accel/accel1"), b"").unwrap();
         std::fs::create_dir_all(sys.join("class/accel/accel1/device")).unwrap();
         std::fs::write(sys.join("class/accel/accel1/device/vendor"), b"0x1022\n").unwrap();
-        assert!(hw_present_in("vitis", &dev, &sys, false));
+        assert!(hw_present_in("vitis", &dev, &sys, false, &[]));
 
-        // NVIDIA (/dev/nvidiactl), AMD KFD (/dev/kfd), Intel DRM GPU, Qualcomm fastrpc on aarch64.
+        // NVIDIA (/dev/nvidiactl), AMD KFD (/dev/kfd), Intel DRM GPU, Qualcomm fastrpc + libQnnHtp.so on aarch64.
         std::fs::write(dev.join("nvidiactl"), b"").unwrap();
-        assert!(hw_present_in("nvrtx", &dev, &sys, false));
-        assert!(hw_present_in("tensorrt", &dev, &sys, false));
-        assert!(hw_present_in("cuda", &dev, &sys, false));
-        assert!(hw_present_in("webgpu", &dev, &sys, false));
+        assert!(hw_present_in("nvrtx", &dev, &sys, false, &[]));
+        assert!(hw_present_in("tensorrt", &dev, &sys, false, &[]));
+        assert!(hw_present_in("cuda", &dev, &sys, false, &[]));
+        assert!(hw_present_in("webgpu", &dev, &sys, false, &[]));
 
         std::fs::write(dev.join("kfd"), b"").unwrap();
-        assert!(hw_present_in("rocm", &dev, &sys, false));
-        assert!(hw_present_in("migraphx", &dev, &sys, false));
+        assert!(hw_present_in("rocm", &dev, &sys, false, &[]));
+        assert!(hw_present_in("migraphx", &dev, &sys, false, &[]));
 
         std::fs::create_dir_all(sys.join("class/drm/renderD128/device")).unwrap();
         std::fs::write(sys.join("class/drm/renderD128/device/vendor"), b"0x8086\n").unwrap();
-        assert!(hw_present_in("openvino-gpu", &dev, &sys, false));
+        assert!(hw_present_in("openvino-gpu", &dev, &sys, false, &[]));
 
+        let qnn_dir = root.join("qnn");
+        std::fs::create_dir_all(&qnn_dir).unwrap();
         std::fs::write(dev.join("fastrpc-cdsp"), b"").unwrap();
-        assert!(!hw_present_in("qnn", &dev, &sys, false), "qnn requires aarch64");
-        assert!(hw_present_in("qnn", &dev, &sys, true));
+        assert!(!hw_present_in("qnn", &dev, &sys, true, &[qnn_dir.as_path()]), "qnn requires libQnnHtp.so");
+        std::fs::write(qnn_dir.join(QNN_HTP_LIB), b"elf").unwrap();
+        assert!(!hw_present_in("qnn", &dev, &sys, false, &[qnn_dir.as_path()]), "qnn requires aarch64");
+        assert!(hw_present_in("qnn", &dev, &sys, true, &[qnn_dir.as_path()]));
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -736,9 +988,13 @@ mod tests {
         assert_eq!(loaded, "ok-1.29");
         assert_eq!(tried, vec![bad_so, new_ver]);
 
-        // System library search list includes ROCm and OpenVINO runtime paths.
+        // System library search list includes CUDA, QNN/QAIRT, ROCm, OpenVINO, and local64 paths.
         assert!(SYSTEM_LIB_DIRS.contains(&"/opt/rocm/lib"));
         assert!(SYSTEM_LIB_DIRS.contains(&"/opt/intel/openvino/runtime/lib"));
+        assert!(SYSTEM_LIB_DIRS.contains(&"/opt/cuda/lib64"));
+        assert!(SYSTEM_LIB_DIRS.contains(&"/usr/lib/qnn"));
+        assert!(SYSTEM_LIB_DIRS.contains(&"/opt/qcom/aistack/qairt/lib/aarch64-linux-gnu"));
+        assert!(SYSTEM_LIB_DIRS.contains(&"/usr/local/lib64"));
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -804,5 +1060,243 @@ mod tests {
         assert!(resolve_output_dims(&[1, 1, 9000, 9000], usize::MAX).is_err());
         assert!(resolve_output_dims(&[1, 1, 64, 64], 100).is_err());
         assert_eq!(resolve_output_dims(&[1, 1, 32, 16], 512).unwrap(), (32, 16, 512));
+    }
+
+    fn fake_hw(
+        platform: crate::hw::Platform,
+        qualcomm_soc: Option<&'static str>,
+        n1x_legacy_bios: bool,
+    ) -> crate::hw::HardwareInfo {
+        crate::hw::HardwareInfo {
+            platform,
+            omarchy_platform: platform.omarchy_id(),
+            arch: if platform == crate::hw::Platform::X86_64 { "x86_64" } else { "aarch64" },
+            qualcomm_soc,
+            n1x_legacy_bios,
+            memory: crate::hw::MemoryInfo {
+                total_mib: 16384,
+                available_mib: 12000,
+                gpu_reclaim_mib: 0,
+                low_memory: false,
+                unified_memory: platform.is_unified_memory_platform(),
+            },
+        }
+    }
+
+    #[test]
+    fn qnn_backend_path_searches_priority_order() {
+        let root = temp_dir("qnn_search");
+        let ort_dir = root.join("ort");
+        let ld_dir = root.join("ld");
+        let home_dir = root.join("home");
+        let sys_dir = root.join("sys");
+        std::fs::create_dir_all(&ort_dir).unwrap();
+        std::fs::create_dir_all(&ld_dir).unwrap();
+        std::fs::create_dir_all(home_dir.join(".local/lib")).unwrap();
+        std::fs::create_dir_all(&sys_dir).unwrap();
+
+        let ort_so = ort_dir.join("libonnxruntime.so");
+        let ld_val = std::env::join_paths([&ld_dir, &ort_dir]).unwrap();
+        let dirs = qnn_search_dirs(
+            Some(ort_so.as_os_str()),
+            Some(ld_val.as_os_str()),
+            home_dir.to_str(),
+            &[sys_dir.to_str().unwrap()],
+        );
+        // Priority: ORT_DYLIB_PATH parent -> LD_LIBRARY_PATH (deduped) -> $HOME/.local/lib -> SYSTEM_LIB_DIRS.
+        assert_eq!(dirs, vec![ort_dir.clone(), ld_dir.clone(), home_dir.join(".local/lib"), sys_dir.clone()]);
+
+        // Directory named `libQnnHtp.so` must be rejected; regular file in later dir is selected.
+        std::fs::create_dir_all(ort_dir.join(QNN_HTP_LIB)).unwrap();
+        let ld_lib = ld_dir.join(QNN_HTP_LIB);
+        let sys_lib = sys_dir.join(QNN_HTP_LIB);
+        std::fs::write(&sys_lib, b"sys").unwrap();
+        let refs: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
+        assert_eq!(qnn_backend_path_in(&refs), Some(sys_lib));
+
+        std::fs::write(&ld_lib, b"ld").unwrap();
+        assert_eq!(qnn_backend_path_in(&refs), Some(ld_lib));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn arm64_n1x_hw_probe_and_hints() {
+        use crate::hw::Platform;
+        let root = temp_dir("arm64_n1x");
+        let dev = root.join("dev");
+        let sys = root.join("sys");
+        std::fs::create_dir_all(&dev).unwrap();
+        std::fs::create_dir_all(&sys).unwrap();
+
+        // N1X BIOS 0.x (simpledrm fallback): no /dev/nvidiactl, no renderD*, firmware hint emitted.
+        let hw_legacy = fake_hw(Platform::Aarch64N1x, None, true);
+        assert!(!hw_present_in("cuda", &dev, &sys, true, &[]));
+        assert!(!hw_present_in("tensorrt", &dev, &sys, true, &[]));
+        assert!(!hw_present_in("nvrtx", &dev, &sys, true, &[]));
+        assert!(!hw_present_in("webgpu", &dev, &sys, true, &[]));
+        let legacy_hints = build_hints_in(&hw_legacy, false, &[], &[], &dev, &[]);
+        assert_eq!(legacy_hints.len(), 1);
+        assert!(legacy_hints[0].contains("0.x") && legacy_hints[0].contains("simpledrm"));
+
+        // N1X BIOS >= 1.0 without /dev/nvidiactl -> driver installation hint.
+        let hw_rel = fake_hw(Platform::Aarch64N1x, None, false);
+        let no_drv_hints = build_hints_in(&hw_rel, true, &["xnnpack", "cpu"], &["xnnpack", "cpu"], &dev, &[]);
+        assert_eq!(no_drv_hints.len(), 1);
+        assert!(no_drv_hints[0].contains("linux-omarchy-nvidia-open"));
+
+        // N1X BIOS >= 1.0 with /dev/nvidiactl -> CUDA/TRT/NVRTX/WebGPU hardware detected.
+        std::fs::write(dev.join("nvidiactl"), b"").unwrap();
+        assert!(hw_present_in("cuda", &dev, &sys, true, &[]));
+        assert!(hw_present_in("tensorrt", &dev, &sys, true, &[]));
+        assert!(hw_present_in("nvrtx", &dev, &sys, true, &[]));
+        assert!(hw_present_in("webgpu", &dev, &sys, true, &[]));
+
+        let missing_cuda_ep = build_hints_in(&hw_rel, true, &["xnnpack", "cpu"], &["xnnpack", "cpu"], &dev, &[]);
+        assert_eq!(missing_cuda_ep.len(), 1);
+        assert!(missing_cuda_ep[0].contains("onnxruntime-cuda"));
+
+        let no_ort = build_hints_in(&hw_rel, false, &[], &[], &dev, &[]);
+        assert_eq!(no_ort.len(), 1);
+        assert!(no_ort[0].contains("onnxruntime-cuda"));
+
+        let active_cuda = build_hints_in(&hw_rel, true, &["cuda", "cpu"], &["cuda", "cpu"], &dev, &[]);
+        assert!(active_cuda.is_empty());
+
+        // N1X BIOS 0.x with /dev/nvidiactl present (e.g. blacklist overridden on patched 0.x BIOS)
+        // must NOT emit the contradictory simpledrm hint.
+        let legacy_active_cuda =
+            build_hints_in(&hw_legacy, true, &["cuda", "cpu"], &["cuda", "cpu"], &dev, &[]);
+        assert!(
+            legacy_active_cuda.is_empty(),
+            "active CUDA on N1X must not emit simpledrm hint: {legacy_active_cuda:?}"
+        );
+
+        let legacy_cpu_only = build_hints_in(&hw_legacy, true, &["cpu"], &["cpu"], &dev, &[]);
+        assert_eq!(legacy_cpu_only.len(), 1);
+        assert!(legacy_cpu_only[0].contains("onnxruntime-cuda"));
+        assert!(!legacy_cpu_only[0].contains("simpledrm"));
+
+        let legacy_no_ort = build_hints_in(&hw_legacy, false, &[], &[], &dev, &[]);
+        assert_eq!(legacy_no_ort.len(), 1);
+        assert!(legacy_no_ort[0].contains("onnxruntime-cuda"));
+        assert!(!legacy_no_ort[0].contains("simpledrm"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn npu_disabled_env_is_case_insensitive_and_trimmed() {
+        for off in ["off", "OFF", "Off", " off ", "\tOFF\n"] {
+            assert!(npu_disabled_value(Some(off)), "{off:?} should disable NPU");
+        }
+        for other in [None, Some(""), Some("   "), Some("auto"), Some("cuda"), Some("cpu"), Some("0")] {
+            assert!(!npu_disabled_value(other), "{other:?} should not disable NPU");
+        }
+    }
+
+    #[test]
+    fn arm64_gb10_hw_probe_and_hints() {
+        use crate::hw::Platform;
+        let root = temp_dir("arm64_gb10");
+        let dev = root.join("dev");
+        let sys = root.join("sys");
+        std::fs::create_dir_all(&dev).unwrap();
+        std::fs::create_dir_all(&sys).unwrap();
+        let hw = fake_hw(Platform::Aarch64Gb10, None, false);
+
+        assert!(!hw_present_in("cuda", &dev, &sys, true, &[]));
+        let no_drv = build_hints_in(&hw, false, &[], &[], &dev, &[]);
+        assert_eq!(no_drv.len(), 1);
+        assert!(no_drv[0].contains("GB10") && no_drv[0].contains("linux-omarchy-nvidia-open"));
+
+        std::fs::write(dev.join("nvidiactl"), b"").unwrap();
+        assert!(hw_present_in("cuda", &dev, &sys, true, &[]));
+        assert!(hw_present_in("tensorrt", &dev, &sys, true, &[]));
+        let need_cuda = build_hints_in(&hw, true, &["cpu"], &["cpu"], &dev, &[]);
+        assert_eq!(need_cuda.len(), 1);
+        assert!(need_cuda[0].contains("onnxruntime-cuda"));
+
+        assert!(build_hints_in(&hw, true, &["tensorrt", "cuda", "cpu"], &["tensorrt", "cuda", "cpu"], &dev, &[]).is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn arm64_qualcomm_x1_and_x2_hw_probe_and_hints() {
+        use crate::hw::Platform;
+        for (plat, soc) in [
+            (Platform::Aarch64QualcommX1, Some("qcom,x1e80100")),
+            (Platform::Aarch64QualcommX2, Some("qcom,glymur")),
+        ] {
+            let root = temp_dir(plat.as_str());
+            let dev = root.join("dev");
+            let sys = root.join("sys");
+            let qnn_dir = root.join("qnn");
+            std::fs::create_dir_all(&dev).unwrap();
+            std::fs::create_dir_all(sys.join("class/drm/renderD128/device")).unwrap();
+            std::fs::create_dir_all(&qnn_dir).unwrap();
+            let hw = fake_hw(plat, soc, false);
+
+            // 1. Missing /dev/fastrpc-* -> qcom-firmware-extract hint.
+            assert!(!hw_present_in("qnn", &dev, &sys, true, &[qnn_dir.as_path()]));
+            assert!(hw_present_in("webgpu", &dev, &sys, true, &[]));
+            let h1 = build_hints_in(&hw, true, &["webgpu", "xnnpack", "cpu"], &["webgpu", "xnnpack", "cpu"], &dev, &[qnn_dir.as_path()]);
+            assert_eq!(h1.len(), 1);
+            assert!(h1[0].contains("qcom-firmware-extract"));
+
+            // 2. /dev/fastrpc-cdsp present without libQnnHtp.so -> qnn false, libQnnHtp.so hint, webgpu/xnnpack true.
+            std::fs::write(dev.join("fastrpc-cdsp"), b"").unwrap();
+            assert!(!hw_present_in("qnn", &dev, &sys, true, &[qnn_dir.as_path()]));
+            assert!(hw_present_in("webgpu", &dev, &sys, true, &[]));
+            assert!(hw_present_in("xnnpack", &dev, &sys, true, &[]));
+            let h2 = build_hints_in(&hw, true, &["qnn", "webgpu", "xnnpack", "cpu"], &["webgpu", "xnnpack", "cpu"], &dev, &[qnn_dir.as_path()]);
+            assert_eq!(h2.len(), 1);
+            assert!(h2[0].contains(QNN_HTP_LIB));
+
+            // 3. Both fastrpc-cdsp and libQnnHtp.so present, but ORT lacks QNN EP -> QNN EP hint.
+            std::fs::write(qnn_dir.join(QNN_HTP_LIB), b"qnn").unwrap();
+            assert!(hw_present_in("qnn", &dev, &sys, true, &[qnn_dir.as_path()]));
+            let h3 = build_hints_in(&hw, true, &["webgpu", "xnnpack", "cpu"], &["webgpu", "xnnpack", "cpu"], &dev, &[qnn_dir.as_path()]);
+            assert_eq!(h3.len(), 1);
+            assert!(h3[0].contains("QNNExecutionProvider"));
+
+            // 4. fastrpc-cdsp + libQnnHtp.so + active qnn provider -> empty hints.
+            let h4 = build_hints_in(&hw, true, &["qnn", "webgpu", "xnnpack", "cpu"], &["qnn", "webgpu", "xnnpack", "cpu"], &dev, &[qnn_dir.as_path()]);
+            assert!(h4.is_empty());
+
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn arm64_apple_hw_probe_and_hints() {
+        use crate::hw::Platform;
+        let root = temp_dir("arm64_apple");
+        let dev = root.join("dev");
+        let sys = root.join("sys");
+        std::fs::create_dir_all(&dev).unwrap();
+        std::fs::create_dir_all(sys.join("class/drm/renderD128/device")).unwrap();
+        let hw = fake_hw(Platform::Aarch64Apple, None, false);
+
+        assert!(hw_present_in("webgpu", &dev, &sys, true, &[]));
+        assert!(hw_present_in("xnnpack", &dev, &sys, true, &[]));
+        assert!(hw_present_in("cpu", &dev, &sys, true, &[]));
+        assert!(!hw_present_in("qnn", &dev, &sys, true, &[]));
+        assert!(!hw_present_in("cuda", &dev, &sys, true, &[]));
+        assert!(!hw_present_in("rocm", &dev, &sys, true, &[]));
+
+        let no_ort = build_hints_in(&hw, false, &[], &[], &dev, &[]);
+        assert_eq!(no_ort.len(), 1);
+        assert!(no_ort[0].contains("onnxruntime"));
+
+        let cpu_only = build_hints_in(&hw, true, &["xnnpack", "cpu"], &["xnnpack", "cpu"], &dev, &[]);
+        assert_eq!(cpu_only.len(), 1);
+        assert!(cpu_only[0].contains("vulkan-asahi"));
+
+        let webgpu_ok = build_hints_in(&hw, true, &["webgpu", "xnnpack", "cpu"], &["webgpu", "xnnpack", "cpu"], &dev, &[]);
+        assert!(webgpu_ok.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
