@@ -72,9 +72,9 @@
 
 ### 1. Arch / PKGBUILD (önerilen)
 
+Bu deponun yerel kopyasından:
+
 ```bash
-git clone https://github.com/ozdil/omarchy-omastudio.git
-cd omarchy-omastudio
 makepkg -si
 ```
 
@@ -82,15 +82,12 @@ Uygulamayı, Rust motorunu, ICC profillerini, masaüstü girdisini, 50 dilli Oma
 
 ### 2. Hazır Sürüm Arşivi (`x86_64` & `aarch64`)
 
-[GitHub Sürümler](https://github.com/ozdil/omarchy-omastudio/releases/latest) sayfasından `omastudio-<sürüm>-x86_64-linux.tar.gz` veya `omastudio-<sürüm>-aarch64-linux.tar.gz` arşivini indirin, `checksums.txt` ile doğrulayın ve `~/.local` altına kurun:
+[GitHub Sürümler](https://github.com/ozdil/omarchy-omastudio/releases/latest) sayfasından `omastudio-<sürüm>-x86_64-linux.tar.gz` veya `omastudio-<sürüm>-aarch64-linux.tar.gz` arşivini `checksums.txt` ile birlikte indirin, SHA-256 özetini doğrulayın ve `~/.local` altına kurun:
 
 ```bash
 ARCH=$(uname -m)   # x86_64 veya aarch64
 VER=3.4.0
-curl -LO "https://github.com/ozdil/omarchy-omastudio/releases/download/v${VER}/omastudio-${VER}-${ARCH}-linux.tar.gz"
-curl -LO "https://github.com/ozdil/omarchy-omastudio/releases/download/v${VER}/checksums.txt"
 sha256sum --ignore-missing -c checksums.txt
-
 tar -xzf "omastudio-${VER}-${ARCH}-linux.tar.gz"
 install -Dm755 "omastudio-${VER}-${ARCH}-linux/bin/"* -t ~/.local/bin/
 mkdir -p ~/.local/share/omastudio

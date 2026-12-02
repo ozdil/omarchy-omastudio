@@ -5,7 +5,7 @@
   "version": "3.4.0",
   "author": "Ozan Özdil (ozdil)",
   "license": "MIT",
-  "description": "The Complete Medium Format RAW Editor for Omarchy: shows, hides or starts the editor from the bar.",
+  "description": "Non-destructive 16-bit medium-format RAW editor for Omarchy Linux (x86_64 & ARM64) with a Rust + zero-copy Vulkan engine, Qt 6 Wayland UI, Fujifilm GFX/X & Hasselblad support, 10-bit HDR, local AI/MCP, and 50 languages. Toggles or launches OmaStudio from the Omarchy bar.",
   "kinds": [
     "bar-widget"
   ],
@@ -14,7 +14,7 @@
   },
   "barWidget": {
     "displayName": "OmaStudio",
-    "description": "Shows, hides or starts the OmaStudio RAW editor.",
+    "description": "Shows, hides, or launches the OmaStudio 16-bit RAW editor from the Omarchy bar (50 languages).",
     "category": "Media",
     "defaultSection": "right",
     "allowMultiple": false

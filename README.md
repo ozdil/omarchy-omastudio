@@ -72,9 +72,9 @@
 
 ### 1. Arch / PKGBUILD (recommended)
 
+From a local checkout of this repository:
+
 ```bash
-git clone https://github.com/ozdil/omarchy-omastudio.git
-cd omarchy-omastudio
 makepkg -si
 ```
 
@@ -82,15 +82,12 @@ Installs the app, Rust engine, ICC profiles, desktop entry, 50-language Omarchy 
 
 ### 2. Prebuilt Release Archive (`x86_64` & `aarch64`)
 
-Download `omastudio-<version>-x86_64-linux.tar.gz` or `omastudio-<version>-aarch64-linux.tar.gz` from [GitHub Releases](https://github.com/ozdil/omarchy-omastudio/releases/latest), verify `checksums.txt`, and install into `~/.local`:
+Download `omastudio-<version>-x86_64-linux.tar.gz` or `omastudio-<version>-aarch64-linux.tar.gz` together with `checksums.txt` from [GitHub Releases](https://github.com/ozdil/omarchy-omastudio/releases/latest), verify the SHA-256 digest, and install into `~/.local`:
 
 ```bash
 ARCH=$(uname -m)   # x86_64 or aarch64
 VER=3.4.0
-curl -LO "https://github.com/ozdil/omarchy-omastudio/releases/download/v${VER}/omastudio-${VER}-${ARCH}-linux.tar.gz"
-curl -LO "https://github.com/ozdil/omarchy-omastudio/releases/download/v${VER}/checksums.txt"
 sha256sum --ignore-missing -c checksums.txt
-
 tar -xzf "omastudio-${VER}-${ARCH}-linux.tar.gz"
 install -Dm755 "omastudio-${VER}-${ARCH}-linux/bin/"* -t ~/.local/bin/
 mkdir -p ~/.local/share/omastudio
