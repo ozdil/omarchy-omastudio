@@ -1,0 +1,685 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      const saved = localStorage.getItem("color-scheme");
+      if (saved === "light" || saved === "dark") {
+        document.querySelector('meta[name="color-scheme"]').content = saved;
+      }
+    } catch {}
+  </script>
+  <title>OmaStudio — Medium-Format RAW Editor for Omarchy Linux</title>
+  <meta name="description" content="Non-destructive 16-bit medium-format RAW editor for Omarchy Linux (x86_64 & ARM64). Rust + zero-copy Vulkan engine, Qt 6 Wayland UI, Fujifilm & Hasselblad support, 10-bit HDR, local AI and MCP.">
+  <link rel="canonical" href="https://ozdil.github.io/omarchy-omastudio/">
+  <link rel="icon" type="image/svg+xml" href="icon.svg">
+
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://ozdil.github.io/omarchy-omastudio/">
+  <meta property="og:title" content="OmaStudio — Medium-Format RAW Editor for Omarchy Linux">
+  <meta property="og:description" content="16-bit Rust + zero-copy Vulkan RAW engine, Qt 6 Wayland interface, Fujifilm GFX/X & Hasselblad support, native x86_64 & ARM64 (Snapdragon, N1X, Apple Silicon), local AI and 50 languages.">
+  <meta property="og:image" content="https://ozdil.github.io/omarchy-omastudio/og-preview.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="OmaStudio — Medium-Format RAW Editor for Omarchy Linux">
+  <meta name="twitter:description" content="16-bit Rust + Vulkan RAW editor built natively for Omarchy Linux on x86_64 and ARM64.">
+  <meta name="twitter:image" content="https://ozdil.github.io/omarchy-omastudio/og-preview.png">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@1,6..72,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="skip">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="OmaStudio home">
+        <img src="icon.svg" alt="" width="28" height="28">
+        <span>OmaStudio</span>
+        <span class="brand-version">v3.4.0</span>
+      </a>
+
+      <nav class="site-nav" aria-label="Primary">
+        <a href="#features" data-i18n="nav_features">Features</a>
+        <a href="#showcase" data-i18n="nav_showcase">Showcase</a>
+        <a href="#architecture" data-i18n="nav_arch">Engine</a>
+        <a href="#hardware" data-i18n="nav_hardware">Hardware &amp; ARM64</a>
+        <a href="#omarchy" data-i18n="nav_omarchy">Omarchy 4.6</a>
+        <a href="#install" data-i18n="nav_install">Install</a>
+      </nav>
+
+      <div class="header-actions">
+        <button type="button" id="lang-toggle" class="icon-btn" aria-label="Switch language to Turkish" title="English / Türkçe">TR</button>
+
+        <button type="button" id="theme-toggle" class="icon-btn theme-toggle">
+          <span class="option-to-light">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+            </svg>
+            <span class="sr-only">Switch to light theme</span>
+          </span>
+          <span class="option-to-dark">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            </svg>
+            <span class="sr-only">Switch to dark theme</span>
+          </span>
+        </button>
+
+        <a class="btn btn-secondary btn-compact" href="https://github.com/ozdil/omarchy-omastudio" rel="noopener">GitHub</a>
+        <a class="btn btn-primary btn-compact" href="#install" data-i18n="nav_download">Install</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero -->
+    <section id="top" class="hero">
+      <div class="container">
+        <div class="hero-copy">
+          <p class="hero-eyebrow" data-i18n="hero_eyebrow">OmaStudio 3.4 · Rust 2024 + Qt 6 · Wayland &amp; Hyprland</p>
+          <h1><span data-i18n="hero_h1_pre">Medium-format RAW craft,</span> <em data-i18n="hero_h1_em">native</em> <span data-i18n="hero_h1_post">to Linux.</span></h1>
+          <p class="hero-lead" data-i18n="hero_lead">
+            A non-destructive 16-bit RAW editor built from the ground up in Rust and Qt 6 for Omarchy Linux. Zero-copy Vulkan previews, dedicated Fujifilm GFX/X and Hasselblad pipelines, 10-bit HDR export, native x86_64 &amp; ARM64 support, and local AI.
+          </p>
+          <div class="hero-cta">
+            <a class="btn btn-primary" href="#install" data-i18n="cta_install">Install OmaStudio 3.4</a>
+            <a class="btn btn-secondary" href="https://github.com/ozdil/omarchy-omastudio/releases/latest" rel="noopener" data-i18n="cta_releases">Download Release Archive</a>
+            <a class="btn btn-secondary" href="https://github.com/ozdil/omarchy-omastudio/blob/master/docs/README.md" rel="noopener" data-i18n="cta_docs">User Guide (30 Languages)</a>
+          </div>
+        </div>
+
+        <div class="spec-strip" aria-label="Key technical specifications">
+          <div class="spec-cell">
+            <span class="spec-value">16-bit Linear</span>
+            <span class="spec-label" data-i18n="spec_1">Own Rust + Vulkan compute engine, up to 150 MP</span>
+          </div>
+          <div class="spec-cell">
+            <span class="spec-value">Zero-Copy HDR</span>
+            <span class="spec-label" data-i18n="spec_2">FP16 DMA-BUF preview, 10-bit P3/BT.2020 &amp; Gain Map</span>
+          </div>
+          <div class="spec-cell">
+            <span class="spec-value">x86_64 &amp; ARM64</span>
+            <span class="spec-label" data-i18n="spec_3">NVIDIA N1X/GB10, Snapdragon X1/X2, Apple Silicon</span>
+          </div>
+          <div class="spec-cell">
+            <span class="spec-value" data-i18n="spec_4_val">50 Languages</span>
+            <span class="spec-label" data-i18n="spec_4">Live Omarchy v4.6 theme, region &amp; 4 RTL layouts</span>
+          </div>
+        </div>
+
+        <div class="app-stage">
+          <div class="app-stage-bar">
+            <div class="stage-meta">
+              <span class="stage-tag" id="stage-tag">GFX 50R · RAF</span>
+              <span id="stage-caption">Essentials workspace · Tokyo Night / Omarchy live theme tokens</span>
+            </div>
+            <button type="button" class="stage-zoom-btn" id="stage-zoom-btn" data-i18n="btn_zoom">Inspect full screen</button>
+          </div>
+          <div class="app-stage-viewport" id="stage-viewport" role="button" tabindex="0" aria-label="Open full-screen screenshot preview">
+            <img
+              id="hero-stage-img"
+              src="images/main-essentials.webp"
+              alt="OmaStudio developing a Fujifilm GFX 50R RAW photograph in Omarchy dark theme"
+              width="1440"
+              height="920"
+              fetchpriority="high"
+            >
+          </div>
+          <div class="stage-switcher" role="group" aria-label="Switch preview screenshot">
+            <button type="button" class="stage-pill" aria-pressed="true" data-stage-index="0" data-i18n="pill_dark">Omarchy Dark · GFX 50R</button>
+            <button type="button" class="stage-pill" aria-pressed="false" data-stage-index="1" data-i18n="pill_grading">Pro Color Grading</button>
+            <button type="button" class="stage-pill" aria-pressed="false" data-stage-index="2" data-i18n="pill_split">Before / After Split</button>
+            <button type="button" class="stage-pill" aria-pressed="false" data-stage-index="3" data-i18n="pill_hasselblad">Hasselblad CFV-50c</button>
+            <button type="button" class="stage-pill" aria-pressed="false" data-stage-index="4" data-i18n="pill_latte">Catppuccin Latte</button>
+            <button type="button" class="stage-pill" aria-pressed="false" data-stage-index="5" data-i18n="pill_rose">Rosé Pine Dawn</button>
+            <button type="button" class="stage-pill" aria-pressed="false" data-stage-index="6" data-i18n="pill_gruvbox">Gruvbox</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Editorial Feature Spotlights -->
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-header">
+          <p class="section-kicker" data-i18n="feat_kicker">Built for serious stills</p>
+          <h2 data-i18n="feat_title">Real medium-format depth without leaving Wayland</h2>
+          <p data-i18n="feat_sub">Every adjustment runs on linear sensor light with strict color management, non-destructive sidecars, and instant GPU previews.</p>
+        </div>
+
+        <div class="spotlights">
+          <!-- Spotlight 1 -->
+          <article class="spotlight reveal">
+            <div class="spotlight-copy">
+              <h3 data-i18n="spot1_title">16-bit Rust + Vulkan pipeline engineered for 50–150 MP files</h3>
+              <p data-i18n="spot1_body">
+                OmaStudio implements its own linear-light X-Trans and Bayer demosaicing, point operations, and halo-aware row-striped local filters on Vulkan compute — paired with a matching CPU fallback and automatic APU benchmarking.
+              </p>
+              <ul class="spotlight-list">
+                <li data-i18n="spot1_li1">Zero-copy FP16 DMA-BUF + explicit SYNC_FD viewport transport straight into Qt 6 RHI</li>
+                <li data-i18n="spot1_li2">10-bit wide-gamut (Display P3, Rec. 2020) and 16-bit HDR swapchains via Wayland color management</li>
+                <li data-i18n="spot1_li3">Native HDR10 PQ, HLG, ISO/IEC 21496-1 Gain Map (AVIF &amp; Ultra HDR JPEG), JPEG XL, HEIF &amp; OpenEXR</li>
+              </ul>
+            </div>
+            <figure class="spotlight-media">
+              <button type="button" class="media-trigger" data-gallery-open="1">
+                <img src="images/pro-grading.webp" alt="Three-way color grading wheels and scopes in OmaStudio Pro mode" width="1440" height="920" loading="lazy">
+              </button>
+              <figcaption>
+                <span data-i18n="spot1_cap">Pro Color Grading · Lift / Gamma / Gain / Offset</span>
+                <span>1440×920</span>
+              </figcaption>
+            </figure>
+          </article>
+
+          <!-- Spotlight 2 -->
+          <article class="spotlight reverse reveal">
+            <div class="spotlight-copy">
+              <h3 data-i18n="spot2_title">First-class Fujifilm GFX/X, Hasselblad &amp; Phase One support</h3>
+              <p data-i18n="spot2_body">
+                Instead of treating medium-format and Fujifilm sensors as generic Bayer files, OmaStudio honors camera calibration matrices, default crops, and in-camera creative intent right on open.
+              </p>
+              <ul class="spotlight-list">
+                <li data-i18n="spot2_li1">Fujifilm RAF opens with its exact film simulation, tone, Color Chrome, grain &amp; D-Range recipe</li>
+                <li data-i18n="spot2_li2">Import X RAW Studio (.FP1/.FP2/.FP3) profiles, edit C1–C7 over USB PTP, and merge GFX Pixel Shift to DNG</li>
+                <li data-i18n="spot2_li3">Hasselblad 3FR/FFF, Phase One IIQ, Leaf MOS, Mamiya MEF, Pentax 645 PEF, LCC flat-field &amp; 4-shot multi-shot</li>
+              </ul>
+            </div>
+            <figure class="spotlight-media">
+              <button type="button" class="media-trigger" data-gallery-open="3">
+                <img src="images/hasselblad.webp" alt="Hasselblad CFV-50c 3FR medium-format photograph open in OmaStudio" width="1440" height="920" loading="lazy">
+              </button>
+              <figcaption>
+                <span data-i18n="spot2_cap">Hasselblad CFV-50c · 16-bit 3FR development</span>
+                <span>CC0 · raw.pixls.us</span>
+              </figcaption>
+            </figure>
+          </article>
+
+          <!-- Spotlight 3 -->
+          <article class="spotlight reveal">
+            <div class="spotlight-copy">
+              <h3 data-i18n="spot3_title">Local AI masking, Omarchy Local Models &amp; MCP automation</h3>
+              <p data-i18n="spot3_body">
+                Keep your photography completely private on your own machine — or connect your preferred CLI agent over a clean Model Context Protocol server and Unix control socket.
+              </p>
+              <ul class="spotlight-list">
+                <li data-i18n="spot3_li1">Local ONNX Runtime subject &amp; sky masks on CUDA, TensorRT, TensorRT-RTX, ROCm, OpenVINO, QNN or CPU</li>
+                <li data-i18n="spot3_li2">First-class Omarchy Local Models (omarchy-local) + Tailscale peer sharing, Ollama, LM Studio &amp; multi-account Claude/Codex/Grok</li>
+                <li data-i18n="spot3_li3">JSON CLI, authenticated IPC control socket, and stdio MCP server (omastudio mcp) with ~/.agents/skills support</li>
+              </ul>
+            </div>
+            <figure class="spotlight-media">
+              <button type="button" class="media-trigger" data-gallery-open="7">
+                <img src="images/masks.webp" alt="Local adjustments and AI masking panel in OmaStudio" width="1440" height="920" loading="lazy">
+              </button>
+              <figcaption>
+                <span data-i18n="spot3_cap">Local Masks · Linear, Radial, Luminance, Color, Brush &amp; AI</span>
+                <span>ONNX Runtime</span>
+              </figcaption>
+            </figure>
+          </article>
+
+          <!-- Spotlight 4 -->
+          <article class="spotlight reverse reveal">
+            <div class="spotlight-copy">
+              <h3 data-i18n="spot4_title">Color accuracy, soft proofing &amp; studio-grade export</h3>
+              <p data-i18n="spot4_body">
+                Work confidently across sRGB, Display P3, Adobe RGB, ProPhoto RGB, Rec. 2020, ACEScg, or custom printer ICC profiles with live GPU-accelerated 33³ 3D LUT soft proofing and gamut warnings.
+              </p>
+              <ul class="spotlight-list">
+                <li data-i18n="spot4_li1">Histogram, Waveform, RGB Parade &amp; Vectorscope with real-time shadow and highlight clipping</li>
+                <li data-i18n="spot4_li2">Named history steps, snapshots, A–D recipe versions, SQLite WAL catalog &amp; standard XMP sidecars</li>
+                <li data-i18n="spot4_li3">Batch export with embedded ICC profiles, watermarks, output sharpening &amp; cloud upload via rclone or GitHub</li>
+              </ul>
+            </div>
+            <figure class="spotlight-media">
+              <button type="button" class="media-trigger" data-gallery-open="8">
+                <img src="images/soft-proof.webp" alt="Soft proofing with gamut warning and scopes in OmaStudio" width="1440" height="920" loading="lazy">
+              </button>
+              <figcaption>
+                <span data-i18n="spot4_cap">Soft Proofing · Little CMS 2 &amp; 33³ GPU 3D LUT</span>
+                <span>ICC / HDR</span>
+              </figcaption>
+            </figure>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Curated Gallery -->
+    <section id="showcase" class="section">
+      <div class="container">
+        <div class="section-header">
+          <p class="section-kicker" data-i18n="gal_kicker">Interface &amp; themes</p>
+          <h2 data-i18n="gal_title">Adapts live to your Omarchy desktop</h2>
+          <p data-i18n="gal_sub">Every screenshot below is captured directly from OmaStudio on Wayland. Click any view to inspect it full screen.</p>
+        </div>
+
+        <div class="gallery-grid">
+          <figure class="gallery-card reveal">
+            <button type="button" class="media-trigger" data-gallery-open="9">
+              <img src="images/pro-curve.webp" alt="RGB and point tone curve editor in OmaStudio Pro mode" width="1440" height="920" loading="lazy">
+            </button>
+            <figcaption>
+              <span class="gallery-title" data-i18n="gal_curve">Tone Curve &amp; Pro Tools</span>
+              <span class="gallery-sub">RGB / Point</span>
+            </figcaption>
+          </figure>
+
+          <figure class="gallery-card reveal">
+            <button type="button" class="media-trigger" data-gallery-open="10">
+              <img src="images/heal-clone.webp" alt="Non-destructive heal and clone retouching in OmaStudio" width="1440" height="920" loading="lazy">
+            </button>
+            <figcaption>
+              <span class="gallery-title" data-i18n="gal_heal">Heal &amp; Clone Retouch</span>
+              <span class="gallery-sub">Non-destructive</span>
+            </figcaption>
+          </figure>
+
+          <figure class="gallery-card reveal">
+            <button type="button" class="media-trigger" data-gallery-open="11">
+              <img src="images/focus-peaking.webp" alt="Focus peaking overlay on a Fujifilm GFX 50R image" width="1440" height="920" loading="lazy">
+            </button>
+            <figcaption>
+              <span class="gallery-title" data-i18n="gal_peaking">Focus Peaking</span>
+              <span class="gallery-sub">100% 1:1 Loupe</span>
+            </figcaption>
+          </figure>
+
+          <figure class="gallery-card reveal">
+            <button type="button" class="media-trigger" data-gallery-open="12">
+              <img src="images/compare.webp" alt="Side-by-side compare mode in OmaStudio" width="1440" height="920" loading="lazy">
+            </button>
+            <figcaption>
+              <span class="gallery-title" data-i18n="gal_compare">Side-by-Side Compare</span>
+              <span class="gallery-sub">Versions A–D</span>
+            </figcaption>
+          </figure>
+
+          <figure class="gallery-card reveal">
+            <button type="button" class="media-trigger" data-gallery-open="13">
+              <img src="images/export.webp" alt="Export dialog supporting AVIF, JPEG XL, HDR10, HLG and Gain Map" width="1440" height="920" loading="lazy">
+            </button>
+            <figcaption>
+              <span class="gallery-title" data-i18n="gal_export">HDR &amp; Batch Export</span>
+              <span class="gallery-sub">JXL · AVIF · EXR</span>
+            </figcaption>
+          </figure>
+
+          <figure class="gallery-card reveal">
+            <button type="button" class="media-trigger" data-gallery-open="14">
+              <img src="images/ai-assistant.webp" alt="AI Edit Assistant panel connected to local or Omarchy agents" width="1440" height="920" loading="lazy">
+            </button>
+            <figcaption>
+              <span class="gallery-title" data-i18n="gal_ai">AI Edit Assistant</span>
+              <span class="gallery-sub">Local / MCP</span>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- Architecture -->
+    <section id="architecture" class="section">
+      <div class="container">
+        <div class="section-header">
+          <p class="section-kicker" data-i18n="arch_kicker">Process-isolated architecture</p>
+          <h2 data-i18n="arch_title">A crash in a RAW decoder can never take down your UI</h2>
+          <p data-i18n="arch_sub">
+            The desktop window (<code>omastudio-app</code>, Qt 6 / QML with Rust via cxx-qt) and the engine (<code>omastudio-engine</code>, Rust) run as separate processes communicating via JSON lines and zero-copy DMA-BUF or sealed <code>memfd</code> rings.
+          </p>
+        </div>
+
+        <div class="pipeline reveal">
+          <div class="pipeline-step">
+            <span class="pipeline-index">01 · UNPACK</span>
+            <h3 data-i18n="pipe_1_t">LibRaw 0.22</h3>
+            <p data-i18n="pipe_1_p">Read-only RAW sensor unpack, black levels, camera matrix &amp; Fujifilm/Hasselblad metadata.</p>
+          </div>
+          <div class="pipeline-step">
+            <span class="pipeline-index">02 · DEMOSAIC</span>
+            <h3 data-i18n="pipe_2_t">X-Trans &amp; Bayer</h3>
+            <p data-i18n="pipe_2_p">Linear-light demosaicing on Vulkan compute (wgpu) with bit-checked CPU parity.</p>
+          </div>
+          <div class="pipeline-step">
+            <span class="pipeline-index">03 · DEVELOP</span>
+            <h3 data-i18n="pipe_3_t">16-bit Point &amp; Local</h3>
+            <p data-i18n="pipe_3_p">Exposure, film simulation, curves, 3D LUTs, halo-aware striped local masks up to 150 MP.</p>
+          </div>
+          <div class="pipeline-step">
+            <span class="pipeline-index">04 · VIEWPORT</span>
+            <h3 data-i18n="pipe_4_t">FP16 DMA-BUF</h3>
+            <p data-i18n="pipe_4_p">Explicit SYNC_FD zero-copy GPU import into Qt 6 RHI with automatic <code>memfd</code> fallback.</p>
+          </div>
+          <div class="pipeline-step">
+            <span class="pipeline-index">05 · OUTPUT</span>
+            <h3 data-i18n="pipe_5_t">LCMS2 &amp; Encoders</h3>
+            <p data-i18n="pipe_5_p">ICC gamut conversion, HDR10/HLG/Gain Map encoding to AVIF, JXL, HEIF, TIFF, EXR, JPEG.</p>
+          </div>
+        </div>
+
+        <div class="arch-note">
+          <strong data-i18n="arch_note_b">Same engine everywhere:</strong>
+          <span data-i18n="arch_note_t">The exact binary driving interactive previews also powers <code>omastudio</code> CLI batch scripts, the Unix IPC socket, and the <code>omastudio mcp</code> server for AI coding and photo-culling agents.</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Hardware & ARM64 Matrix -->
+    <section id="hardware" class="section">
+      <div class="container">
+        <div class="section-header">
+          <p class="section-kicker" data-i18n="hw_kicker">x86_64 &amp; ARM64 Linux</p>
+          <h2 data-i18n="hw_title">Ready for modern desktops, Snapdragon laptops &amp; NVIDIA N1X</h2>
+          <p data-i18n="hw_sub">
+            Before Qt 6 initializes a Vulkan device, OmaStudio runs a dynamic <code>libvulkan.so.1</code> pre-flight probe checking for hardware adapters and all five DMA-BUF/SYNC_FD extensions — guaranteeing crash-free startup and automatic 8 GiB VRAM tuning (<code>96 MiB</code> cap).
+          </p>
+        </div>
+
+        <div tabindex="0" role="region" aria-labelledby="hw-table-caption" class="table-wrapper">
+          <table class="hw-table" id="hw-table">
+            <caption id="hw-table-caption" data-i18n="hw_caption">Supported Linux GPU compute &amp; local ONNX Runtime AI matrix (scroll horizontally or vertically if needed)</caption>
+            <thead>
+              <tr>
+                <th scope="col" data-i18n="hw_col1">Hardware platform</th>
+                <th scope="col" data-i18n="hw_col2">Vulkan compute driver</th>
+                <th scope="col" data-i18n="hw_col3">Local AI masks (ONNX Runtime)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">NVIDIA RTX 20–50 <span class="arch-tag arch-tag-x86">x86_64</span></th>
+                <td><code>nvidia-open</code> + <code>nvidia-utils</code> (R590–R615+)</td>
+                <td><code>onnxruntime-cuda</code> (CUDA, TensorRT, TensorRT-RTX)</td>
+              </tr>
+              <tr>
+                <th scope="row">NVIDIA GTX 900/10xx <span class="arch-tag arch-tag-x86">x86_64</span></th>
+                <td>AUR <code>nvidia-580xx-dkms</code> or Mesa NVK (<code>vulkan-nouveau</code>)</td>
+                <td><code>onnxruntime</code> (CPU / WebGPU)</td>
+              </tr>
+              <tr>
+                <th scope="row">AMD Radeon RDNA 2–4 &amp; Strix Halo <span class="arch-tag arch-tag-x86">x86_64</span></th>
+                <td><code>vulkan-radeon</code> (Mesa RADV)</td>
+                <td><code>onnxruntime-rocm</code> (ROCm / MIGraphX)</td>
+              </tr>
+              <tr>
+                <th scope="row">Intel Arc &amp; Core Ultra <span class="arch-tag arch-tag-x86">x86_64</span></th>
+                <td><code>vulkan-intel</code> (Mesa ANV, Linux <code>xe</code> KMD)</td>
+                <td>OpenVINO Runtime (Intel NPU / GPU / CPU)</td>
+              </tr>
+              <tr>
+                <th scope="row">NVIDIA N1 / N1X &amp; GB10 <span class="arch-tag">aarch64</span></th>
+                <td><code>linux-omarchy-nvidia-open</code> on BIOS &ge; 1.0 (Blackwell unified memory); crash-free fallback on BIOS <code>0.x</code> (<code>simpledrm</code>)</td>
+                <td><code>onnxruntime-cuda</code> (CUDA / TensorRT on BIOS &ge; 1.0); safe CPU fallback on BIOS <code>0.x</code></td>
+              </tr>
+              <tr>
+                <th scope="row">Qualcomm Snapdragon X1 &amp; X2 <span class="arch-tag">aarch64</span></th>
+                <td><code>vulkan-freedreno</code> (Mesa Turnip) + <code>qcom-firmware-extract</code></td>
+                <td>QNN (<code>libQnnHtp.so</code> on Hexagon NPU) with automatic fallback to WebGPU / XNNPACK / CPU</td>
+              </tr>
+              <tr>
+                <th scope="row">Apple Silicon M1–M3 / Neo <span class="arch-tag">aarch64-apple</span></th>
+                <td><code>vulkan-asahi</code> (Mesa Honeykrisp) + wide-gamut EDID, safe DMA-BUF fallback</td>
+                <td><code>onnxruntime</code> (CPU / XNNPACK / WebGPU)</td>
+              </tr>
+              <tr>
+                <th scope="row">Raspberry Pi 4/5 &amp; ARM VMs <span class="arch-tag">aarch64</span></th>
+                <td>Pre-flight Vulkan probe + safe <code>memfd</code> / OpenGL ES / software fallback; 8 GiB VRAM cap (<code>96 MiB</code>)</td>
+                <td><code>onnxruntime</code> (CPU / XNNPACK)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Omarchy v4.6 Native Integration -->
+    <section id="omarchy" class="section">
+      <div class="container">
+        <div class="section-header">
+          <p class="section-kicker" data-i18n="oma_kicker">Omarchy v4.6 integration</p>
+          <h2 data-i18n="oma_title">Designed like a built-in part of your desktop</h2>
+          <p data-i18n="oma_sub">Follows Omarchy theme tokens, font scaling, Hyprland window corners, regional date/time formats, and all 50 interface languages live without restarting.</p>
+        </div>
+
+        <div class="omarchy-grid">
+          <article class="omarchy-card reveal">
+            <h3 data-i18n="oma_1_t">Symlink-free 50-language Bar Plugin</h3>
+            <p data-i18n="oma_1_p">Installs as an atomic managed directory validated by <code>omarchy-plugin-validate</code> with live <code>Commons.Translations</code> across all 50 Omarchy languages and hot-reload.</p>
+            <div class="code-block">
+              <div class="code-header">
+                <span>bash</span>
+                <button type="button" class="copy-btn" data-copy="omastudio omarchy-plugin install">Copy</button>
+              </div>
+              <pre><code>omastudio omarchy-plugin install</code></pre>
+            </div>
+          </article>
+
+          <article class="omarchy-card reveal">
+            <h3 data-i18n="oma_2_t">Themed Papercraft SVG Icon</h3>
+            <p data-i18n="oma_2_p">A 512×512 Papercraft template wired to Omarchy 4.6's <code>{{ icon_* }}</code> palette tokens so launcher, dock, and titlebar icons follow your active theme.</p>
+            <div class="code-block">
+              <div class="code-header">
+                <span>bash</span>
+                <button type="button" class="copy-btn" data-copy="install -Dm644 /usr/share/omastudio/icons/papercraft/omastudio.svg.tpl ~/.config/omarchy/icons/papercraft/omastudio.svg.tpl && omarchy-theme-set-icons">Copy</button>
+              </div>
+              <pre><code>install -Dm644 /usr/share/omastudio/icons/papercraft/omastudio.svg.tpl \
+  ~/.config/omarchy/icons/papercraft/omastudio.svg.tpl \
+  &amp;&amp; omarchy-theme-set-icons</code></pre>
+            </div>
+          </article>
+
+          <article class="omarchy-card reveal">
+            <h3 data-i18n="oma_3_t">Omarchy Local Models, Tailscale &amp; Shared Skill</h3>
+            <p data-i18n="oma_3_p">Discovers running <code>omarchy models</code> locally or across paired Tailscale nodes, honors multi-account Claude/Codex/Grok wrappers, and installs a single canonical skill into <code>~/.agents/skills/omastudio</code>.</p>
+            <div class="code-block">
+              <div class="code-header">
+                <span>bash</span>
+                <button type="button" class="copy-btn" data-copy="omastudio skill && claude mcp add omastudio -- omastudio mcp">Copy</button>
+              </div>
+              <pre><code>omastudio skill
+claude mcp add omastudio -- omastudio mcp</code></pre>
+            </div>
+          </article>
+
+          <article class="omarchy-card reveal">
+            <h3 data-i18n="oma_4_t">Glassy Windows Color-Accuracy Override</h3>
+            <p data-i18n="oma_4_p">Keep OmaStudio strictly opaque and unblurred when Glassy mode is active by appending this rule at the bottom of <code>~/.config/hypr/hyprland.lua</code> <strong>after</strong> <code>require("default.hypr.toggles")</code>.</p>
+            <div class="code-block">
+              <div class="code-header">
+                <span>~/.config/hypr/hyprland.lua</span>
+                <button type="button" class="copy-btn" data-copy='o.window("^omastudio$", { opacity = "1.0 override 1.0 override 1.0 override", no_blur = true })'>Copy</button>
+              </div>
+              <pre><code>o.window("^omastudio$", {
+  opacity = "1.0 override 1.0 override 1.0 override",
+  no_blur = true
+})</code></pre>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quick Install (Accessible Tabs per tabs guide) -->
+    <section id="install" class="section">
+      <div class="container">
+        <div class="section-header">
+          <p class="section-kicker" data-i18n="inst_kicker">Get started in seconds</p>
+          <h2 data-i18n="inst_title">Install OmaStudio 3.4</h2>
+          <p data-i18n="inst_sub">Signed, provenance-attested release archives for both <code>x86_64</code> and <code>aarch64</code>, native Arch <code>PKGBUILD</code>, or reproducible source builds.</p>
+        </div>
+
+        <div class="tabs-shell" data-tabs>
+          <div class="tablist-scroller" role="tablist" focusgroup="tablist nomemory" aria-label="Installation methods">
+            <button type="button" role="tab" id="tab-pkg" aria-selected="true" focusgroupstart data-i18n="tab_pkg">Arch / PKGBUILD</button>
+            <button type="button" role="tab" id="tab-archive" aria-selected="false" data-i18n="tab_archive">Release Archive (x86_64 &amp; ARM64)</button>
+            <button type="button" role="tab" id="tab-source" aria-selected="false" data-i18n="tab_source">Build from Source</button>
+          </div>
+
+          <div class="tabpanels-stack">
+            <div role="tabpanel" aria-labelledby="tab-pkg" tabindex="0">
+              <div class="panel-inner">
+                <p data-i18n="panel_pkg_p">Installs the desktop app, Rust engine, ICC profiles, 50-language bar plugin, Papercraft icon template, agent skill, and Fujifilm USB PTP udev rule.</p>
+                <div class="code-block">
+                  <div class="code-header">
+                    <span>bash</span>
+                    <button type="button" class="copy-btn" data-copy="git clone https://github.com/ozdil/omarchy-omastudio.git && cd omarchy-omastudio && makepkg -si">Copy</button>
+                  </div>
+                  <pre><code>git clone https://github.com/ozdil/omarchy-omastudio.git
+cd omarchy-omastudio
+makepkg -si
+
+<span class="comment"># Verify platform, GPU and AI accelerators</span>
+omastudio status &amp;&amp; omastudio gpu &amp;&amp; omastudio npu</code></pre>
+                </div>
+              </div>
+            </div>
+
+            <div role="tabpanel" aria-labelledby="tab-archive" hidden="until-found">
+              <div class="panel-inner">
+                <p data-i18n="panel_archive_p">Download the prebuilt archive matching your CPU architecture from GitHub Releases and verify its SHA-256 checksum against <code>checksums.txt</code>.</p>
+                <div class="code-block">
+                  <div class="code-header">
+                    <span>bash</span>
+                    <button type="button" class="copy-btn" data-copy='ARCH=$(uname -m)
+VER=3.4.0
+curl -LO "https://github.com/ozdil/omarchy-omastudio/releases/download/v${VER}/omastudio-${VER}-${ARCH}-linux.tar.gz"
+curl -LO "https://github.com/ozdil/omarchy-omastudio/releases/download/v${VER}/checksums.txt"
+sha256sum --ignore-missing -c checksums.txt
+tar -xzf "omastudio-${VER}-${ARCH}-linux.tar.gz"
+install -Dm755 "omastudio-${VER}-${ARCH}-linux/bin/"* -t ~/.local/bin/
+mkdir -p ~/.local/share/omastudio
+cp -r "omastudio-${VER}-${ARCH}-linux/share/omastudio/"* ~/.local/share/omastudio/'>Copy</button>
+                  </div>
+                  <pre><code>ARCH=$(uname -m)  <span class="comment"># x86_64 or aarch64</span>
+VER=3.4.0
+curl -LO "https://github.com/ozdil/omarchy-omastudio/releases/download/v${VER}/omastudio-${VER}-${ARCH}-linux.tar.gz"
+curl -LO "https://github.com/ozdil/omarchy-omastudio/releases/download/v${VER}/checksums.txt"
+sha256sum --ignore-missing -c checksums.txt
+
+tar -xzf "omastudio-${VER}-${ARCH}-linux.tar.gz"
+install -Dm755 "omastudio-${VER}-${ARCH}-linux/bin/"* -t ~/.local/bin/
+mkdir -p ~/.local/share/omastudio
+cp -r "omastudio-${VER}-${ARCH}-linux/share/omastudio/"* ~/.local/share/omastudio/</code></pre>
+                </div>
+              </div>
+            </div>
+
+            <div role="tabpanel" aria-labelledby="tab-source" hidden="until-found">
+              <div class="panel-inner">
+                <p data-i18n="panel_source_p">Requires Rust 1.100+ (pinned in <code>rust-toolchain.toml</code>), <code>clang</code>, <code>mold</code>, <code>libraw&gt;=0.22</code>, <code>lcms2</code>, <code>sqlite</code>, and <code>qt6-base/declarative/wayland/svg/tools</code>.</p>
+                <div class="code-block">
+                  <div class="code-header">
+                    <span>bash</span>
+                    <button type="button" class="copy-btn" data-copy="cargo build --release --locked --workspace
+install -Dm755 target/release/omastudio-engine target/release/omastudio-app omastudio -t ~/.local/bin/
+install -d ~/.local/share/omastudio/icc
+install -m644 assets/icc/*.icc ~/.local/share/omastudio/icc/
+omastudio">Copy</button>
+                  </div>
+                  <pre><code>cargo build --release --locked --workspace
+install -Dm755 target/release/omastudio-engine target/release/omastudio-app omastudio -t ~/.local/bin/
+install -d ~/.local/share/omastudio/icc
+install -m644 assets/icc/*.icc ~/.local/share/omastudio/icc/
+omastudio</code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ / Technical Details Accordion (native details per accordion guide) -->
+    <section id="faq" class="section">
+      <div class="container">
+        <div class="section-header">
+          <p class="section-kicker" data-i18n="faq_kicker">Questions &amp; details</p>
+          <h2 data-i18n="faq_title">Built with Linux discipline</h2>
+        </div>
+
+        <div class="accordion">
+          <details>
+            <summary data-i18n="faq_1_q">Does OmaStudio ever modify my original RAW files?</summary>
+            <div class="accordion-body">
+              <p data-i18n="faq_1_a">Never. RAW files are always opened read-only. Every edit, mask, version (A–D), and snapshot is written atomically with mode <code>0600</code> to a <code>&lt;photo&gt;.omastudio</code> sidecar, and you can import or export standard XMP sidecars for Lightroom, Capture One, darktable, and digiKam.</p>
+            </div>
+          </details>
+
+          <details>
+            <summary data-i18n="faq_2_q">How does OmaStudio work with qtengine 0.2.4, Folio, and Omaview?</summary>
+            <div class="accordion-body">
+              <p data-i18n="faq_2_a">OmaStudio locks Qt Quick Controls to the <code>Basic</code> style at both environment and C++ startup so <code>qtengine</code>'s Fusion quick style never breaks custom QML controls — while keeping <code>QT_QPA_PLATFORMTHEME</code> intact so native file dialogs open through <code>xdgdesktopportal</code> into Folio, and background export notifications let you jump straight into Omaview or Folio.</p>
+            </div>
+          </details>
+
+          <details>
+            <summary data-i18n="faq_3_q">Which languages and regional formats are supported?</summary>
+            <div class="accordion-body">
+              <p data-i18n="faq_3_a">The interface and bar plugin ship in all 50 Omarchy v4.6 languages — including Serbian Cyrillic, European and Brazilian Portuguese, and full right-to-left (RTL) layouts for Arabic, Hebrew, Persian, and Urdu — while live-following <code>Setup &gt; Region &gt; Formats</code> (<code>51-omarchy-region</code>). Full user guides and architecture docs are translated into 30 languages.</p>
+            </div>
+          </details>
+
+          <details>
+            <summary data-i18n="faq_4_q">How is OmaStudio hardened against untrusted files and credentials?</summary>
+            <div class="accordion-body">
+              <p data-i18n="faq_4_a">Every parser enforces strict size caps and is covered by standalone <code>cargo-fuzz</code> targets; files reject symbolic links with <code>O_NOFOLLOW</code> and <code>O_NONBLOCK</code>; external encoders run in isolated process groups with bounded timeouts; and API keys stay in the system keyring or are passed over stdin — never on command lines.</p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>OmaStudio</strong> · <span data-i18n="footer_copy">MIT License © 2026 Ozan Özdil · Independent open source software for Omarchy Linux.</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/ozdil/omarchy-omastudio" rel="noopener">GitHub</a>
+        <a href="https://github.com/ozdil/omarchy-omastudio/releases" rel="noopener" data-i18n="foot_rel">Releases</a>
+        <a href="https://github.com/ozdil/omarchy-omastudio/blob/master/docs/README.md" rel="noopener" data-i18n="foot_docs">Documentation (30 langs)</a>
+        <a href="https://github.com/ozdil/omarchy-omastudio/blob/master/CHANGELOG.md" rel="noopener">Changelog</a>
+        <a href="https://github.com/ozdil/omarchy-omastudio/blob/master/SECURITY.md" rel="noopener" data-i18n="foot_sec">Security</a>
+        <a href="https://github.com/sponsors/ozdil" rel="noopener">GitHub Sponsors</a>
+        <a href="https://buymeacoffee.com/ozdil" rel="noopener">Buy Me a Coffee</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Native Modal Lightbox Dialog (closedby="any" + fallback in app.js) -->
+  <dialog id="lightbox" class="lightbox" closedby="any" aria-labelledby="lightbox-title">
+    <div class="lightbox-shell">
+      <div class="lightbox-bar">
+        <h2 class="lightbox-title" id="lightbox-title">Preview</h2>
+        <div class="lightbox-controls">
+          <button type="button" class="icon-btn" id="lightbox-prev" aria-label="Previous screenshot">&larr;</button>
+          <button type="button" class="icon-btn" id="lightbox-next" aria-label="Next screenshot">&rarr;</button>
+          <form method="dialog">
+            <button type="submit" class="icon-btn" id="lightbox-close" aria-label="Close preview">&times;</button>
+          </form>
+        </div>
+      </div>
+      <div class="lightbox-img-wrap">
+        <img id="lightbox-img" src="images/main-essentials.webp" alt="" width="1440" height="920">
+      </div>
+      <div class="lightbox-caption">
+        <span id="lightbox-desc"></span>
+        <span id="lightbox-counter">1 / 15</span>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

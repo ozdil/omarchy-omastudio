@@ -12,6 +12,9 @@ Removed, Fixed and Security. Releases up to 3.1.0 group their entries by area.
 
 ## [Unreleased]
 
+### Changed
+- Redesigned the GitHub repository landing pages (`README.md`, `README.tr.md`, `docs/README.md`) with theme-adaptive dark/light screenshots, scannable feature highlights, and collapsible reference sections, and added a bilingual (EN/TR) GitHub Pages showcase site (`site/`, `.github/workflows/pages.yml`) with a 1280×640 OpenGraph social preview.
+
 ## [3.4.0] - 2026-12-02
 
 Full Omarchy 4.6 adaptation, expanded ARM64 hardware support (Snapdragon X1/X2, NVIDIA N1/N1X & GB10, Apple Silicon, Raspberry Pi / generic `aarch64`), Omarchy Local Models & Tailscale remote AI sharing, multi-account CLI agents, symlink-free 50-language bar plugin, `qtengine 0.2.4` protection, themed Papercraft icon, Folio/Omaview export actions, 50 interface languages with `Setup > Region > Formats`, and CI/fuzzing security hardening.
