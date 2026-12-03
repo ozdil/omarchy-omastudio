@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="text-scale" content="scale">
   <meta name="color-scheme" content="light dark">
   <script>
     try {
@@ -37,8 +38,8 @@
 <body>
   <a class="skip-link" href="#main" data-i18n="skip">Skip to content</a>
 
-  <header class="site-header">
-    <div class="container header-inner">
+  <header class="site-header" id="site-header">
+    <div class="container header-inner" id="header-inner">
       <a class="brand" href="#top" aria-label="OmaStudio home">
         <img src="icon.svg" alt="" width="28" height="28">
         <span>OmaStudio</span>
@@ -46,12 +47,30 @@
       </a>
 
       <nav class="site-nav" aria-label="Primary">
-        <a href="#features" data-i18n="nav_features">Features</a>
-        <a href="#showcase" data-i18n="nav_showcase">Showcase</a>
-        <a href="#architecture" data-i18n="nav_arch">Engine</a>
-        <a href="#hardware" data-i18n="nav_hardware">Hardware &amp; ARM64</a>
-        <a href="#omarchy" data-i18n="nav_omarchy">Omarchy 4.6</a>
-        <a href="#install" data-i18n="nav_install">Install</a>
+        <button
+          class="icon-btn menu-button"
+          id="menu-button"
+          type="button"
+          popovertarget="site-menu"
+          popovertargetaction="toggle"
+          aria-controls="site-menu"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h16"></path>
+          </svg>
+          <span class="menu-button-label" data-i18n="nav_menu">Menu</span>
+        </button>
+
+        <ul id="site-menu" class="site-menu" popover="auto">
+          <li><a href="#features" data-i18n="nav_features">Features</a></li>
+          <li><a href="#showcase" data-i18n="nav_showcase">Showcase</a></li>
+          <li><a href="#architecture" data-i18n="nav_arch">Engine</a></li>
+          <li><a href="#hardware" data-i18n="nav_hardware">Hardware &amp; ARM64</a></li>
+          <li><a href="#omarchy" data-i18n="nav_omarchy">Omarchy 4.6</a></li>
+          <li><a href="#install" data-i18n="nav_install">Install</a></li>
+          <li class="menu-only-narrow menu-divider"><a href="https://github.com/ozdil/omarchy-omastudio" rel="noopener">GitHub ↗</a></li>
+          <li class="menu-only-narrow"><a href="https://github.com/ozdil/omarchy-omastudio/releases/latest" rel="noopener" data-i18n="cta_releases">Download Release Archive</a></li>
+        </ul>
       </nav>
 
       <div class="header-actions">
@@ -73,8 +92,8 @@
           </span>
         </button>
 
-        <a class="btn btn-secondary btn-compact" href="https://github.com/ozdil/omarchy-omastudio" rel="noopener">GitHub</a>
-        <a class="btn btn-primary btn-compact" href="#install" data-i18n="nav_download">Install</a>
+        <a class="btn btn-secondary btn-compact header-wide-only" href="https://github.com/ozdil/omarchy-omastudio" rel="noopener">GitHub</a>
+        <a class="btn btn-primary btn-compact header-wide-only" href="#install" data-i18n="nav_download">Install</a>
       </div>
     </div>
   </header>

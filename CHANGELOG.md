@@ -16,6 +16,9 @@ Removed, Fixed and Security. Releases up to 3.1.0 group their entries by area.
 - Redesigned the GitHub repository landing pages (`README.md`, `README.tr.md`, `docs/README.md`) with theme-adaptive dark/light screenshots, scannable feature highlights, and collapsible reference sections, and added a bilingual (EN/TR) GitHub Pages showcase site (`site/`, `.github/workflows/pages.yml`) with a 1280×640 OpenGraph social preview.
 - Refreshed the root `preview.png` (`1600×1000` Omarchy 4.6 Wayland bar + OmaStudio v3.4.0 viewport) and `omarchy-plugin/manifest.json` metadata for the Omarchy Plugin Marketplace (`plugins.omarchy.org`) and Omarchy Store listings.
 
+### Fixed
+- Fixed mobile responsiveness and accessibility issues on the GitHub Pages showcase site (`site/`): eliminated horizontal viewport overflow down to `320px` via `minmax(0, 1fr)` grid tracks and `min-inline-size: 0` wrapping rules, replaced the hidden mobile navigation with a single-tree native Popover-to-Inline responsive navbar (`popover="auto"`, `ResizeObserver` fit detection, CSS Anchor Positioning with static fallback, and `forced-colors` support), raised touch targets to `>= 44×44px` on coarse pointers and mobile widths, added `viewport-fit=cover`, safe-area padding, `scroll-padding-top`, `<meta name="text-scale" content="scale">`, `dvh`/`dvw` units, and zoom-safe `clamp()` typography, and fixed stacked mobile hardware table caption rendering and scroll trapping.
+
 ## [3.4.0] - 2026-12-02
 
 Full Omarchy 4.6 adaptation, expanded ARM64 hardware support (Snapdragon X1/X2, NVIDIA N1/N1X & GB10, Apple Silicon, Raspberry Pi / generic `aarch64`), Omarchy Local Models & Tailscale remote AI sharing, multi-account CLI agents, symlink-free 50-language bar plugin, `qtengine 0.2.4` protection, themed Papercraft icon, Folio/Omaview export actions, 50 interface languages with `Setup > Region > Formats`, and CI/fuzzing security hardening.
