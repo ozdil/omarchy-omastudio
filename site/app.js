@@ -51,6 +51,104 @@
   });
 
   /* ------------------------------------------------------------------------
+     1b. Responsive Popover-to-Inline Navbar (follows navbar guide strictly)
+     ------------------------------------------------------------------------ */
+  const siteHeader = document.getElementById("site-header");
+  const headerInner = document.getElementById("header-inner");
+  const siteMenu = document.getElementById("site-menu");
+  const menuButton = document.getElementById("menu-button");
+  const supportsPopover = Object.hasOwn(HTMLElement.prototype, "popover");
+  let lastHeaderWidth = 0;
+
+  const isMenuOpen = () => {
+    if (!siteMenu) return false;
+    return supportsPopover ? siteMenu.matches(":popover-open") : siteMenu.classList.contains(":popover-open");
+  };
+
+  const closeMenu = () => {
+    if (!siteMenu || !isMenuOpen()) return;
+    if (supportsPopover && siteMenu.hasAttribute("popover")) {
+      siteMenu.hidePopover();
+    } else {
+      siteMenu.classList.remove(":popover-open");
+    }
+  };
+
+  const syncNavbarLayout = (force = false) => {
+    if (!siteHeader || !headerInner || !siteMenu) return;
+    const width = headerInner.clientWidth;
+    const currentlyWide = siteHeader.classList.contains("is-wide");
+
+    // While collapsed, only remeasure when width grows (or on explicit text/font changes) to avoid layout thrash
+    if (!force && !currentlyWide && width <= lastHeaderWidth) {
+      lastHeaderWidth = width;
+      return;
+    }
+    lastHeaderWidth = width;
+
+    const wasOpen = !currentlyWide && isMenuOpen();
+    siteHeader.classList.add("is-measuring");
+    siteHeader.classList.add("is-wide");
+    siteMenu.removeAttribute("popover");
+
+    const fitsInline = headerInner.scrollWidth <= headerInner.clientWidth + 1;
+
+    if (fitsInline) {
+      siteMenu.classList.remove(":popover-open");
+    } else {
+      siteHeader.classList.remove("is-wide");
+      siteMenu.setAttribute("popover", "auto");
+      if (wasOpen) {
+        if (supportsPopover) {
+          try {
+            siteMenu.showPopover();
+          } catch {}
+        } else {
+          siteMenu.classList.add(":popover-open");
+        }
+      }
+    }
+
+    // Flush final layout while transitions are suppressed so no stale display:flex -> none transition runs
+    void siteMenu.offsetHeight;
+    requestAnimationFrame(() => {
+      siteHeader.classList.remove("is-measuring");
+    });
+  };
+
+  if (siteHeader && headerInner && siteMenu) {
+    // Fallback toggle for browsers without native Popover API
+    if (!supportsPopover && menuButton) {
+      menuButton.addEventListener("click", () => {
+        siteMenu.classList.toggle(":popover-open");
+      });
+      document.addEventListener("click", (event) => {
+        if (!siteMenu.classList.contains(":popover-open")) return;
+        if (!siteMenu.contains(event.target) && !menuButton.contains(event.target)) {
+          closeMenu();
+        }
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") closeMenu();
+      });
+    }
+
+    // Close mobile popover after selecting an in-page anchor link
+    siteMenu.addEventListener("click", (event) => {
+      if (event.target.closest("a") && !siteHeader.classList.contains("is-wide")) {
+        closeMenu();
+      }
+    });
+
+    const navObserver = new ResizeObserver(() => syncNavbarLayout(false));
+    navObserver.observe(headerInner);
+    if (document.fonts?.ready) {
+      document.fonts.ready.then(() => syncNavbarLayout(true));
+    }
+    syncNavbarLayout(true);
+  }
+
+  /* ------------------------------------------------------------------------
      2. Gallery & Hero Showcase Data
      ------------------------------------------------------------------------ */
   const GALLERY = [
@@ -406,6 +504,7 @@
   const COPY = {
     en: {
       skip: "Skip to content",
+      nav_menu: "Menu",
       nav_features: "Features",
       nav_showcase: "Showcase",
       nav_arch: "Engine",
@@ -551,6 +650,7 @@
     },
     tr: {
       skip: "İçeriğe geç",
+      nav_menu: "Menü",
       nav_features: "Özellikler",
       nav_showcase: "Vitrin",
       nav_arch: "Motor",
@@ -558,7 +658,7 @@
       nav_omarchy: "Omarchy 4.6",
       nav_install: "Kurulum",
       nav_download: "Kur",
-      hero_eyebrow: "OmaStudio 3.4 · Rust 2024 + Qt 6 · Wayland & Hyprland",
+      hero_eyebrow: "OMASTUDIO 3.4 · Rust 2024 + Qt 6 · Wayland & Hyprland",
       hero_h1_pre: "Orta format RAW ustalığı,",
       hero_h1_em: "yerel",
       hero_h1_post: "Linux gücüyle.",
@@ -638,7 +738,7 @@
       arch_note_b: "Her yerde aynı motor:",
       arch_note_t:
         "Etkileşimli önizlemeleri üreten aynı ikili dosya, omastudio CLI betiklerine, Unix IPC soketine ve yapay zekâ ajanları için omastudio mcp sunucusuna da güç verir.",
-      hw_kicker: "x86_64 ve ARM64 Linux",
+      hw_kicker: "x86_64 ve ARM64 LINUX",
       hw_title: "Modern masaüstleri, Snapdragon dizüstüler ve NVIDIA N1X için hazır",
       hw_sub:
         "Qt 6 bir Vulkan aygıtı açmadan önce OmaStudio dinamik libvulkan.so.1 ön-denetimiyle donanım bağdaştırıcısını ve 5 DMA-BUF/SYNC_FD uzantısını doğrular; çökmesiz açılış ve 8 GiB cihazlarda otomatik 96 MiB VRAM sınırı sunar.",
@@ -727,6 +827,7 @@
 
     setStage(currentStageIndex);
     if (lightbox?.open) renderLightbox(currentLightboxIndex);
+    syncNavbarLayout(true);
   };
 
   langToggle?.addEventListener("click", () => {
