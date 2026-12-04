@@ -2325,10 +2325,18 @@ def write_network_json(
 
 
 def write_secret_file(path: Path, secret: str) -> Path:
-    """Write a 0600 key/config regular file."""
+    """Write a 0600 key/config regular file.
+
+    The file is created with mode 0600 from the start (no window where the
+    fixture key is readable by others) and the mode is re-applied in case the
+    file already existed with wider permissions.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(secret, encoding="utf-8")
-    os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+    mode = stat.S_IRUSR | stat.S_IWUSR
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        os.fchmod(fh.fileno(), mode)
+        fh.write(secret)
     return path
 
 
