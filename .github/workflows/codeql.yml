@@ -65,10 +65,12 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup toolchain install
 
-      - name: Configure Cargo target directory
+      - name: Configure Cargo target directory and git workspace
         # Keep generated cxx-qt/Cargo artifacts outside $GITHUB_WORKSPACE so CodeQL focuses on repository sources.
         # GitHub Actions disallows the `runner` context inside job-level `env:`, so export via GITHUB_ENV.
-        run: printf 'CARGO_TARGET_DIR=%s/cargo-target\n' "${RUNNER_TEMP:?}" >> "$GITHUB_ENV"
+        run: |
+          printf 'CARGO_TARGET_DIR=%s/cargo-target\n' "${RUNNER_TEMP:?}" >> "$GITHUB_ENV"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Pre-warm Cargo dependencies
         run: |

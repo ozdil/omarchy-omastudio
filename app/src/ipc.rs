@@ -294,7 +294,7 @@ mod tests {
             Some("/run/user/1000\0x"),
         ] {
             let path = socket_path_with(invalid, 1000);
-            assert!(path.is_absolute(), "socket path must be absolute for {invalid:?}: {path:?}");
+            assert!(path.is_absolute(), "socket path must be absolute for {invalid:?}");
             assert_eq!(path, fallback, "unexpected socket path for {invalid:?}");
         }
 
