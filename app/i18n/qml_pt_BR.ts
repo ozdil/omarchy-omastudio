@@ -2256,6 +2256,25 @@
     </message>
 </context>
 <context>
+    <name>ModalHost</name>
+    <message>
+        <source>Send photo to cloud AI?</source>
+        <translation>Enviar foto para IA na nuvem?</translation>
+    </message>
+    <message>
+        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>A IA padrão do Omarchy mudou de local para %1. Continuar enviará a foto revelada e o seu comando para este agente na nuvem.</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Cancelar</translation>
+    </message>
+    <message>
+        <source>Send to %1</source>
+        <translation>Enviar para %1</translation>
+    </message>
+</context>
+<context>
     <name>Navigator</name>
     <message>
         <source>Navigator</source>

@@ -2290,7 +2290,7 @@ def t2_e02_no_dangling_asset_paths_in_pkgbuild_and_release_yml() -> None:
 )
 def t2_e03_workflow_yaml_supply_chain_and_hygiene() -> None:
     sha_pin_re = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
-    for wf_name in ("ci.yml", "release.yml"):
+    for wf_name in ("ci.yml", "release.yml", "pacman-repo.yml"):
         text = (REPO_ROOT / ".github" / "workflows" / wf_name).read_text(encoding="utf-8")
         assert "\t" not in text, f"{wf_name} contains tab character(s)"
         assert re.search(r"^permissions:\s*\{\s*\}\s*$", text, re.MULTILINE), (
@@ -2300,7 +2300,12 @@ def t2_e03_workflow_yaml_supply_chain_and_hygiene() -> None:
         uses = extract_workflow_uses(text)
         assert uses, f"{wf_name} has no uses: actions"
         for ref in uses:
-            assert sha_pin_re.match(ref), f"{wf_name} action not pinned to 40-hex commit SHA: {ref!r}"
+            if ref.startswith("./.github/workflows/"):
+                assert (REPO_ROOT / ref.removeprefix("./")).is_file(), (
+                    f"{wf_name} references missing local workflow: {ref!r}"
+                )
+            else:
+                assert sha_pin_re.match(ref), f"{wf_name} action not pinned to 40-hex commit SHA: {ref!r}"
 
         # Every actions/checkout must disable persist-credentials
         checkout_count = sum(1 for u in uses if u.startswith("actions/checkout@"))
@@ -2312,6 +2317,8 @@ def t2_e03_workflow_yaml_supply_chain_and_hygiene() -> None:
         jobs = parse_workflow_jobs(text)
         assert jobs, f"{wf_name} has no jobs"
         for jid, jbody in jobs.items():
+            if re.search(r"^\s+uses:\s*\./\.github/workflows/", jbody, re.MULTILINE):
+                continue
             assert re.search(r"^\s+timeout-minutes:\s*\d+", jbody, re.MULTILINE), (
                 f"{wf_name} job {jid!r} missing timeout-minutes"
             )

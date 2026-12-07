@@ -2256,6 +2256,25 @@
     </message>
 </context>
 <context>
+    <name>ModalHost</name>
+    <message>
+        <source>Send photo to cloud AI?</source>
+        <translation>Αποστολή φωτογραφίας σε ΤΝ νέφους;</translation>
+    </message>
+    <message>
+        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Η προεπιλεγμένη ΤΝ του Omarchy άλλαξε από τοπική σε %1. Αν συνεχίσετε, η ανεπτυγμένη φωτογραφία και η εντολή σας θα σταλούν σε αυτόν τον πράκτορα νέφους.</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Ακύρωση</translation>
+    </message>
+    <message>
+        <source>Send to %1</source>
+        <translation>Αποστολή σε %1</translation>
+    </message>
+</context>
+<context>
     <name>Navigator</name>
     <message>
         <source>Navigator</source>

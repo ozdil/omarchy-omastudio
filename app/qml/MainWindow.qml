@@ -33,7 +33,7 @@ Rectangle {
     property bool showExportModal: false
     property bool showAboutModal: false
     property bool showCloudModal: false
-    readonly property bool anyModalOpen: root.showExportModal || root.showAboutModal || root.showCloudModal
+    readonly property bool anyModalOpen: root.showExportModal || root.showAboutModal || root.showCloudModal || !!(root.aiAssist && root.aiAssist.cloudConfirmVisible)
     readonly property bool textInputFocused: {
         var win = root.Window.window;
         var item = win ? win.activeFocusItem : null;

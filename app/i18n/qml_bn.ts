@@ -2256,6 +2256,25 @@
     </message>
 </context>
 <context>
+    <name>ModalHost</name>
+    <message>
+        <source>Send photo to cloud AI?</source>
+        <translation>ক্লাউড এআই-এ ছবি পাঠাবেন?</translation>
+    </message>
+    <message>
+        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Omarchy-এর ডিফল্ট এআই লোকাল থেকে %1-এ পরিবর্তিত হয়েছে। চালিয়ে গেলে ডেভেলপ করা ছবি এবং আপনার প্রম্পট এই ক্লাউড এজেন্টে পাঠানো হবে।</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>বাতিল</translation>
+    </message>
+    <message>
+        <source>Send to %1</source>
+        <translation>%1-এ পাঠান</translation>
+    </message>
+</context>
+<context>
     <name>Navigator</name>
     <message>
         <source>Navigator</source>

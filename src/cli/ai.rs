@@ -181,8 +181,13 @@ pub fn run(args: &[String]) {
             provider::store_key(p, &key)
                 .map(|_| serde_json::json!({ "provider": p.id, "stored": true }))
         }
-        AiCommand::Use { choice } => provider::save_choice(&choice)
-            .and_then(|_| serde_json::to_value(&choice).map_err(|e| e.to_string())),
+        AiCommand::Use { mut choice } => {
+            if choice.provider == "omarchy" && choice.model.trim().is_empty() {
+                choice.model = omastudio_engine::ai::agent::default_agent().unwrap_or_default();
+            }
+            provider::save_choice(&choice)
+                .and_then(|_| serde_json::to_value(&choice).map_err(|e| e.to_string()))
+        }
         AiCommand::Edit {
             photo,
             prompt,

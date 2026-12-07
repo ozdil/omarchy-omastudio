@@ -103,7 +103,8 @@ Item {
         sequence: "Escape"
         onActivated: {
             if (!router.host) return;
-            if (router.host.showAboutModal) router.host.showAboutModal = false;
+            if (router.host.aiAssist && router.host.aiAssist.cloudConfirmVisible) router.host.aiAssist.cancelCloudEdit();
+            else if (router.host.showAboutModal) router.host.showAboutModal = false;
             else if (router.host.showExportModal) router.host.showExportModal = false;
             else if (router.host.showCloudModal) router.host.showCloudModal = false;
             else if (router.host.aiChatOpen) router.host.aiChatOpen = false;

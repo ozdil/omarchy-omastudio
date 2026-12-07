@@ -2249,6 +2249,25 @@
     </message>
 </context>
 <context>
+    <name>ModalHost</name>
+    <message>
+        <source>Send photo to cloud AI?</source>
+        <translation>ส่งภาพไปยัง AI บนคลาวด์หรือไม่?</translation>
+    </message>
+    <message>
+        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>AI เริ่มต้นของ Omarchy เปลี่ยนจากแบบโลคัลเป็น %1 หากดำเนินการต่อ ภาพที่ปรับแต่งแล้วและคำสั่งของคุณจะถูกส่งไปยังเอเจนต์คลาวด์นี้</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>ยกเลิก</translation>
+    </message>
+    <message>
+        <source>Send to %1</source>
+        <translation>ส่งไปยัง %1</translation>
+    </message>
+</context>
+<context>
     <name>Navigator</name>
     <message>
         <source>Navigator</source>

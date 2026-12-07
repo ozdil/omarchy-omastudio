@@ -12,10 +12,17 @@ Removed, Fixed and Security. Releases up to 3.1.0 group their entries by area.
 
 ## [Unreleased]
 
+## [3.4.2] - 2026-12-07
+
+Preserves explicit local AI provider choices when Omarchy's default agent changes, adds explicit confirmation before sending a photo when a followed default switches from local to cloud, and ships native `[omastudio]` Arch Linux `pacman` repository auto-updates for `omarchy update`.
+
 ### Added
 - **GitHub-hosted Arch Linux `pacman` repository (`[omastudio]`, `x86_64` & `aarch64`):** Added `.github/workflows/pacman-repo.yml` (called automatically from `.github/workflows/release.yml` on every `v*` tag and runnable via `workflow_dispatch`) to package native `.pkg.tar.zst` archives and `repo-add` databases (`pacman-repo-x86_64` / `pacman-repo-aarch64`, `--latest=false`) and verify live `pacman -Syyu --noconfirm omastudio` installation on both architectures, enabling zero-AUR native automatic updates via `omarchy update` (`pacman -Syu`).
 - **AUR `omastudio-bin` packaging & `omarchy update` auto-update automation:** Added `packaging/aur/omastudio-bin/{PKGBUILD,.SRCINFO}`, deterministic generator `tools/release/render-aur-bin.py` (syncing runtime `depends`/`optdepends` directly from root `PKGBUILD`), and a hardened `publish-aur` job in `.github/workflows/release.yml` (pinned `aur.archlinux.org` Ed25519 host key, graceful skip when `AUR_SSH_PRIVATE_KEY` is unset) so users who install `omastudio-bin` from the AUR receive automatic SHA-256-verified upgrades whenever `omarchy update` runs `yay -Sua`.
 - **Automatic managed bar plugin sync after upgrades:** `omastudio` now detects when an existing managed `~/.config/omarchy/plugins/ozdil.omastudio` copy is behind the newly upgraded packaged `manifest.json`/`Panel.qml` and refreshes it locally and atomically on launch without touching unmanaged plugin installations.
+
+### Security
+- **Preserve explicit AI provider choices & confirm local-to-cloud default switches:** Changing Omarchy's default agent (`~/.config/omarchy/defaults/agent`) no longer overwrites an explicitly selected local or API provider (`omarchy-local`, `ollama`, `lmstudio`, etc.) in `app/qml/AiAssistPanel.qml`. When following Omarchy's default (`omarchy` or automatic mode) and the agent transitions from local to cloud (`claude` or `codex`), both the Edit assistant (`AiAssistPanel.qml`) and AI Chat (`AiChatPanel.qml`) now prompt for explicit confirmation (`ModalHost.qml`, translated across all 50 languages) before sending the developed photo and prompt; `src/ai/provider.rs`, `src/cli/ai.rs`, and `src/ai/agent.rs` also enforce the local-to-cloud baseline check and pin headless agent execution to the resolved agent to prevent TOCTOU swaps.
 
 ## [3.4.1] - 2026-12-07
 

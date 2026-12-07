@@ -2270,6 +2270,25 @@
     </message>
 </context>
 <context>
+    <name>ModalHost</name>
+    <message>
+        <source>Send photo to cloud AI?</source>
+        <translation>Pošljem fotografijo oblačni UI?</translation>
+    </message>
+    <message>
+        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Privzeta UI sistema Omarchy se je spremenila iz lokalne v %1. Nadaljevanje bo razvito fotografijo in vaš poziv poslalo temu oblačnemu agentu.</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Prekliči</translation>
+    </message>
+    <message>
+        <source>Send to %1</source>
+        <translation>Pošlji v %1</translation>
+    </message>
+</context>
+<context>
     <name>Navigator</name>
     <message>
         <source>Navigator</source>

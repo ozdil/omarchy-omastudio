@@ -910,6 +910,15 @@ where
     }
     if p.wire == Wire::Agent {
         let agent_name = get_agent()?;
+        if same
+            && saved.model.trim() == "local"
+            && matches!(agent_name.as_str(), "claude" | "codex")
+            && model.map(str::trim) != Some(agent_name.as_str())
+        {
+            return Err(format!(
+                "Omarchy's default AI changed from local to {agent_name}. Confirm with `omastudio ai use omarchy {agent_name}` before sending a photo."
+            ));
+        }
         return Ok(Target {
             provider: p,
             model: agent_name,
@@ -994,7 +1003,7 @@ fn downgrade_openai_response_format(body: &mut Value) {
 /// Sends a system prompt, a JPEG and a text, and asks for JSON matching `schema`.
 pub fn ask_json(target: &Target, system: &str, jpeg: &[u8], text: &str, schema: &Value) -> Result<Value, String> {
     if target.provider.wire == Wire::Agent {
-        return super::agent::ask_json(system, jpeg, text, schema);
+        return super::agent::ask_json_for(&target.model, system, jpeg, text, schema);
     }
     let image = base64(jpeg);
     let (mut body, mut headers) = match target.provider.wire {
@@ -2708,5 +2717,103 @@ mod tests {
             resolve_omarchy_local_in(&tmp.dirs(), Some("spark/remote-qwen")).is_err(),
             "intermediate symlink remotes must fail closed"
         );
+    }
+
+    #[test]
+    fn resolve_with_preserves_explicit_local_provider_and_guards_local_to_cloud_omarchy_switch() {
+        let local_target = || {
+            Ok(Target {
+                provider: find("omarchy-local").unwrap(),
+                model: "gemma-vl".to_string(),
+                endpoint: "http://127.0.0.1:11435/v1/chat/completions".to_string(),
+                key: None,
+            })
+        };
+
+        // 1. Explicit omarchy-local choice is preserved even when Omarchy default agent is claude
+        let explicit_local = Choice {
+            provider: "omarchy-local".to_string(),
+            model: "gemma-vl".to_string(),
+            endpoint: None,
+        };
+        let resolved_explicit = resolve_with(
+            None,
+            None,
+            &explicit_local,
+            |_| Some(vec!["claude".to_string()]),
+            |_| None,
+            || Ok("claude".to_string()),
+            |_, _, _| local_target(),
+        )
+        .expect("explicit omarchy-local must succeed");
+        assert_eq!(resolved_explicit.provider.id, "omarchy-local");
+
+        // 2. Followed omarchy default saved while local must fail closed if live agent became claude or codex
+        let followed_local = Choice {
+            provider: "omarchy".to_string(),
+            model: "local".to_string(),
+            endpoint: None,
+        };
+        for cloud_agent in ["claude", "codex"] {
+            let err = resolve_with(
+                None,
+                None,
+                &followed_local,
+                |_| None,
+                |_| None,
+                || Ok(cloud_agent.to_string()),
+                |_, _, _| local_target(),
+            )
+            .err()
+            .expect("local-to-cloud switch must fail without confirmation");
+            assert!(
+                err.contains("changed from local to") && err.contains(cloud_agent),
+                "unexpected error for {cloud_agent}: {err}"
+            );
+        }
+
+        // 3. Staying local continues without error
+        let still_local = resolve_with(
+            None,
+            None,
+            &followed_local,
+            |_| None,
+            |_| None,
+            || Ok("local".to_string()),
+            |_, _, _| local_target(),
+        )
+        .expect("local agent must continue working");
+        assert_eq!(still_local.provider.id, "omarchy");
+        assert_eq!(still_local.model, "local");
+
+        // 4. Explicit confirmation (model override or updated saved model) allows cloud agent
+        let confirmed_override = resolve_with(
+            None,
+            Some("claude"),
+            &followed_local,
+            |_| None,
+            |_| None,
+            || Ok("claude".to_string()),
+            |_, _, _| local_target(),
+        )
+        .expect("explicit model confirmation must succeed");
+        assert_eq!(confirmed_override.model, "claude");
+
+        let confirmed_saved = Choice {
+            provider: "omarchy".to_string(),
+            model: "codex".to_string(),
+            endpoint: None,
+        };
+        let resolved_saved = resolve_with(
+            None,
+            None,
+            &confirmed_saved,
+            |_| None,
+            |_| None,
+            || Ok("codex".to_string()),
+            |_, _, _| local_target(),
+        )
+        .expect("confirmed saved cloud agent must succeed");
+        assert_eq!(resolved_saved.model, "codex");
     }
 }

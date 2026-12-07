@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "ozdil.omastudio",
   "name": "OmaStudio",
-  "version": "3.4.1",
+  "version": "3.4.2",
   "author": "Ozan Özdil (ozdil)",
   "license": "MIT",
   "description": "Non-destructive 16-bit medium-format RAW editor for Omarchy Linux (x86_64 & ARM64) with a Rust + zero-copy Vulkan engine, Qt 6 Wayland UI, Fujifilm GFX/X & Hasselblad support, 10-bit HDR, local AI/MCP, and 50 languages. Toggles or launches OmaStudio from the Omarchy bar.",
