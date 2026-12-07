@@ -1266,6 +1266,13 @@ class M4AppQmlAuditTests(unittest.TestCase):
         self.assertIn("Theme.onColor(Theme.highlightClip)", sv_src)
         self.assertIn("function onIsDarkThemeChanged()", sv_src)
 
+        sb_src = (QML_DIR / "OmaScrollBar.qml").read_text(encoding="utf-8")
+        self.assertIn("control.size < 1.0", sb_src)
+        self.assertIn("leftScroll.mirrored ? 0 : leftScroll.width - width", (QML_DIR / "LeftInspector.qml").read_text(encoding="utf-8"))
+        self.assertIn("adjustScroll.mirrored ? 0 : adjustScroll.width - width", (QML_DIR / "RightInspector.qml").read_text(encoding="utf-8"))
+        vp_src = (QML_DIR / "Viewport.qml").read_text(encoding="utf-8")
+        self.assertIn("Theme.onColor(root.surroundColor)", vp_src)
+
 
 if __name__ == "__main__":
     unittest.main()

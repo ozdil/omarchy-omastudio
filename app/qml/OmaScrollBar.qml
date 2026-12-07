@@ -9,6 +9,7 @@ ScrollBar {
     hoverEnabled: true
 
     contentItem: Rectangle {
+        visible: control.size < 1.0 && control.policy !== ScrollBar.AlwaysOff
         implicitWidth: control.orientation === Qt.Vertical ? 6 : 100
         implicitHeight: control.orientation === Qt.Vertical ? 100 : 6
         radius: Theme.r(3)

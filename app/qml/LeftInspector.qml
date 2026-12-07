@@ -23,11 +23,18 @@ Rectangle {
     border.width: (panel.host && panel.host.leftPanelShown) ? 1 : 0
 
     ScrollView {
+        id: leftScroll
         anchors.fill: parent
         anchors.margins: 10
         clip: true
         contentWidth: availableWidth
-        ScrollBar.vertical: OmaScrollBar { policy: ScrollBar.AsNeeded }
+        ScrollBar.vertical: OmaScrollBar {
+            parent: leftScroll
+            x: leftScroll.mirrored ? 0 : leftScroll.width - width
+            y: leftScroll.topPadding
+            height: leftScroll.availableHeight
+            policy: ScrollBar.AsNeeded
+        }
         ScrollBar.horizontal: OmaScrollBar { policy: ScrollBar.AlwaysOff }
 
         ColumnLayout {
