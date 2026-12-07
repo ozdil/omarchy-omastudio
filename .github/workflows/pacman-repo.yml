@@ -79,6 +79,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build .pkg.tar.zst and pacman database
+        shell: bash
         run: |
           set -euo pipefail
           work="$(mktemp -d)"
@@ -94,7 +95,7 @@ jobs:
           bash -n "$work/PKGBUILD"
           id -u builder >/dev/null 2>&1 || useradd -m builder
           chown -R builder:builder "$work"
-          su -s /bin/bash builder -c "cd '$work' && PKGDEST='$work/out' makepkg --nodeps --skippgpcheck"
+          su -s /bin/bash builder -c "cd '$work' && PKGDEST='$work/out' PKGEXT='.pkg.tar.zst' makepkg --nodeps --skippgpcheck"
           pkg_file="$work/out/omastudio-${VERSION}-1-${ARCH}.pkg.tar.zst"
           test -f "$pkg_file"
           cp "$pkg_file" "$repo_dir/"
@@ -212,6 +213,7 @@ jobs:
       VERSION: ${{ needs.resolve.outputs.version }}
     steps:
       - name: Install omastudio from live GitHub pacman repository
+        shell: bash
         run: |
           set -euo pipefail
           cat >> /etc/pacman.conf <<EOF
