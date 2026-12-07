@@ -12,6 +12,13 @@ Removed, Fixed and Security. Releases up to 3.1.0 group their entries by area.
 
 ## [Unreleased]
 
+## [3.4.3] - 2026-12-07
+
+Binds the confirmed AI destination directly to each edit request and aborts fail-closed if Omarchy's default agent changes between confirmation and edit or switches to a different cloud agent after an earlier confirmation.
+
+### Security
+- **Bind confirmed AI destination & abort on mid-flight or post-confirmation switch:** `app/qml/AiAssistPanel.qml` now passes `--provider` and `--model <confirmed_agent>` directly to `omastudio-engine ai edit` when resuming a confirmed edit or following `omarchy`, and requires re-confirmation whenever Omarchy's default switches to a different cloud agent (including `claude` ↔ `codex` after a prior confirmation). `src/ai/provider.rs` (`resolve_with`) aborts immediately if the bound `--model` agent does not match the live default agent or if a saved `omarchy` baseline changed to another cloud agent without confirmation.
+
 ## [3.4.2] - 2026-12-07
 
 Preserves explicit local AI provider choices when Omarchy's default agent changes, adds explicit confirmation before sending a photo when a followed default switches from local to cloud, and ships native `[omastudio]` Arch Linux `pacman` repository auto-updates for `omarchy update`.

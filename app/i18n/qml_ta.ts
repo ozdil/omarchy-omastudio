@@ -2262,8 +2262,8 @@
         <translation>புகைப்படத்தை கிளவுட் ஏஐ-க்கு அனுப்பவா?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Omarchy-இன் இயல்புநிலை ஏஐ உள்ளூரிலிருந்து %1-க்கு மாறியுள்ளது. தொடர்ந்தால், உருவாக்கப்பட்ட புகைப்படமும் உங்கள் கட்டளையும் இந்த கிளவுட் முகவருக்கு அனுப்பப்படும்.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Omarchy-இன் இயல்புநிலை ஏஐ %1-க்கு மாறியுள்ளது. தொடர்ந்தால், உருவாக்கப்பட்ட புகைப்படமும் உங்கள் கட்டளையும் இந்த கிளவுட் முகவருக்கு அனுப்பப்படும்.</translation>
     </message>
     <message>
         <source>Cancel</source>

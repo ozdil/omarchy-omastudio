@@ -2269,8 +2269,8 @@
         <translation>Poslati fotografiju u AI u oblaku?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Zadani AI sustava Omarchy promijenio se iz lokalnog u %1. Nastavkom će se razvijena fotografija i vaš upit poslati ovom agentu u oblaku.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Zadani AI sustava Omarchy promijenio se u %1. Nastavkom će se razvijena fotografija i vaš upit poslati ovom agentu u oblaku.</translation>
     </message>
     <message>
         <source>Cancel</source>

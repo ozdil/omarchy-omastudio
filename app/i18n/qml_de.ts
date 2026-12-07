@@ -2262,8 +2262,8 @@
         <translation>Foto an Cloud-KI senden?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Omarchys Standard-KI wurde von lokal auf %1 umgestellt. Wenn Sie fortfahren, werden das entwickelte Foto und Ihre Eingabe an diesen Cloud-Agenten gesendet.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Omarchys Standard-KI wurde auf %1 umgestellt. Wenn Sie fortfahren, werden das entwickelte Foto und Ihre Eingabe an diesen Cloud-Agenten gesendet.</translation>
     </message>
     <message>
         <source>Cancel</source>

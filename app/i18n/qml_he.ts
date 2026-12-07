@@ -2262,8 +2262,8 @@
         <translation>לשלוח את התמונה לבינה מלאכותית בענן?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>הבינה המלאכותית ברירת המחדל של Omarchy השתנתה ממקומית ל-%1. המשך ישלח את התמונה המעובדת ואת ההנחיה שלך לסוכן ענן זה.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>הבינה המלאכותית ברירת המחדל של Omarchy השתנתה ל-%1. המשך ישלח את התמונה המעובדת ואת ההנחיה שלך לסוכן ענן זה.</translation>
     </message>
     <message>
         <source>Cancel</source>

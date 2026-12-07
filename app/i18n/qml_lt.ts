@@ -2269,8 +2269,8 @@
         <translation>Siųsti nuotrauką debesijos DI?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Numatytasis „Omarchy“ DI pasikeitė iš vietinio į %1. Tęsiant išryškinta nuotrauka ir jūsų užklausa bus išsiųstos šiam debesijos agentui.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Numatytasis „Omarchy“ DI pasikeitė į %1. Tęsiant išryškinta nuotrauka ir jūsų užklausa bus išsiųstos šiam debesijos agentui.</translation>
     </message>
     <message>
         <source>Cancel</source>

@@ -2269,8 +2269,8 @@
         <translation>Послати фотографију ВИ у облаку?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Подразумевана ВИ система Omarchy промењена је са локалне на %1. Наставак ће послати развијену фотографију и ваш упит овом агенту у облаку.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Подразумевана ВИ система Omarchy промењена је на %1. Наставак ће послати развијену фотографију и ваш упит овом агенту у облаку.</translation>
     </message>
     <message>
         <source>Cancel</source>

@@ -2276,8 +2276,8 @@
         <translation>Pošljem fotografijo oblačni UI?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Privzeta UI sistema Omarchy se je spremenila iz lokalne v %1. Nadaljevanje bo razvito fotografijo in vaš poziv poslalo temu oblačnemu agentu.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Privzeta UI sistema Omarchy se je spremenila v %1. Nadaljevanje bo razvito fotografijo in vaš poziv poslalo temu oblačnemu agentu.</translation>
     </message>
     <message>
         <source>Cancel</source>

@@ -2262,8 +2262,8 @@
         <translation>ඡායාරූපය වලාකුළු ඒඅයි වෙත යවන්නද?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Omarchy හි පෙරනිමි ඒඅයි දේශීය සිට %1 වෙත වෙනස් විය. ඉදිරියට යාමෙන් සැකසූ ඡායාරූපය සහ ඔබේ විධානය මෙම වලාකුළු නියෝජිතයා වෙත යවනු ලැබේ.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Omarchy හි පෙරනිමි ඒඅයි %1 වෙත වෙනස් විය. ඉදිරියට යාමෙන් සැකසූ ඡායාරූපය සහ ඔබේ විධානය මෙම වලාකුළු නියෝජිතයා වෙත යවනු ලැබේ.</translation>
     </message>
     <message>
         <source>Cancel</source>

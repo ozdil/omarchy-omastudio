@@ -2262,8 +2262,8 @@
         <translation>Tuma picha kwa AB ya wingu?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>AB chaguo-msingi ya Omarchy imebadilika kutoka ya ndani hadi %1. Kuendelea kutatuma picha iliyosindikwa na agizo lako kwa wakala huyu wa wingu.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>AB chaguo-msingi ya Omarchy imebadilika hadi %1. Kuendelea kutatuma picha iliyosindikwa na agizo lako kwa wakala huyu wa wingu.</translation>
     </message>
     <message>
         <source>Cancel</source>

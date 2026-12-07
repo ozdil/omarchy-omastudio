@@ -2269,8 +2269,8 @@
         <translation>Отправить фото в облачный ИИ?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>ИИ Omarchy по умолчанию сменился с локального на %1. Продолжение отправит проявленное фото и ваш запрос этому облачному агенту.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>ИИ Omarchy по умолчанию сменился на %1. Продолжение отправит проявленное фото и ваш запрос этому облачному агенту.</translation>
     </message>
     <message>
         <source>Cancel</source>

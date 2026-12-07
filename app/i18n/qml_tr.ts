@@ -2255,8 +2255,8 @@
         <translation>Fotoğraf bulut YZ&apos;ye gönderilsin mi?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Omarchy&apos;nin varsayılan YZ&apos;si yerelden %1 olarak değişti. Devam ederseniz işlenmiş fotoğraf ve isteminiz bu bulut ajanına gönderilecek.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Omarchy&apos;nin varsayılan YZ&apos;si %1 olarak değişti. Devam ederseniz işlenmiş fotoğraf ve isteminiz bu bulut ajanına gönderilecek.</translation>
     </message>
     <message>
         <source>Cancel</source>

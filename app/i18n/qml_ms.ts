@@ -2255,8 +2255,8 @@
         <translation>Hantar foto ke AI awan?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>AI lalai Omarchy telah bertukar daripada tempatan kepada %1. Meneruskan akan menghantar foto yang telah diproses dan gesaan anda kepada ejen awan ini.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>AI lalai Omarchy telah bertukar kepada %1. Meneruskan akan menghantar foto yang telah diproses dan gesaan anda kepada ejen awan ini.</translation>
     </message>
     <message>
         <source>Cancel</source>

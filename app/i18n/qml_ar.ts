@@ -2290,8 +2290,8 @@
         <translation>هل تريد إرسال الصورة إلى ذكاء اصطناعي سحابي؟</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>تغيّر الذكاء الاصطناعي الافتراضي في Omarchy من محلي إلى %1. ستؤدي المتابعة إلى إرسال الصورة المطوَّرة ومطالبتك إلى هذا الوكيل السحابي.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>تغيّر الذكاء الاصطناعي الافتراضي في Omarchy إلى %1. ستؤدي المتابعة إلى إرسال الصورة المطوَّرة ومطالبتك إلى هذا الوكيل السحابي.</translation>
     </message>
     <message>
         <source>Cancel</source>

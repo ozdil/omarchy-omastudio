@@ -2255,8 +2255,8 @@
         <translation>写真をクラウド AI に送信しますか？</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Omarchy の既定の AI がローカルから %1 に変更されました。続行すると、現像した写真と指示がこのクラウドエージェントに送信されます。</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Omarchy の既定の AI が %1 に変更されました。続行すると、現像した写真と指示がこのクラウドエージェントに送信されます。</translation>
     </message>
     <message>
         <source>Cancel</source>

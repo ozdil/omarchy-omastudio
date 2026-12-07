@@ -161,7 +161,25 @@ ColumnLayout {
         if (root.cloudConfirmAgent === root.omarchyAgent) return true;
         var prov = (root.choice && root.choice.provider) ? String(root.choice.provider).trim() : "";
         var savedModel = (root.choice && root.choice.model) ? String(root.choice.model).trim() : "";
-        return prov === "omarchy" && savedModel === "local";
+        return prov === "omarchy" && savedModel !== "" && savedModel !== root.omarchyAgent;
+    }
+
+    function autoProviderId() {
+        for (var i = 0; i < root.providers.length; i++) {
+            if (root.providers[i].local && root.providers[i].ready) return root.providers[i].id;
+        }
+        for (var j = 0; j < root.providers.length; j++) {
+            if (!root.providers[j].local && root.providers[j].ready) return root.providers[j].id;
+        }
+        return "";
+    }
+
+    function currentEditTarget() {
+        var prov = (root.choice && root.choice.provider) ? String(root.choice.provider).trim() : root.autoProviderId();
+        if (prov === "omarchy") {
+            return { "provider": "omarchy", "model": String(root.omarchyAgent || "").trim() };
+        }
+        return { "provider": prov, "model": "" };
     }
 
     readonly property string statusText: {
@@ -187,13 +205,18 @@ ColumnLayout {
         return qsTr("No provider set up");
     }
 
-    function startEdit() {
+    function startEdit(boundProvider, boundAgent) {
         if (root.activePhotoPath === "" || editProc.running) return;
         var recipe = root.recipeProvider ? root.recipeProvider() : {};
         editProc.targetPhotoPath = root.activePhotoPath;
         editProc.recipeJson = JSON.stringify(recipe);
-        editProc.command = [root.enginePath, "ai", "edit",
-                            "--prompt", promptInput.text, "--recipe", "-", "--", root.activePhotoPath];
+        var cmd = [root.enginePath, "ai", "edit"];
+        var prov = String(boundProvider || "").trim();
+        var agent = String(boundAgent || "").trim();
+        if (prov !== "") cmd.push("--provider", prov);
+        if (agent !== "") cmd.push("--model", agent);
+        cmd.push("--prompt", promptInput.text, "--recipe", "-", "--", root.activePhotoPath);
+        editProc.command = cmd;
         root.explanation = "";
         editProc.running = true;
     }
@@ -207,7 +230,8 @@ ColumnLayout {
             root.cloudConfirmVisible = true;
             return;
         }
-        root.startEdit();
+        var target = root.currentEditTarget();
+        root.startEdit(target.provider, target.model);
     }
 
     function requestChatEdit(prompt) {
@@ -221,7 +245,8 @@ ColumnLayout {
         }
         root.chatEditConfirmed(prompt);
         promptInput.text = prompt;
-        root.startEdit();
+        var target = root.currentEditTarget();
+        root.startEdit(target.provider, target.model);
     }
 
     function cancelCloudEdit() {
@@ -268,7 +293,7 @@ ColumnLayout {
         }
         if (source === "chat") root.chatEditConfirmed(prompt);
         promptInput.text = prompt;
-        root.startEdit();
+        root.startEdit("omarchy", agent);
     }
 
     function parse(output) {
@@ -293,11 +318,13 @@ ColumnLayout {
                     root.pendingTransitionCloudAgent = "";
                     if (root.cloudConfirmVisible) root.cancelCloudEdit();
                 } else {
+                    var savedModel = String(root.choice.model || "").trim();
                     if (root.pendingTransitionCloudAgent !== "" && root.pendingTransitionCloudAgent === root.omarchyAgent) {
                         root.cloudConfirmAgent = root.pendingTransitionCloudAgent;
                         root.pendingTransitionCloudAgent = "";
                     } else if (root.choice.provider === "omarchy"
-                               && String(root.choice.model || "").trim() === "local"
+                               && savedModel !== ""
+                               && savedModel !== root.omarchyAgent
                                && root.isCloudAgent(root.omarchyAgent)
                                && root.confirmedCloudAgent !== root.omarchyAgent) {
                         root.cloudConfirmAgent = root.omarchyAgent;
@@ -350,6 +377,10 @@ ColumnLayout {
                 root.recipeSuggested(resp.data.recipe, root.explanation);
             } else {
                 var err = String(resp.error || qsTr("AI edit failed")).split("\n")[0];
+                if (err.indexOf("changed from ") !== -1) {
+                    root.confirmedCloudAgent = "";
+                    root.refresh();
+                }
                 root.notify(err, true);
                 root.editFailed(err);
             }
@@ -404,7 +435,7 @@ ColumnLayout {
                     }
                     if (pSource === "chat") root.chatEditConfirmed(pPrompt);
                     promptInput.text = pPrompt;
-                    root.startEdit();
+                    root.startEdit("omarchy", pAgent);
                 } else {
                     root.confirmedCloudAgent = "";
                     if (pAgent !== "") root.cloudConfirmAgent = pAgent;
@@ -651,31 +682,30 @@ ColumnLayout {
         root.pendingLocalAgentFollow = false;
 
         if (!first) {
-            if (!root.isCloudAgent(prev) && root.isCloudAgent(name)) {
+            if (root.isCloudAgent(name)) {
                 root.confirmedCloudAgent = "";
                 if (!root.choiceLoaded) {
                     root.pendingTransitionCloudAgent = name;
                 } else if (root.isFollowingOmarchy()) {
                     root.cloudConfirmAgent = name;
+                    if (root.cloudConfirmVisible) root.pendingConfirmAgent = name;
                 }
-            } else if (!root.isCloudAgent(name)) {
+            } else {
                 root.cloudConfirmAgent = "";
                 root.confirmedCloudAgent = "";
                 root.pendingTransitionCloudAgent = "";
                 if (root.cloudConfirmVisible) root.cancelCloudEdit();
-            } else if (root.cloudConfirmVisible && root.isCloudAgent(name)) {
-                root.confirmedCloudAgent = "";
-                root.cloudConfirmAgent = name;
-                root.pendingConfirmAgent = name;
             }
         } else if (root.choiceLoaded) {
+            var savedModel = String(root.choice.model || "").trim();
             if (root.choice.provider === "omarchy"
-                && String(root.choice.model || "").trim() === "local"
+                && savedModel !== ""
+                && savedModel !== name
                 && root.isCloudAgent(name)
                 && root.confirmedCloudAgent !== name) {
                 root.cloudConfirmAgent = name;
             } else if (root.choice.provider === "omarchy"
-                       && !String(root.choice.model || "").trim()
+                       && savedModel === ""
                        && name === "local"
                        && root.omarchyLocalReady) {
                 root.syncLocalOmarchyBaseline(false);

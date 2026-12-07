@@ -2262,8 +2262,8 @@
         <translation>Foto naar cloud-AI sturen?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>De standaard-AI van Omarchy is gewijzigd van lokaal naar %1. Als u doorgaat, worden de ontwikkelde foto en uw opdracht naar deze cloudagent gestuurd.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>De standaard-AI van Omarchy is gewijzigd naar %1. Als u doorgaat, worden de ontwikkelde foto en uw opdracht naar deze cloudagent gestuurd.</translation>
     </message>
     <message>
         <source>Cancel</source>

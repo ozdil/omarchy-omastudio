@@ -2262,8 +2262,8 @@
         <translation>Enviar la foto a una IA al núvol?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>La IA predeterminada d&apos;Omarchy ha canviat de local a %1. Si continueu, s&apos;enviarà la foto revelada i la vostra indicació a aquest agent al núvol.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>La IA predeterminada d&apos;Omarchy ha canviat a %1. Si continueu, s&apos;enviarà la foto revelada i la vostra indicació a aquest agent al núvol.</translation>
     </message>
     <message>
         <source>Cancel</source>

@@ -910,13 +910,22 @@ where
     }
     if p.wire == Wire::Agent {
         let agent_name = get_agent()?;
+        if let Some(expected) = model.map(str::trim).filter(|s| !s.is_empty())
+            && expected != agent_name
+        {
+            return Err(format!(
+                "Omarchy's default AI changed from {expected} to {agent_name}. Re-confirm before sending a photo."
+            ));
+        }
+        let saved_model = saved.model.trim();
         if same
-            && saved.model.trim() == "local"
+            && !saved_model.is_empty()
+            && saved_model != agent_name
             && matches!(agent_name.as_str(), "claude" | "codex")
             && model.map(str::trim) != Some(agent_name.as_str())
         {
             return Err(format!(
-                "Omarchy's default AI changed from local to {agent_name}. Confirm with `omastudio ai use omarchy {agent_name}` before sending a photo."
+                "Omarchy's default AI changed from {saved_model} to {agent_name}. Confirm with `omastudio ai use omarchy {agent_name}` before sending a photo."
             ));
         }
         return Ok(Target {
@@ -2815,5 +2824,41 @@ mod tests {
         )
         .expect("confirmed saved cloud agent must succeed");
         assert_eq!(resolved_saved.model, "codex");
+
+        // 5. Bound expected agent (--model claude) MUST abort if live default changed to codex or local
+        for live in ["codex", "local"] {
+            let err = resolve_with(
+                Some("omarchy"),
+                Some("claude"),
+                &confirmed_saved,
+                |_| None,
+                |_| None,
+                || Ok(live.to_string()),
+                |_, _, _| local_target(),
+            )
+            .err()
+            .expect("mismatched bound agent must abort");
+            assert!(
+                err.contains("changed from claude to") && err.contains(live),
+                "unexpected mismatch error for {live}: {err}"
+            );
+        }
+
+        // 6. After first confirmation is saved (e.g. codex), switching live default to claude MUST still abort
+        let err_cloud_swap = resolve_with(
+            None,
+            None,
+            &confirmed_saved,
+            |_| None,
+            |_| None,
+            || Ok("claude".to_string()),
+            |_, _, _| local_target(),
+        )
+        .err()
+        .expect("post-confirmation codex->claude switch must abort without re-confirmation");
+        assert!(
+            err_cloud_swap.contains("changed from codex to claude"),
+            "unexpected post-confirmation error: {err_cloud_swap}"
+        );
     }
 }

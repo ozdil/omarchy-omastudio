@@ -2269,8 +2269,8 @@
         <translation>Odoslať fotografiu cloudovej AI?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Predvolená AI systému Omarchy sa zmenila z lokálnej na %1. Pokračovaním sa vyvolaná fotografia a váš pokyn odošlú tomuto cloudovému agentovi.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Predvolená AI systému Omarchy sa zmenila na %1. Pokračovaním sa vyvolaná fotografia a váš pokyn odošlú tomuto cloudovému agentovi.</translation>
     </message>
     <message>
         <source>Cancel</source>

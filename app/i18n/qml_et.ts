@@ -2262,8 +2262,8 @@
         <translation>Saata foto pilve-TI-le?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Omarchy vaike-TI muutus kohalikust %1 peale. Jätkamisel saadetakse töödeldud foto ja teie juhis sellele pilveagendile.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Omarchy vaike-TI muutus %1 peale. Jätkamisel saadetakse töödeldud foto ja teie juhis sellele pilveagendile.</translation>
     </message>
     <message>
         <source>Cancel</source>

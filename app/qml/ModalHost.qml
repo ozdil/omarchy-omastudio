@@ -150,7 +150,7 @@ Item {
 
                 Text {
                     Layout.fillWidth: true
-                    text: qsTr("Omarchy's default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.").arg(modals.cloudAiAgentLabel)
+                    text: qsTr("Omarchy's default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.").arg(modals.cloudAiAgentLabel)
                     textFormat: Text.PlainText
                     wrapMode: Text.WordWrap
                     font.family: Theme.fontFamily

@@ -2255,8 +2255,8 @@
         <translation>Gửi ảnh tới AI đám mây?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>AI mặc định của Omarchy đã đổi từ cục bộ sang %1. Tiếp tục sẽ gửi ảnh đã xử lý và yêu cầu của bạn tới tác nhân đám mây này.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>AI mặc định của Omarchy đã đổi sang %1. Tiếp tục sẽ gửi ảnh đã xử lý và yêu cầu của bạn tới tác nhân đám mây này.</translation>
     </message>
     <message>
         <source>Cancel</source>
