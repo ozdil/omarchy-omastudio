@@ -7,13 +7,16 @@ pub fn fast_separable_blur(
     height: usize,
     radius: usize,
 ) -> Vec<f32> {
-    if radius == 0 || width == 0 || height == 0 || input.len() < width * height {
+    let Some(num_pixels) = width.checked_mul(height) else {
+        return input.to_vec();
+    };
+    if radius == 0 || num_pixels == 0 || input.len() < num_pixels {
         return input.to_vec();
     }
 
     let r = radius.min(width / 2).min(height / 2).max(1);
-    let mut temp = vec![0.0f32; width * height];
-    let mut output = vec![0.0f32; width * height];
+    let mut temp = vec![0.0f32; num_pixels];
+    let mut output = vec![0.0f32; num_pixels];
     let win_size = (2 * r + 1) as f32;
     let inv_win = 1.0 / win_size;
 
@@ -37,7 +40,7 @@ pub fn fast_separable_blur(
 
     // 2. Vertical Pass (Parallelized over disjoint row bands for safe, contiguous SIMD writes)
     let num_threads = rayon::current_num_threads().max(1);
-    let band_rows = height.div_ceil(num_threads).max(16);
+    let band_rows = height.div_ceil(num_threads).max(16).min(height);
     let temp_slice = temp.as_slice();
     let max_y = (height - 1) as isize;
 
@@ -114,7 +117,8 @@ pub fn apply_presence_ex(
 /// [`crate::pipeline::REFERENCE_EDGE`]) for a frame `scale` times as large.
 #[inline]
 pub fn scaled_radius(base: usize, scale: f32) -> usize {
-    ((base as f32 * scale).round() as usize).max(1)
+    let s = if scale.is_finite() { scale.clamp(0.25, 1024.0) } else { 1.0 };
+    ((base as f32 * s).round() as usize).max(1)
 }
 
 /// [`apply_presence_ex`] with the neighbourhoods scaled to the frame, so clarity,
@@ -130,14 +134,25 @@ pub fn apply_presence_scaled(
     midtone_detail: f32,
     scale: f32,
 ) {
+    let clarity = if clarity.is_finite() { clarity.clamp(-100.0, 100.0) } else { 0.0 };
+    let texture = if texture.is_finite() { texture.clamp(-100.0, 100.0) } else { 0.0 };
+    let dehaze = if dehaze.is_finite() { dehaze.clamp(-100.0, 100.0) } else { 0.0 };
+    let midtone_detail = if midtone_detail.is_finite() { midtone_detail.clamp(-100.0, 100.0) } else { 0.0 };
     if clarity.abs() < 0.01 && texture.abs() < 0.01 && dehaze.abs() < 0.01 && midtone_detail.abs() < 0.01 {
         return;
     }
 
-    let num_pixels = width * height;
-    if rgb_buffer.len() < num_pixels * 3 {
+    let Some(num_pixels) = width.checked_mul(height) else {
+        return;
+    };
+    let Some(expected) = num_pixels.checked_mul(3) else {
+        return;
+    };
+    if expected == 0 || rgb_buffer.len() < expected {
         return;
     }
+    let rgb_buffer = &mut rgb_buffer[..expected];
+    let scale = if scale.is_finite() { scale.clamp(0.25, 1024.0) } else { 1.0 };
 
     // Extract luminance channel
     let mut luma = vec![0.0f32; num_pixels];
@@ -188,7 +203,7 @@ pub fn apply_presence_scaled(
 
     // Combine deltas and apply to RGB buffer in parallel
     rgb_buffer
-        .par_chunks_mut(3)
+        .par_chunks_exact_mut(3)
         .enumerate()
         .for_each(|(i, rgb)| {
             let mut r = rgb[0];
@@ -255,9 +270,9 @@ pub fn apply_presence_scaled(
                 b = new_l + cb;
             }
 
-            rgb[0] = r;
-            rgb[1] = g;
-            rgb[2] = b;
+            rgb[0] = if r.is_finite() { r } else { 0.0 };
+            rgb[1] = if g.is_finite() { g } else { 0.0 };
+            rgb[2] = if b.is_finite() { b } else { 0.0 };
         });
 }
 
@@ -308,6 +323,71 @@ mod tests {
                     "blur mismatch at {idx} for {w}x{h} r={r}: got {a}, expected {b}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn presence_and_blur_guard_invalid_dims_trailing_floats_and_non_finite_sliders() {
+        use super::{apply_presence_scaled, scaled_radius};
+
+        // 1. All 4 Challenger-2 panic repros must complete cleanly without panicking.
+        let mut zero_dim = vec![0.5f32; 12];
+        apply_presence_scaled(&mut zero_dim, 0, 0, 40.0, 0.0, 0.0, 0.0, 1.0);
+        assert_eq!(zero_dim, vec![0.5f32; 12]);
+
+        let mut trailing = vec![0.5f32; 4 * 4 * 3 + 2];
+        trailing[4 * 4 * 3] = 0.125;
+        trailing[4 * 4 * 3 + 1] = 0.875;
+        apply_presence_scaled(&mut trailing, 4, 4, 40.0, 20.0, 15.0, 10.0, 1.0);
+        assert!(trailing.iter().all(|v| v.is_finite()));
+        assert_eq!(&trailing[4 * 4 * 3..], &[0.125, 0.875], "trailing floats must stay untouched");
+
+        let mut overflow_buf = vec![0.5f32; 48];
+        apply_presence_scaled(&mut overflow_buf, usize::MAX, 2, 40.0, 0.0, 0.0, 0.0, 1.0);
+        assert_eq!(overflow_buf, vec![0.5f32; 48]);
+
+        let blur_overflow = fast_separable_blur(&overflow_buf, usize::MAX, 2, 2);
+        assert_eq!(blur_overflow, overflow_buf);
+        let blur_zero = fast_separable_blur(&overflow_buf, 0, 0, 2);
+        assert_eq!(blur_zero, overflow_buf);
+
+        // 2. scaled_radius bounds non-finite and extreme scales.
+        for bad_scale in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 1e38, -1e38] {
+            let r = scaled_radius(16, bad_scale);
+            assert!((1..=16 * 1024).contains(&r), "unexpected radius {r} for scale {bad_scale}");
+        }
+
+        // 3. Non-finite and extreme finite sliders produce strictly finite outputs on varied SDR/HDR pixels.
+        let make_img = |lo: f32, hi: f32| -> Vec<f32> {
+            (0..16 * 16 * 3)
+                .map(|i| lo + ((i * 53 + 7) % 101) as f32 / 100.0 * (hi - lo))
+                .collect()
+        };
+        let bad_vals = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e38, -1e38];
+        for (lo, hi) in [(0.1f32, 0.8f32), (10.0f32, 500.0f32)] {
+            for &v in &bad_vals {
+                for params in [
+                    (v, 0.0, 0.0, 0.0, 1.0),
+                    (0.0, v, 0.0, 0.0, 1.0),
+                    (0.0, 0.0, v, 0.0, 1.0),
+                    (0.0, 0.0, 0.0, v, 1.0),
+                    (40.0, 30.0, 20.0, 25.0, v),
+                    (v, v, v, v, v),
+                ] {
+                    let mut img = make_img(lo, hi);
+                    apply_presence_scaled(&mut img, 16, 16, params.0, params.1, params.2, params.3, params.4);
+                    assert!(
+                        img.iter().all(|x| x.is_finite()),
+                        "non-finite output on [{lo}..{hi}] for params {params:?}"
+                    );
+                }
+            }
+            // Extreme finite +1e38 matches clamped +100.0.
+            let mut ref_img = make_img(lo, hi);
+            let mut ext_img = make_img(lo, hi);
+            apply_presence_scaled(&mut ref_img, 16, 16, 100.0, 100.0, 100.0, 100.0, 1.0);
+            apply_presence_scaled(&mut ext_img, 16, 16, 1e38, 1e38, 1e38, 1e38, 1.0);
+            assert_eq!(ext_img, ref_img);
         }
     }
 }

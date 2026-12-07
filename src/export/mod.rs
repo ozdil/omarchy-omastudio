@@ -194,7 +194,7 @@ pub fn export_photo<P: AsRef<Path>>(
                 watermark::apply_watermark(&mut hdr_img, wm, meta_opt.as_ref());
             }
             // Do not embed an sRGB iCCP chunk in PQ/HLG intermediate PNGs: CICP defines the space.
-            let tmp = TempPng::write(&expanded_dir, stem, &hdr_img, None)?;
+            let tmp = TempPng::write(&expanded_dir, &hdr_img, None)?;
             let stage = StagedOutput::new(&final_dest, ext);
             match fmt.as_str() {
                 "avif" => {
@@ -275,8 +275,8 @@ pub fn export_photo<P: AsRef<Path>>(
                         let meta_opt = raw.get_metadata().ok();
                         watermark::apply_watermark(&mut hdr_img, wm, meta_opt.as_ref());
                     }
-                    let tmp_sdr = TempPng::write(&expanded_dir, &format!("{stem}_sdr"), &sdr_img, None)?;
-                    let tmp_hdr = TempPng::write(&expanded_dir, &format!("{stem}_hdr"), &hdr_img, None)?;
+                    let tmp_sdr = TempPng::write(&expanded_dir, &sdr_img, None)?;
+                    let tmp_hdr = TempPng::write(&expanded_dir, &hdr_img, None)?;
                     let mut cmd = secure_command("avifgainmaputil");
                     for arg in hdr::build_avifgainmaputil_args(
                         &tmp_sdr.0,
@@ -325,8 +325,8 @@ pub fn export_photo<P: AsRef<Path>>(
                         exif_written = true;
                     }
                     let hdr_raw_bytes = hdr::pack_rgba1010102_le_from_linear_rec2020(&linear_rec2020, headroom_stops);
-                    let tmp_sdr = TempBytes::write(&expanded_dir, &format!("{stem}_sdr"), "jpg", &sdr_jpg_bytes)?;
-                    let tmp_hdr = TempBytes::write(&expanded_dir, &format!("{stem}_hdr"), "raw", &hdr_raw_bytes)?;
+                    let tmp_sdr = TempBytes::write(&expanded_dir, "jpg", &sdr_jpg_bytes)?;
+                    let tmp_hdr = TempBytes::write(&expanded_dir, "raw", &hdr_raw_bytes)?;
                     let mut cmd = secure_command("ultrahdr_app");
                     for arg in hdr::build_ultrahdr_args(
                         &tmp_hdr.0,
@@ -455,7 +455,7 @@ pub fn export_photo<P: AsRef<Path>>(
 
         match fmt.as_str() {
             "jxl" => {
-                let tmp = TempPng::write(&expanded_dir, stem, &dyn_img, icc_bytes)?;
+                let tmp = TempPng::write(&expanded_dir, &dyn_img, icc_bytes)?;
                 let stage = StagedOutput::new(&final_dest, ext);
                 let mut cmd = secure_command("cjxl");
                 for arg in hdr::build_cjxl_args(&tmp.0, stage.stage_path(), quality, HdrMode::Sdr) {
@@ -465,7 +465,7 @@ pub fn export_photo<P: AsRef<Path>>(
                 stage.commit()?;
             }
             "avif" => {
-                let tmp = TempPng::write(&expanded_dir, stem, &dyn_img, icc_bytes)?;
+                let tmp = TempPng::write(&expanded_dir, &dyn_img, icc_bytes)?;
                 let stage = StagedOutput::new(&final_dest, ext);
                 let mut cmd = secure_command("avifenc");
                 for arg in hdr::build_avifenc_args(&tmp.0, stage.stage_path(), depth, quality, HdrMode::Sdr) {
@@ -488,7 +488,7 @@ pub fn export_photo<P: AsRef<Path>>(
                 stage.commit()?;
             }
             "heic" => {
-                let tmp = TempPng::write(&expanded_dir, stem, &dyn_img, icc_bytes)?;
+                let tmp = TempPng::write(&expanded_dir, &dyn_img, icc_bytes)?;
                 let stage = StagedOutput::new(&final_dest, ext);
                 let mut cmd = secure_command("heif-enc");
                 for arg in hdr::build_heif_enc_args(&tmp.0, stage.stage_path(), depth, quality, HdrMode::Sdr) {
@@ -502,7 +502,7 @@ pub fn export_photo<P: AsRef<Path>>(
                 // Quality 100 uses the built-in lossless encoder. A missing cwebp is an error:
                 // falling back to lossless would silently write files many times larger.
                 if quality < 100 {
-                    let tmp = TempPng::write(&expanded_dir, stem, &dyn_img, icc_bytes)?;
+                    let tmp = TempPng::write(&expanded_dir, &dyn_img, icc_bytes)?;
                     let stage = StagedOutput::new(&final_dest, ext);
                     let mut cmd = secure_command("cwebp");
                     cmd.arg("-q").arg(quality.to_string()).arg("-m").arg("6").arg("-metadata").arg("icc")
@@ -583,40 +583,7 @@ pub fn export_photo<P: AsRef<Path>>(
         // Enforce 512 MiB RLIMIT_AS ceiling on ExifTool helper to defend against
         // unbounded pointer array allocations (e.g. unchecked APP11/JUMBF sequence numbers)
         let mut exif_cmd = secure_command_with_mem_limit("exiftool", Some(512 * 1024 * 1024));
-        exif_cmd.arg("-overwrite_original");
-
-        if options.preserve_exif {
-            exif_cmd.arg("-TagsFromFile")
-                .arg(safe_exiftool_path(raw_path.as_ref()))
-                .arg("-all:all")
-                .arg("-unsafe")
-                // Pixels are already rotated by the decoder; copying the source Orientation
-                // tag would make viewers rotate the export a second time.
-                .arg("-Orientation#=1")
-                // The export carries its own ICC profile or CICP; a profile copied from the
-                // camera file would replace it
-                .arg("--ICC_Profile:all");
-            // EXIF can only name sRGB; PQ/HLG or wide-gamut profiles are "uncalibrated" there
-            let srgb = match options.hdr_mode {
-                HdrMode::Pq10 | HdrMode::Hlg10 => false,
-                HdrMode::GainMap { .. } => true,
-                HdrMode::Sdr => options.icc_profile.as_deref().is_none_or(|p| p.eq_ignore_ascii_case("srgb")),
-            };
-            exif_cmd.arg(if srgb { "-ExifIFD:ColorSpace#=1" } else { "-ExifIFD:ColorSpace#=65535" });
-
-            if options.strip_gps {
-                exif_cmd.arg("-gps:all=");
-            }
-        }
-
-        if let Some(ref artist) = options.artist_copyright
-            && !artist.trim().is_empty()
-        {
-            exif_cmd.arg(format!("-Artist={}", artist))
-                .arg(format!("-Copyright={}", artist));
-        }
-
-        exif_cmd.arg("--").arg(safe_exiftool_path(&final_dest));
+        exif_cmd.args(build_exiftool_args(raw_path.as_ref(), &final_dest, options));
 
         // Run exiftool with bounded timeout; surface failures as stderr warnings without
         // aborting an otherwise valid export.
@@ -637,11 +604,6 @@ pub fn export_photo<P: AsRef<Path>>(
         prof.mark("exiftool");
     }
 
-    // Exports are ordinary files to share: rw-r--r-- whichever encoder wrote them
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&final_dest, fs::Permissions::from_mode(0o644));
-    }
     prof.finish_as(&format!("export {fmt} {}x{}", dyn_img_size.0, dyn_img_size.1));
 
     Ok(final_dest)
@@ -736,16 +698,49 @@ pub fn effective_bit_depth(format: &str, requested: u8) -> u8 {
 
 static EXPORT_TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Creates a private (`0o600`), exclusive (`O_CREAT | O_EXCL | O_NOFOLLOW`), compact-named
+/// temporary file inside `dir`. Omits the source `stem` so 240–255 byte export filenames
+/// never overflow Linux `NAME_MAX` (255 bytes) with `ENAMETOOLONG`.
+fn write_private_export_temp(
+    dir: &Path,
+    prefix: &str,
+    ext: &str,
+    bytes: &[u8],
+) -> std::io::Result<PathBuf> {
+    use std::ffi::OsStr;
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let suffix = format!("{nanos}.{ext}");
+    let user_dir = crate::security::SecureDir::open_user_dir(dir)?;
+    let (mut file, c_name) = user_dir.open_staging_file(prefix, &suffix)?;
+    let mut guard = crate::security::SecureDirCleanupGuard {
+        secure_dir: &user_dir,
+        filename: c_name.clone(),
+        active: true,
+    };
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    guard.active = false;
+    Ok(dir.join(OsStr::from_bytes(c_name.as_bytes())))
+}
+
 /// A PNG handed to an external encoder; removed when dropped.
 struct TempPng(PathBuf);
 
 impl TempPng {
-    fn write(dir: &Path, stem: &str, img: &DynamicImage, icc: Option<&[u8]>) -> Result<Self, String> {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let seq = EXPORT_TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = dir.join(format!(".tmp_{}_{}_{}_{}.png", stem, std::process::id(), seq, nanos));
+    fn write(dir: &Path, img: &DynamicImage, icc: Option<&[u8]>) -> Result<Self, String> {
         let png = encode_png(img, icc)?;
-        crate::security::atomic_write_user(&path, &png)
+        let path = write_private_export_temp(dir, ".tmp_export_png", "png", &png)
             .map_err(|e| format!("Failed to save temporary PNG: {}", e))?;
         Ok(Self(path))
     }
@@ -762,11 +757,8 @@ impl Drop for TempPng {
 struct TempBytes(PathBuf);
 
 impl TempBytes {
-    fn write(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> Result<Self, String> {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let seq = EXPORT_TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = dir.join(format!(".tmp_{}_{}_{}_{}.{}", stem, std::process::id(), seq, nanos, ext));
-        crate::security::atomic_write_user(&path, bytes)
+    fn write(dir: &Path, ext: &str, bytes: &[u8]) -> Result<Self, String> {
+        let path = write_private_export_temp(dir, ".tmp_export_tmp", ext, bytes)
             .map_err(|e| format!("Failed to save temporary {}: {}", ext, e))?;
         Ok(Self(path))
     }
@@ -790,7 +782,10 @@ struct StagedOutput {
 
 impl StagedOutput {
     fn new(dest: &Path, ext: &str) -> Self {
-        let dir = dest.parent().unwrap_or_else(|| Path::new("."));
+        let dir = match dest.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
         let seq = EXPORT_TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let stage = dir.join(format!(".tmp_export_{}_{}_{}.{}", std::process::id(), seq, nanos, ext));
@@ -823,14 +818,87 @@ impl Drop for StagedOutput {
 }
 
 /// Guards relative paths starting with `-` or `@` before handing them to `exiftool`.
+/// Operates on raw Unix bytes so non-UTF-8 filenames cannot bypass the guard.
+/// Does NOT escape `%` because ExifTool treats destination paths after `--` literally.
 fn safe_exiftool_path(p: &Path) -> std::ffi::OsString {
-    if p.is_relative()
-        && let Some(text) = p.to_str()
-        && (text.starts_with('-') || text.starts_with('@'))
-    {
+    use std::os::unix::ffi::OsStrExt;
+    if p.is_relative() && matches!(p.as_os_str().as_bytes().first(), Some(b'-' | b'@')) {
         return PathBuf::from(".").join(p).into_os_string();
     }
     p.as_os_str().to_os_string()
+}
+
+/// Guards a source path for `exiftool -TagsFromFile`: applies [`safe_exiftool_path`]
+/// (neutralizing leading `-` / `@`) and doubles every `%` byte to `%%` so ExifTool does
+/// not expand format specifiers (`%d`, `%f`, `%e`, `%c`, etc.).
+fn safe_exiftool_tags_from_file_path(p: &Path) -> std::ffi::OsString {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let guarded = safe_exiftool_path(p);
+    let bytes = guarded.as_bytes();
+    if !bytes.contains(&b'%') {
+        return guarded;
+    }
+    let mut escaped = Vec::with_capacity(bytes.len() + 4);
+    for &b in bytes {
+        if b == b'%' {
+            escaped.push(b'%');
+        }
+        escaped.push(b);
+    }
+    std::ffi::OsString::from_vec(escaped)
+}
+
+/// Builds the exact `exiftool` argument vector for metadata preservation and copyright tagging.
+fn build_exiftool_args(
+    raw_path: &Path,
+    final_dest: &Path,
+    options: &ExportOptions,
+) -> Vec<std::ffi::OsString> {
+    use std::ffi::OsString;
+
+    let mut args = vec![OsString::from("-overwrite_original")];
+
+    if options.preserve_exif {
+        args.push(OsString::from("-TagsFromFile"));
+        args.push(safe_exiftool_tags_from_file_path(raw_path));
+        args.push(OsString::from("-all:all"));
+        args.push(OsString::from("-unsafe"));
+        // Pixels are already rotated by the decoder; copying the source Orientation
+        // tag would make viewers rotate the export a second time.
+        args.push(OsString::from("-Orientation#=1"));
+        // The export carries its own ICC profile or CICP; a profile copied from the
+        // camera file would replace it
+        args.push(OsString::from("--ICC_Profile:all"));
+        // EXIF can only name sRGB; PQ/HLG or wide-gamut profiles are "uncalibrated" there
+        let srgb = match options.hdr_mode {
+            HdrMode::Pq10 | HdrMode::Hlg10 => false,
+            HdrMode::GainMap { .. } => true,
+            HdrMode::Sdr => options
+                .icc_profile
+                .as_deref()
+                .is_none_or(|p| p.eq_ignore_ascii_case("srgb")),
+        };
+        args.push(OsString::from(if srgb {
+            "-ExifIFD:ColorSpace#=1"
+        } else {
+            "-ExifIFD:ColorSpace#=65535"
+        }));
+
+        if options.strip_gps {
+            args.push(OsString::from("-gps:all="));
+        }
+    }
+
+    if let Some(ref artist) = options.artist_copyright
+        && !artist.trim().is_empty()
+    {
+        args.push(OsString::from(format!("-Artist={}", artist)));
+        args.push(OsString::from(format!("-Copyright={}", artist)));
+    }
+
+    args.push(OsString::from("--"));
+    args.push(safe_exiftool_path(final_dest));
+    args
 }
 
 /// Runs an external encoder; a missing tool or a non-zero exit is an error.
@@ -1102,23 +1170,80 @@ mod tests {
         let inp = Path::new("/tmp/-in.png");
         let out = Path::new("/tmp/-out.avif");
         let lossy10 = hdr::build_ffmpeg_avif_args(inp, out, 12, 85, HdrMode::Sdr);
+        assert_eq!(
+            lossy10.first().map(std::ffi::OsString::as_os_str),
+            Some(std::ffi::OsStr::new("-nostdin"))
+        );
         assert!(!lossy10.iter().any(|a| a == "--"), "ffmpeg rejects -- separator");
-        assert!(lossy10.contains(&"file:/tmp/-in.png".to_string()));
-        assert!(lossy10.contains(&"file:/tmp/-out.avif".to_string()));
-        assert!(lossy10.contains(&"yuv420p10le".to_string()));
-        assert!(lossy10.contains(&"avif".to_string()));
+        assert!(lossy10.iter().any(|a| a == "file:/tmp/-in.png"));
+        assert!(lossy10.iter().any(|a| a == "file:/tmp/-out.avif"));
+        assert!(lossy10.iter().any(|a| a == "yuv420p10le"));
+        assert!(lossy10.iter().any(|a| a == "avif"));
 
         let lossless8 = hdr::build_ffmpeg_avif_args(inp, out, 8, 100, HdrMode::Sdr);
-        assert!(lossless8.contains(&"yuv420p".to_string()));
-        assert!(lossless8.contains(&"lossless=1".to_string()));
+        assert_eq!(
+            lossless8.first().map(std::ffi::OsString::as_os_str),
+            Some(std::ffi::OsStr::new("-nostdin"))
+        );
+        assert!(lossless8.iter().any(|a| a == "yuv420p"));
+        assert!(lossless8.iter().any(|a| a == "lossless=1"));
     }
 
     #[test]
     fn exiftool_path_guards_leading_dash_and_at() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
         assert_eq!(safe_exiftool_path(Path::new("-photo.raf")), "./-photo.raf");
         assert_eq!(safe_exiftool_path(Path::new("@list.raf")), "./@list.raf");
         assert_eq!(safe_exiftool_path(Path::new("/abs/-photo.raf")), "/abs/-photo.raf");
         assert_eq!(safe_exiftool_path(Path::new("normal.raf")), "normal.raf");
+        // O-08: safe_exiftool_path must NOT double '%' (destination path after '--' is literal)
+        assert_eq!(safe_exiftool_path(Path::new("100%_photo.jpg")), "100%_photo.jpg");
+        assert_eq!(safe_exiftool_path(Path::new("/abs/100%f.jpg")), "/abs/100%f.jpg");
+
+        // O-08: non-UTF-8 paths starting with '-' or '@' must still be guarded at byte level
+        let non_utf8_dash = PathBuf::from(OsString::from_vec(b"-photo\xff.raf".to_vec()));
+        assert_eq!(safe_exiftool_path(&non_utf8_dash).as_bytes(), b"./-photo\xff.raf");
+        let non_utf8_at = PathBuf::from(OsString::from_vec(b"@list\xff.raf".to_vec()));
+        assert_eq!(safe_exiftool_path(&non_utf8_at).as_bytes(), b"./@list\xff.raf");
+    }
+
+    #[test]
+    fn o08_exiftool_tags_from_file_escapes_percent_only_for_source_not_dest() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+        assert_eq!(
+            safe_exiftool_tags_from_file_path(Path::new("/dir/100%f_%d.raf")),
+            "/dir/100%%f_%%d.raf"
+        );
+        assert_eq!(safe_exiftool_tags_from_file_path(Path::new("photo.raf")), "photo.raf");
+
+        let non_utf8_dash_pct = PathBuf::from(OsString::from_vec(b"-100%\xff.raf".to_vec()));
+        assert_eq!(
+            safe_exiftool_tags_from_file_path(&non_utf8_dash_pct).as_bytes(),
+            b"./-100%%\xff.raf"
+        );
+        let non_utf8_at_pct = PathBuf::from(OsString::from_vec(b"@%d\xff.raf".to_vec()));
+        assert_eq!(
+            safe_exiftool_tags_from_file_path(&non_utf8_at_pct).as_bytes(),
+            b"./@%%d\xff.raf"
+        );
+
+        let args = build_exiftool_args(
+            Path::new("/in/50%_img.raf"),
+            Path::new("/out/50%_omastudio.jpg"),
+            &ExportOptions::default(),
+        );
+        let tff_idx = args
+            .iter()
+            .position(|a| a == "-TagsFromFile")
+            .expect("-TagsFromFile present");
+        assert_eq!(args[tff_idx + 1], "/in/50%%_img.raf");
+
+        let dd_idx = args.iter().position(|a| a == "--").expect("-- present");
+        assert_eq!(args[dd_idx + 1], "/out/50%_omastudio.jpg");
     }
 
     #[test]
@@ -1142,6 +1267,87 @@ mod tests {
         fs::write(s.stage_path(), b"complete-jxl").unwrap();
         s.commit().unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"complete-jxl");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn d15_temp_png_and_temp_bytes_use_compact_0600_names_and_cleanup_on_drop() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("omastudio_d15_temp_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let img = marked(16, 16);
+        let icc = icc::builtin_profile(OutputColorSpace::Srgb).icc().unwrap();
+
+        // TempPng: repeated calls yield distinct, compact (<= 64B), 0600 PNG files cleaned on Drop
+        let (p1, p2) = {
+            let t1 = TempPng::write(&dir, &img, None).expect("TempPng #1");
+            let t2 = TempPng::write(&dir, &img, Some(&icc)).expect("TempPng #2");
+            assert_ne!(t1.0, t2.0, "consecutive TempPng calls must produce distinct paths");
+            for t in [&t1, &t2] {
+                let fname = t.0.file_name().expect("file_name");
+                let bytes = fname.as_bytes();
+                assert!(bytes.len() <= 64, "TempPng filename exceeds 64B: {} ({})", fname.to_string_lossy(), bytes.len());
+                assert!(bytes.starts_with(b".tmp_export_png_"));
+                assert!(bytes.ends_with(b".png"));
+                let meta = fs::symlink_metadata(&t.0).expect("stat TempPng");
+                assert!(meta.file_type().is_file() && !meta.file_type().is_symlink());
+                assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+                let data = fs::read(&t.0).expect("read TempPng");
+                assert!(data.starts_with(b"\x89PNG\r\n\x1a\n"));
+            }
+            (t1.0.clone(), t2.0.clone())
+        };
+        assert!(!p1.exists(), "TempPng #1 must be unlinked on Drop");
+        assert!(!p2.exists(), "TempPng #2 must be unlinked on Drop");
+
+        // TempBytes: repeated calls yield distinct, compact (<= 64B), 0600 files cleaned on Drop
+        let (b1, b2, b3) = {
+            let t1 = TempBytes::write(&dir, "jpg", b"sdr-jpeg-payload").expect("TempBytes jpg #1");
+            let t2 = TempBytes::write(&dir, "raw", b"hdr-raw-payload").expect("TempBytes raw");
+            let t3 = TempBytes::write(&dir, "jpg", b"sdr-jpeg-payload-2").expect("TempBytes jpg #2");
+            assert_ne!(t1.0, t2.0);
+            assert_ne!(t1.0, t3.0);
+            assert_ne!(t2.0, t3.0);
+            for (t, expected_ext, expected_bytes) in [
+                (&t1, b".jpg".as_slice(), b"sdr-jpeg-payload".as_slice()),
+                (&t2, b".raw".as_slice(), b"hdr-raw-payload".as_slice()),
+                (&t3, b".jpg".as_slice(), b"sdr-jpeg-payload-2".as_slice()),
+            ] {
+                let fname = t.0.file_name().expect("file_name");
+                let bytes = fname.as_bytes();
+                assert!(bytes.len() <= 64, "TempBytes filename exceeds 64B: {} ({})", fname.to_string_lossy(), bytes.len());
+                assert!(bytes.starts_with(b".tmp_export_tmp_"));
+                assert!(bytes.ends_with(expected_ext));
+                let meta = fs::symlink_metadata(&t.0).expect("stat TempBytes");
+                assert!(meta.file_type().is_file() && !meta.file_type().is_symlink());
+                assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+                assert_eq!(fs::read(&t.0).expect("read TempBytes"), expected_bytes);
+            }
+            (t1.0.clone(), t2.0.clone(), t3.0.clone())
+        };
+        assert!(!b1.exists(), "TempBytes #1 must be unlinked on Drop");
+        assert!(!b2.exists(), "TempBytes #2 must be unlinked on Drop");
+        assert!(!b3.exists(), "TempBytes #3 must be unlinked on Drop");
+
+        // Non-UTF-8 export directory is preserved losslessly and cleaned up on Drop
+        let non_utf8_dir = dir.join(OsString::from_vec(b"dir_\xff_export".to_vec()));
+        fs::create_dir_all(&non_utf8_dir).unwrap();
+        let (np, nb) = {
+            let tp = TempPng::write(&non_utf8_dir, &img, None).expect("non-UTF-8 dir TempPng");
+            let tb = TempBytes::write(&non_utf8_dir, "raw", b"raw").expect("non-UTF-8 dir TempBytes");
+            assert_eq!(tp.0.parent(), Some(non_utf8_dir.as_path()));
+            assert_eq!(tb.0.parent(), Some(non_utf8_dir.as_path()));
+            assert!(tp.0.exists() && tb.0.exists());
+            (tp.0.clone(), tb.0.clone())
+        };
+        assert!(!np.exists());
+        assert!(!nb.exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

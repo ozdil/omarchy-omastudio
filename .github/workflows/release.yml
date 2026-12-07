@@ -22,7 +22,7 @@ jobs:
         include:
           - arch: x86_64
             runs_on: ubuntu-latest
-            container: archlinux:latest
+            container: archlinux:base-devel@sha256:25f10772416c8021a1a6bbdc2598c76b71645cc405335b52c02d13bdf37059a3
           - arch: aarch64
             runs_on: ubuntu-24.04-arm
             container: lfdevs/archlinuxarm:base-devel@sha256:758b1987aaba2e34fd6f2451cfdc8008127e884d6f8adac38ebcf4b3623acfd2
@@ -58,7 +58,15 @@ jobs:
       - name: Build and package
         run: |
           cargo build --release --locked --workspace
-          version="${VERSION#v}"
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            version="${VERSION#v}"
+          else
+            version="$(python3 -c 'import pathlib, tomllib; print(tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))["package"]["version"])')"
+          fi
+          if [[ -z "$version" || "$version" == */* || "$version" == *..* || "$version" =~ [[:space:]] ]]; then
+            echo "Invalid release version: $version" >&2
+            exit 1
+          fi
           package="omastudio-$version-$ARCH-linux"
           mkdir -p "dist/$package/bin" "dist/$package/share/omastudio"
           install -m755 target/release/omastudio-engine "dist/$package/bin/omastudio-engine"
@@ -76,11 +84,13 @@ jobs:
           cp -r docs "dist/$package/"
           test -z "$(find "dist/$package/share/omastudio/omarchy-plugin" -type l)"
           tar -C dist -czf "dist/$package.tar.gz" "$package"
+          test -f "dist/$package.tar.gz"
           "dist/$package/bin/omastudio-engine" --version
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.arch }}
           path: dist/*.tar.gz
+          if-no-files-found: error
 
   publish:
     needs: build

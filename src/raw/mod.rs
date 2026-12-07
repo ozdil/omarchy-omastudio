@@ -5,6 +5,8 @@ pub mod ffi;
 pub mod lens;
 pub mod pixel_shift;
 pub mod raster;
+#[cfg(test)]
+mod libraw_version;
 
 use crate::pipeline::transfer::Transfer;
 use ffi::*;
@@ -332,6 +334,12 @@ fn is_raster_extension(path: &Path) -> bool {
     raster::is_raster(path)
 }
 
+fn path_to_cstring(path: &Path) -> Result<CString, String> {
+    use std::os::unix::ffi::OsStrExt;
+    CString::new(path.as_os_str().as_bytes())
+        .map_err(|e| format!("Invalid path string: {}", e))
+}
+
 impl RawImage {
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, String> {
         let path_ref = path.as_ref();
@@ -349,8 +357,7 @@ impl RawImage {
             });
         }
 
-        let c_path = CString::new(path_ref.to_string_lossy().as_bytes())
-            .map_err(|e| format!("Invalid path string: {}", e))?;
+        let c_path = path_to_cstring(path_ref)?;
 
         let mut errcode: std::os::raw::c_int = 0;
         // SAFETY: c_path is a null-terminated C string, errcode is a valid pointer
@@ -385,6 +392,12 @@ impl RawImage {
         use std::os::unix::io::AsRawFd;
 
         let fd = file.as_raw_fd();
+        let meta = file
+            .metadata()
+            .map_err(|e| format!("Failed to inspect descriptor {}: {}", fd, e))?;
+        if !meta.file_type().is_file() {
+            return Err(format!("Descriptor {} is not a regular file", fd));
+        }
         let proc_path = format!("/proc/self/fd/{}", fd);
         let c_path = CString::new(proc_path.as_bytes())
             .map_err(|e| format!("Invalid proc path string: {}", e))?;
@@ -394,17 +407,25 @@ impl RawImage {
         let handle = unsafe { omaraw_open(c_path.as_ptr(), &mut errcode) };
 
         if handle.is_null() {
-            // Fallback: try reading file descriptor via image crate
-            if let Ok(img) = image::open(&proc_path) {
-                return Ok(Self {
-                    backend: RawBackend::Raster { img },
-                    path: PathBuf::from(proc_path),
-                    output_space: Cell::new(OutputColorSpace::Srgb),
-                    lens: std::cell::OnceCell::new(),
-                    developed_flip: Cell::new(0),
-                });
+            // Fallback: decode extensionless /proc/self/fd/<fd> via magic-byte format
+            // sniffing, ICC-to-sRGB conversion, and float HDR preservation.
+            match raster::decode_with_image(Path::new(&proc_path)) {
+                Ok(img) => {
+                    return Ok(Self {
+                        backend: RawBackend::Raster { img },
+                        path: PathBuf::from(proc_path),
+                        output_space: Cell::new(OutputColorSpace::Srgb),
+                        lens: std::cell::OnceCell::new(),
+                        developed_flip: Cell::new(0),
+                    });
+                }
+                Err(raster_err) => {
+                    return Err(format!(
+                        "LibRaw failed to open descriptor {}: code {} ({})",
+                        fd, errcode, raster_err
+                    ));
+                }
             }
-            return Err(format!("LibRaw failed to open descriptor {}: code {}", fd, errcode));
         }
 
         Ok(Self {
@@ -974,4 +995,108 @@ fn downsample_rgb32f_half(img: &image::Rgb32FImage) -> (u32, u32, Vec<f32>) {
         }
     }
     (dw as u32, dh as u32, out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    struct CleanupDir(PathBuf);
+    impl Drop for CleanupDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn unique_test_dir(tag: &str) -> CleanupDir {
+        let dir = std::env::temp_dir().join(format!("omastudio_raw_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        CleanupDir(dir)
+    }
+
+    #[test]
+    fn open_from_file_decodes_png_and_jpeg_via_extensionless_fd() {
+        let tmp = unique_test_dir("d03_raster");
+        let img = image::RgbImage::from_pixel(16, 12, image::Rgb([40, 140, 220]));
+
+        let png_path = tmp.0.join("sample.png");
+        img.save_with_format(&png_path, image::ImageFormat::Png).unwrap();
+        let png_file = std::fs::File::open(&png_path).unwrap();
+        let raw_png = RawImage::open_from_file(&png_file).expect("open_from_file must decode PNG FD");
+        drop(png_file);
+        let meta = raw_png.get_metadata().unwrap();
+        assert_eq!((meta.width, meta.height), (16, 12));
+        let buf = raw_png.process_custom(false, 0, 8).unwrap();
+        assert_eq!((buf.width, buf.height, buf.channels), (16, 12, 3));
+        assert_eq!(buf.as_slice().len(), 16 * 12 * 3);
+        assert_eq!(&buf.as_slice()[..3], &[40, 140, 220]);
+
+        let jpg_path = tmp.0.join("sample.jpg");
+        img.save_with_format(&jpg_path, image::ImageFormat::Jpeg).unwrap();
+        let jpg_file = std::fs::File::open(&jpg_path).unwrap();
+        let raw_jpg = RawImage::open_from_file(&jpg_file).expect("open_from_file must decode JPEG FD");
+        drop(jpg_file);
+        let jmeta = raw_jpg.get_metadata().unwrap();
+        assert_eq!((jmeta.width, jmeta.height), (16, 12));
+        let jbuf = raw_jpg.process_custom(false, 0, 8).unwrap();
+        assert_eq!((jbuf.width, jbuf.height, jbuf.channels), (16, 12, 3));
+        assert_eq!(jbuf.as_slice().len(), 16 * 12 * 3);
+        assert!(jbuf.as_slice()[0].abs_diff(40) <= 10);
+        assert!(jbuf.as_slice()[1].abs_diff(140) <= 10);
+        assert!(jbuf.as_slice()[2].abs_diff(220) <= 10);
+    }
+
+    #[test]
+    fn open_from_file_rejects_corrupt_and_directory_fds() {
+        let tmp = unique_test_dir("d03_err");
+        let corrupt_path = tmp.0.join("corrupt.bin");
+        std::fs::write(&corrupt_path, b"not an image").unwrap();
+        let corrupt_file = std::fs::File::open(&corrupt_path).unwrap();
+        assert!(RawImage::open_from_file(&corrupt_file).is_err());
+
+        let dir_file = std::fs::File::open(&tmp.0).unwrap();
+        let err = RawImage::open_from_file(&dir_file)
+            .err()
+            .expect("directory FD must be rejected");
+        assert!(err.contains("not a regular file"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn path_to_cstring_preserves_non_utf8_bytes_and_rejects_nul() {
+        let raw_bytes = b"/tmp/dir_\xfe/photo_\xff.raf";
+        let path = Path::new(OsStr::from_bytes(raw_bytes));
+        let cstr = path_to_cstring(path).expect("non-UTF-8 Unix path must convert losslessly");
+        assert_eq!(cstr.as_bytes(), raw_bytes);
+
+        let nul_path = Path::new(OsStr::from_bytes(b"/tmp/bad\0name.raf"));
+        assert!(path_to_cstring(nul_path).is_err());
+    }
+
+    #[test]
+    fn open_decodes_real_non_utf8_linear_dng_via_libraw_ffi() {
+        let tmp = unique_test_dir("d15_nonutf8");
+        let dng_path = tmp.0.join(OsStr::from_bytes(b"nonutf8_\xff_grey.dng"));
+        let (w, h) = (64usize, 48usize);
+        let rgb = vec![16384u16; w * h * 3];
+        let info = dng::DngInfo {
+            make: "FUJIFILM",
+            model: "GFX100S",
+            unique_model: "FUJIFILM GFX100S Test",
+            orientation: 1,
+            color_matrix: [
+                [1.7167, -0.3557, -0.2534],
+                [-0.6667, 1.6165, 0.0158],
+                [0.0176, -0.0428, 0.9421],
+            ],
+            lens: None,
+        };
+        dng::write_linear_rgb(&dng_path, &rgb, w, h, &info).unwrap();
+        let img = RawImage::open(&dng_path).expect("non-UTF-8 linear DNG must open via LibRaw FFI");
+        assert!(img.linear_frame().is_some());
+        let buf = img.process_custom(false, 0, 16).unwrap();
+        assert_eq!((buf.width, buf.height, buf.channels), (w as u32, h as u32, 3));
+    }
 }

@@ -686,8 +686,13 @@ impl Catalog {
     }
 
     fn upsert_indexed_at(db_path: &Path, item: &CatalogItem) -> io::Result<()> {
-        if !db_path.exists() && Self::legacy_json_path(db_path).exists() {
-            let _ = Self::migrate_legacy_json_if_needed(db_path);
+        if !db_path.exists() {
+            Self::migrate_legacy_json_if_needed(db_path).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Legacy catalog.json could not be parsed",
+                )
+            })?;
         }
         let db = sqlite::SqliteDb::open(db_path)?;
         db.upsert_item(item)
@@ -1004,6 +1009,52 @@ mod catalog_tests {
             .collect();
         assert_eq!(kept_db.len(), 1);
         assert_eq!(Catalog::load_from(&db_path).items["/c"].rating, 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upsert_indexed_propagates_corrupt_legacy_json_error_without_creating_db() {
+        let dir = temp_dir("upsert_corrupt_legacy");
+        let legacy_path = dir.join("catalog.json");
+        let db_path = dir.join("catalog.db");
+        let corrupt = b"{not valid json";
+        std::fs::write(&legacy_path, corrupt).unwrap();
+
+        let err = Catalog::upsert_indexed_at(&db_path, &item("/photos/NEW.RAF", 3))
+            .expect_err("corrupt legacy catalog.json must fail upsert_indexed_at");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(!db_path.exists(), "must not create an empty catalog.db over corrupt legacy JSON");
+        assert_eq!(std::fs::read(&legacy_path).unwrap(), corrupt);
+
+        let q_err = Catalog::query_indexed_at(&db_path, &CatalogFilter::default()).unwrap_err();
+        assert_eq!(q_err.kind(), io::ErrorKind::InvalidData);
+        let c_err = Catalog::update_culling_indexed_at(&db_path, "/photos/NEW.RAF", Some(4), None, None).unwrap_err();
+        assert_eq!(c_err.kind(), io::ErrorKind::InvalidData);
+        assert!(!db_path.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upsert_indexed_migrates_valid_legacy_json_before_upserting() {
+        let dir = temp_dir("upsert_valid_legacy");
+        let legacy_path = dir.join("catalog.json");
+        let db_path = dir.join("catalog.db");
+
+        let mut legacy = Catalog { version: 1, ..Default::default() };
+        legacy.upsert(item("/photos/LEGACY.RAF", 4));
+        crate::security::atomic_write_secure(&legacy_path, &serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+        Catalog::upsert_indexed_at(&db_path, &item("/photos/NEW.RAF", 5)).unwrap();
+        assert!(db_path.exists());
+        assert!(!legacy_path.exists());
+        assert!(dir.join("catalog.json.migrated.bak").exists());
+
+        let loaded = Catalog::load_from(&db_path);
+        assert!(!loaded.unreadable);
+        assert_eq!(loaded.items["/photos/LEGACY.RAF"].rating, 4);
+        assert_eq!(loaded.items["/photos/NEW.RAF"].rating, 5);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

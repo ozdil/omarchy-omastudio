@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import OmaStudio.Host
 
 Item {
     id: root
@@ -58,10 +59,13 @@ Item {
 
             // Logo Image Mode
             Image {
-                visible: root.watermarkType === "logo" && root.logoPath !== ""
-                source: root.logoPath ? ("file://" + root.logoPath) : ""
+                id: logoImage
+                visible: root.shown && root.watermarkType === "logo" && root.logoPath !== ""
+                source: logoImage.visible ? Host.localFileUrl(root.logoPath) : ""
                 fillMode: Image.PreserveAspectFit
                 Layout.preferredHeight: root.size * 2
+                sourceSize: Qt.size(512, 512)
+                asynchronous: true
                 mipmap: true
             }
 

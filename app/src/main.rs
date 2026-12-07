@@ -135,13 +135,27 @@ fn run(photo: Option<&Path>) -> i32 {
     code
 }
 
+fn main_qml_from_dir(qml_dir: Option<&str>) -> QUrl {
+    match qml_dir {
+        Some(dir) if !dir.is_empty() => {
+            let path = Path::new(dir).join("Main.qml");
+            let path_str = path.to_string_lossy();
+            let normalized = if path_str.starts_with("//") {
+                format!("/{}", path_str.trim_start_matches('/'))
+            } else {
+                path_str.into_owned()
+            };
+            QUrl::from_local_file(&QString::from(normalized.as_str()))
+        }
+        _ => QUrl::from("qrc:/omastudio/qml/Main.qml"),
+    }
+}
+
 /// The interface compiled into the binary, or `$OMASTUDIO_QML_DIR/Main.qml` while
 /// developing the QML.
 fn main_qml() -> QUrl {
-    match std::env::var("OMASTUDIO_QML_DIR") {
-        Ok(dir) if !dir.is_empty() => QUrl::from(&QString::from(format!("file://{}/Main.qml", dir.trim_end_matches('/')).as_str())),
-        _ => QUrl::from("qrc:/omastudio/qml/Main.qml"),
-    }
+    let dir = std::env::var("OMASTUDIO_QML_DIR").ok();
+    main_qml_from_dir(dir.as_deref())
 }
 
 fn set_default_env(name: &str, value: &str) {
@@ -182,5 +196,37 @@ mod tests {
 
         enforce_basic_quick_style();
         assert_eq!(String::from(&quick_style_ffi::quick_controls_style_name()), "Basic");
+    }
+
+    #[test]
+    fn main_qml_from_dir_encodes_special_url_characters_and_falls_back_to_qrc() {
+        assert_eq!(
+            String::from(&main_qml_from_dir(None).to_qstring()),
+            "qrc:/omastudio/qml/Main.qml"
+        );
+        assert_eq!(
+            String::from(&main_qml_from_dir(Some("")).to_qstring()),
+            "qrc:/omastudio/qml/Main.qml"
+        );
+
+        let special = main_qml_from_dir(Some("/tmp/dev #1/50%?dir/qml/"));
+        assert!(special.is_local_file());
+        assert!(!special.has_fragment());
+        assert!(!special.has_query());
+        assert_eq!(
+            String::from(&special.to_local_file().unwrap()),
+            "/tmp/dev #1/50%?dir/qml/Main.qml"
+        );
+        assert_eq!(
+            std::str::from_utf8(special.to_encoded().as_slice()).unwrap(),
+            "file:///tmp/dev%20%231/50%25%3Fdir/qml/Main.qml"
+        );
+
+        let doubled = main_qml_from_dir(Some("//tmp/qml"));
+        assert!(doubled.is_local_file());
+        assert_eq!(
+            String::from(&doubled.to_local_file().unwrap()),
+            "/tmp/qml/Main.qml"
+        );
     }
 }

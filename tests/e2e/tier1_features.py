@@ -634,7 +634,7 @@ def t1_b05_default_agent_local_routes_omarchy_to_omarchy_local() -> None:
     tier=1,
     area="B",
     features=("F12",),
-    desc="agent-accounts/bin wrapper takes precedence over PATH decoy and receives multi-account + XDG_STATE_HOME env",
+    desc="agent-accounts/bin wrapper takes precedence over PATH decoy and isolates env/flags per active agent (claude vs codex)",
 )
 def t1_b06_multi_account_agent_accounts_bin_precedence_and_env() -> None:
     with tempfile.TemporaryDirectory(prefix="omastudio_e2e_") as td:
@@ -644,12 +644,15 @@ def t1_b06_multi_account_agent_accounts_bin_precedence_and_env() -> None:
         xdg_state = root / "xdg_state"
         accounts_bin = home / ".local" / "share" / "omarchy" / "agent-accounts" / "bin"
         decoy_bin = root / "decoy_bin"
-        accounts_log = root / "accounts_claude.jsonl"
-        decoy_log = root / "decoy_claude.jsonl"
+        accounts_claude_log = root / "accounts_claude.jsonl"
+        decoy_claude_log = root / "decoy_claude.jsonl"
+        accounts_codex_log = root / "accounts_codex.jsonl"
+        decoy_codex_log = root / "decoy_codex.jsonl"
 
-        install_agent_spy(accounts_bin, "claude", accounts_log, mode="claude")
-        install_agent_spy(decoy_bin, "claude", decoy_log, mode="claude")
-        write_secret_file(xdg_config / "omarchy" / "defaults" / "agent", "claude\n")
+        install_agent_spy(accounts_bin, "claude", accounts_claude_log, mode="claude")
+        install_agent_spy(decoy_bin, "claude", decoy_claude_log, mode="claude")
+        install_agent_spy(accounts_bin, "codex", accounts_codex_log, mode="codex")
+        install_agent_spy(decoy_bin, "codex", decoy_codex_log, mode="codex")
         photo = make_synthetic_png(root / "sample.png")
 
         env = base_isolated_env(
@@ -665,29 +668,84 @@ def t1_b06_multi_account_agent_accounts_bin_precedence_and_env() -> None:
                 "OMARCHY_AGENT_CLAUDE_HOME": "/tmp/pin-claude",
                 "OMARCHY_AGENT_CODEX_HOME": "/tmp/pin-codex",
                 "OMARCHY_AGENT_GROK_HOME": "/tmp/pin-grok",
+                "ANTHROPIC_API_KEY": "sk-ant-isolated",
+                "OPENAI_API_KEY": "sk-oai-isolated",
+                "OPENROUTER_API_KEY": "sk-or-isolated",
+                "GEMINI_API_KEY": "sk-gem-isolated",
+                "DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/fake-dbus",
             },
         )
+
+        # 1. Active agent = claude
+        write_secret_file(xdg_config / "omarchy" / "defaults" / "agent", "claude\n")
         payload, _ = run_engine_json(
             ["ai", "edit", str(photo), "--provider", "omarchy", "--prompt", "Warm it up"],
             env=env,
         )
         assert payload["success"] is True, f"ai edit with multi-account claude failed: {payload}"
 
-        assert not decoy_log.exists(), "Decoy PATH claude was invoked instead of agent-accounts/bin/claude!"
-        calls = read_jsonl(accounts_log)
+        assert not decoy_claude_log.exists(), "Decoy PATH claude was invoked instead of agent-accounts/bin/claude!"
+        calls = read_jsonl(accounts_claude_log)
         assert len(calls) == 1, f"Expected 1 agent-accounts/bin/claude call, got {len(calls)}"
         cenv = calls[0]["env"]
-        assert calls[0]["has_photo"] is True, "photo.jpg missing in agent working directory"
+        assert calls[0]["has_photo"] is True, "photo.jpg missing in claude working directory"
+        assert "--no-session-persistence" in calls[0]["argv"], (
+            f"claude missing --no-session-persistence: {calls[0]['argv']!r}"
+        )
         for k, expected in (
             ("CLAUDE_CONFIG_DIR", "/tmp/claude-work"),
-            ("CODEX_HOME", "/tmp/codex-work"),
-            ("GROK_HOME", "/tmp/grok-work"),
             ("OMARCHY_AGENT_CLAUDE_HOME", "/tmp/pin-claude"),
-            ("OMARCHY_AGENT_CODEX_HOME", "/tmp/pin-codex"),
-            ("OMARCHY_AGENT_GROK_HOME", "/tmp/pin-grok"),
+            ("ANTHROPIC_API_KEY", "sk-ant-isolated"),
             ("XDG_STATE_HOME", str(xdg_state)),
         ):
-            assert cenv.get(k) == expected, f"Agent child env missing/wrong {k}: got {cenv.get(k)!r}"
+            assert cenv.get(k) == expected, f"Claude child env missing/wrong {k}: got {cenv.get(k)!r}"
+        for forbidden in (
+            "CODEX_HOME",
+            "GROK_HOME",
+            "OMARCHY_AGENT_CODEX_HOME",
+            "OMARCHY_AGENT_GROK_HOME",
+            "OPENAI_API_KEY",
+            "OPENROUTER_API_KEY",
+            "GEMINI_API_KEY",
+            "DBUS_SESSION_BUS_ADDRESS",
+        ):
+            assert forbidden not in cenv, f"Cross-agent/disallowed env {forbidden} leaked into claude child!"
+
+        # 2. Active agent = codex
+        write_secret_file(xdg_config / "omarchy" / "defaults" / "agent", "codex\n")
+        payload_codex, _ = run_engine_json(
+            ["ai", "edit", str(photo), "--provider", "omarchy", "--prompt", "Cooler shadows"],
+            env=env,
+        )
+        assert payload_codex["success"] is True, f"ai edit with multi-account codex failed: {payload_codex}"
+
+        assert not decoy_codex_log.exists(), "Decoy PATH codex was invoked instead of agent-accounts/bin/codex!"
+        codex_calls = read_jsonl(accounts_codex_log)
+        assert len(codex_calls) == 1, f"Expected 1 agent-accounts/bin/codex call, got {len(codex_calls)}"
+        codex_argv = codex_calls[0]["argv"]
+        codex_env = codex_calls[0]["env"]
+        assert codex_calls[0]["has_photo"] is True, "photo.jpg missing in codex working directory"
+        assert any(
+            codex_argv[i : i + 2] == ["-c", "mcp_servers={}"] for i in range(len(codex_argv) - 1)
+        ), f"codex missing -c mcp_servers={{}}: {codex_argv!r}"
+        for k, expected in (
+            ("CODEX_HOME", "/tmp/codex-work"),
+            ("OMARCHY_AGENT_CODEX_HOME", "/tmp/pin-codex"),
+            ("OPENAI_API_KEY", "sk-oai-isolated"),
+            ("XDG_STATE_HOME", str(xdg_state)),
+        ):
+            assert codex_env.get(k) == expected, f"Codex child env missing/wrong {k}: got {codex_env.get(k)!r}"
+        for forbidden in (
+            "CLAUDE_CONFIG_DIR",
+            "GROK_HOME",
+            "OMARCHY_AGENT_CLAUDE_HOME",
+            "OMARCHY_AGENT_GROK_HOME",
+            "ANTHROPIC_API_KEY",
+            "OPENROUTER_API_KEY",
+            "GEMINI_API_KEY",
+            "DBUS_SESSION_BUS_ADDRESS",
+        ):
+            assert forbidden not in codex_env, f"Cross-agent/disallowed env {forbidden} leaked into codex child!"
 
 
 @e2e_test(

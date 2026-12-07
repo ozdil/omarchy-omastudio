@@ -306,10 +306,24 @@ fn save_accounts(accounts: &[Account]) -> Result<(), String> {
     security::atomic_write_secure(&accounts_path(), &json).map_err(|e| format!("Cannot save the account list: {e}"))
 }
 
-pub(crate) fn which(program: &str) -> bool {
-    std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|d| d.join(program).is_file()))
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
+}
+
+fn which_in(program: &str, path_env: Option<&std::ffi::OsStr>) -> bool {
+    path_env
+        .map(|paths| {
+            std::env::split_paths(paths)
+                .filter(|d| d.is_absolute())
+                .any(|d| is_executable_file(&d.join(program)))
+        })
         .unwrap_or(false)
+}
+
+pub(crate) fn which(program: &str) -> bool {
+    which_in(program, std::env::var_os("PATH").as_deref())
 }
 
 /// A helper program run with the engine's cleared environment, plus what sign-in
@@ -420,5 +434,56 @@ mod tests {
     fn connect_events_are_tagged() {
         let e = ConnectEvent::DeviceCode { code: "ABCD-1234".into(), url: "https://github.com/login/device".into() };
         assert_eq!(serde_json::to_string(&e).unwrap(), r#"{"event":"device_code","code":"ABCD-1234","url":"https://github.com/login/device"}"#);
+    }
+
+    #[test]
+    fn d08_which_requires_absolute_path_and_executable_file() {
+        use std::ffi::OsStr;
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir().join(format!(
+            "omastudio_cloud_which_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let rel_bin = base.join("rel_bin");
+        let non_exec_abs = base.join("non_exec_abs");
+        let dir_abs = base.join("dir_abs");
+        let exec_abs = base.join("exec_abs");
+        for d in [&rel_bin, &non_exec_abs, &dir_abs, &exec_abs] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let rel_file = rel_bin.join("rclone");
+        let non_exec_file = non_exec_abs.join("rclone");
+        let dir_named_rclone = dir_abs.join("rclone");
+        let exec_file = exec_abs.join("rclone");
+        std::fs::write(&rel_file, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&rel_file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&non_exec_file, b"not executable").unwrap();
+        std::fs::set_permissions(&non_exec_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::create_dir(&dir_named_rclone).unwrap();
+        std::fs::set_permissions(&dir_named_rclone, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&exec_file, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&exec_file, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let cwd = std::env::current_dir().unwrap();
+        let depth = cwd.components().count().saturating_sub(1);
+        let mut rel = PathBuf::new();
+        for _ in 0..depth {
+            rel.push("..");
+        }
+        rel.push(rel_bin.strip_prefix("/").unwrap());
+        assert!(!rel.is_absolute());
+        assert!(is_executable_file(&rel.join("rclone")));
+
+        assert!(!which_in("rclone", Some(rel.as_os_str())));
+        assert!(!which_in("rclone", Some(OsStr::new(""))));
+        assert!(!which_in("rclone", Some(non_exec_abs.as_os_str())));
+        assert!(!which_in("rclone", Some(dir_abs.as_os_str())));
+        assert!(which_in("rclone", Some(exec_abs.as_os_str())));
+        let joined = std::env::join_paths([&rel, &non_exec_abs, &dir_abs, &exec_abs]).unwrap();
+        assert!(which_in("rclone", Some(&joined)));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

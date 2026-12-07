@@ -285,9 +285,9 @@ Rectangle {
                 onClicked: root.aiConnected ? root.toggleAiChat() : root.connectLocalAi()
                 ToolTip.visible: containsMouse
                 ToolTip.delay: 500
-                ToolTip.text: root.aiConnected ? (root.aiChatOpen ? qsTr("Connected: %1. Click to close the chat.").arg(root.aiLabel)
-                                                                    : qsTr("Connected: %1. Click to open the chat.").arg(root.aiLabel))
-                                               : qsTr("Use Omarchy's default AI agent, or Ollama or LM Studio on this computer")
+                ToolTip.text: Theme.safeToolTip(root.aiConnected ? (root.aiChatOpen ? qsTr("Connected: %1. Click to close the chat.").arg(root.aiLabel)
+                                                                                    : qsTr("Connected: %1. Click to open the chat.").arg(root.aiLabel))
+                                                                 : qsTr("Use Omarchy's default AI agent, or Ollama or LM Studio on this computer"))
             }
             KeyFocus {
                 id: aiKey

@@ -480,20 +480,65 @@
   }
 
   /* ------------------------------------------------------------------------
-     5. Copy-to-Clipboard Buttons
+     5. Copy-to-Clipboard Buttons (WeakMap per-button timer & race guard)
      ------------------------------------------------------------------------ */
-  for (const btn of document.querySelectorAll("[data-copy]")) {
+  const copyButtons = Array.from(document.querySelectorAll("[data-copy]"));
+  const copyTimers = new WeakMap();
+  const copySeq = new WeakMap();
+
+  const copyLabel = (state) => {
+    if (state === "copied") return currentLang === "tr" ? "Kopyalandı" : "Copied";
+    if (state === "failed") return currentLang === "tr" ? "Hata" : "Failed";
+    return currentLang === "tr" ? "Kopyala" : "Copy";
+  };
+
+  const clearCopyTimer = (btn) => {
+    const id = copyTimers.get(btn);
+    if (id !== undefined) {
+      window.clearTimeout(id);
+      copyTimers.delete(btn);
+    }
+  };
+
+  const setCopyFeedback = (btn, state) => {
+    clearCopyTimer(btn);
+    btn.textContent = copyLabel(state);
+    if (state === "copied") {
+      btn.setAttribute("data-copied", "");
+      btn.removeAttribute("data-failed");
+    } else if (state === "failed") {
+      btn.setAttribute("data-failed", "");
+      btn.removeAttribute("data-copied");
+    } else {
+      btn.removeAttribute("data-copied");
+      btn.removeAttribute("data-failed");
+      return;
+    }
+    const timerId = window.setTimeout(() => {
+      copyTimers.delete(btn);
+      btn.removeAttribute("data-copied");
+      btn.removeAttribute("data-failed");
+      btn.textContent = copyLabel("idle");
+    }, 1600);
+    copyTimers.set(btn, timerId);
+  };
+
+  for (const btn of copyButtons) {
     btn.addEventListener("click", async () => {
       const text = btn.getAttribute("data-copy") || "";
-      const prev = btn.textContent;
+      const seq = (copySeq.get(btn) || 0) + 1;
+      copySeq.set(btn, seq);
+      clearCopyTimer(btn);
       try {
+        if (!navigator.clipboard?.writeText) {
+          throw new Error("Clipboard API unavailable");
+        }
         await navigator.clipboard.writeText(text);
-        btn.textContent = currentLang === "tr" ? "Kopyalandı" : "Copied";
-        window.setTimeout(() => {
-          btn.textContent = currentLang === "tr" ? "Kopyala" : "Copy";
-        }, 1600);
+        if (copySeq.get(btn) !== seq) return;
+        setCopyFeedback(btn, "copied");
       } catch {
-        btn.textContent = prev;
+        if (copySeq.get(btn) !== seq) return;
+        setCopyFeedback(btn, "failed");
       }
     });
   }
@@ -578,7 +623,7 @@
       arch_kicker: "Process-isolated architecture",
       arch_title: "A crash in a RAW decoder can never take down your UI",
       arch_sub:
-        "The desktop window (omastudio-app, Qt 6 / QML with Rust via cxx-qt) and the engine (omastudio-engine, Rust) run as separate processes communicating via JSON lines and zero-copy DMA-BUF or sealed memfd rings.",
+        "The desktop window (`omastudio-app`, Qt 6 / QML with Rust via cxx-qt) and the engine (`omastudio-engine`, Rust) run as separate processes communicating via JSON lines and zero-copy DMA-BUF or sealed `memfd` rings.",
       pipe_1_t: "LibRaw 0.22",
       pipe_1_p: "Read-only RAW sensor unpack, black levels, camera matrix & Fujifilm/Hasselblad metadata.",
       pipe_2_t: "X-Trans & Bayer",
@@ -586,17 +631,18 @@
       pipe_3_t: "16-bit Point & Local",
       pipe_3_p: "Exposure, film simulation, curves, 3D LUTs, halo-aware striped local masks up to 150 MP.",
       pipe_4_t: "FP16 DMA-BUF",
-      pipe_4_p: "Explicit SYNC_FD zero-copy GPU import into Qt 6 RHI with automatic memfd fallback.",
+      pipe_4_p: "Explicit SYNC_FD zero-copy GPU import into Qt 6 RHI with automatic `memfd` fallback.",
       pipe_5_t: "LCMS2 & Encoders",
       pipe_5_p: "ICC gamut conversion, HDR10/HLG/Gain Map encoding to AVIF, JXL, HEIF, TIFF, EXR, JPEG.",
       arch_note_b: "Same engine everywhere:",
       arch_note_t:
-        "The exact binary driving interactive previews also powers omastudio CLI batch scripts, the Unix IPC socket, and the omastudio mcp server for AI coding and photo-culling agents.",
+        "The exact binary driving interactive previews also powers `omastudio` CLI batch scripts, the Unix IPC socket, and the `omastudio mcp` server for AI coding and photo-culling agents.",
       hw_kicker: "x86_64 & ARM64 Linux",
       hw_title: "Ready for modern desktops, Snapdragon laptops & NVIDIA N1X",
       hw_sub:
-        "Before Qt 6 initializes a Vulkan device, OmaStudio runs a dynamic libvulkan.so.1 pre-flight probe checking for hardware adapters and all five DMA-BUF/SYNC_FD extensions — guaranteeing crash-free startup and automatic 8 GiB VRAM tuning (96 MiB cap).",
-      hw_caption: "Supported Linux GPU compute & local ONNX Runtime AI matrix",
+        "Before Qt 6 initializes a Vulkan device, OmaStudio runs a dynamic `libvulkan.so.1` pre-flight probe checking for hardware adapters and all five DMA-BUF/SYNC_FD extensions — guaranteeing crash-free startup and automatic 8 GiB VRAM tuning (`96 MiB` cap).",
+      hw_caption:
+        "Supported Linux GPU compute & local ONNX Runtime AI matrix (scroll horizontally or vertically if needed)",
       hw_col1: "Hardware platform",
       hw_col2: "Vulkan compute driver",
       hw_col3: "Local AI masks (ONNX Runtime)",
@@ -606,43 +652,43 @@
         "Follows Omarchy theme tokens, font scaling, Hyprland window corners, regional date/time formats, and all 50 interface languages live without restarting.",
       oma_1_t: "Symlink-free 50-language Bar Plugin",
       oma_1_p:
-        "Installs as an atomic managed directory validated by omarchy-plugin-validate with live Commons.Translations across all 50 Omarchy languages and hot-reload.",
+        "Installs as an atomic managed directory validated by `omarchy-plugin-validate` with live `Commons.Translations` across all 50 Omarchy languages and hot-reload.",
       oma_2_t: "Themed Papercraft SVG Icon",
       oma_2_p:
-        "A 512×512 Papercraft template wired to Omarchy 4.6's {{ icon_* }} palette tokens so launcher, dock, and titlebar icons follow your active theme.",
+        "A 512×512 Papercraft template wired to Omarchy 4.6's `{{ icon_* }}` palette tokens so launcher, dock, and titlebar icons follow your active theme.",
       oma_3_t: "Omarchy Local Models, Tailscale & Shared Skill",
       oma_3_p:
-        "Discovers running omarchy models locally or across paired Tailscale nodes, honors multi-account Claude/Codex/Grok wrappers, and installs a single canonical skill into ~/.agents/skills/omastudio.",
+        "Discovers running `omarchy models` locally or across paired Tailscale nodes, honors multi-account Claude/Codex/Grok wrappers, and installs a single canonical skill into `~/.agents/skills/omastudio`.",
       oma_4_t: "Glassy Windows Color-Accuracy Override",
       oma_4_p:
-        'Keep OmaStudio strictly opaque and unblurred when Glassy mode is active by appending this rule at the bottom of ~/.config/hypr/hyprland.lua AFTER require("default.hypr.toggles").',
+        'Keep OmaStudio strictly opaque and unblurred when Glassy mode is active by appending this rule at the bottom of `~/.config/hypr/hyprland.lua` **after** `require("default.hypr.toggles")`.',
       inst_kicker: "Get started in seconds",
       inst_title: "Install OmaStudio 3.4",
       inst_sub:
-        "Signed, provenance-attested release archives for both x86_64 and aarch64, native Arch PKGBUILD, or reproducible source builds.",
+        "Signed, provenance-attested release archives for both `x86_64` and `aarch64`, native Arch `PKGBUILD`, or reproducible source builds.",
       tab_pkg: "Arch / PKGBUILD",
       tab_archive: "Release Archive (x86_64 & ARM64)",
       tab_source: "Build from Source",
       panel_pkg_p:
         "Installs the desktop app, Rust engine, ICC profiles, 50-language bar plugin, Papercraft icon template, agent skill, and Fujifilm USB PTP udev rule.",
       panel_archive_p:
-        "Download the prebuilt archive matching your CPU architecture from GitHub Releases and verify its SHA-256 checksum against checksums.txt.",
+        "Download the prebuilt archive matching your CPU architecture from GitHub Releases and verify its SHA-256 checksum against `checksums.txt`.",
       panel_source_p:
-        "Requires Rust 1.100+ (pinned in rust-toolchain.toml), clang, mold, libraw>=0.22, lcms2, sqlite, and qt6-base/declarative/wayland/svg/tools.",
+        "Requires Rust 1.100+ (pinned in `rust-toolchain.toml`), `clang`, `mold`, `libraw>=0.22`, `lcms2`, `sqlite`, and `qt6-base/declarative/wayland/svg/tools`.",
       faq_kicker: "Questions & details",
       faq_title: "Built with Linux discipline",
       faq_1_q: "Does OmaStudio ever modify my original RAW files?",
       faq_1_a:
-        "Never. RAW files are always opened read-only. Every edit, mask, version (A–D), and snapshot is written atomically with mode 0600 to a <photo>.omastudio sidecar, and you can import or export standard XMP sidecars for Lightroom, Capture One, darktable, and digiKam.",
+        "Never. RAW files are always opened read-only. Every edit, mask, version (A–D), and snapshot is written atomically with mode `0600` to a `<photo>.omastudio` sidecar, and you can import or export standard XMP sidecars for Lightroom, Capture One, darktable, and digiKam.",
       faq_2_q: "How does OmaStudio work with qtengine 0.2.4, Folio, and Omaview?",
       faq_2_a:
-        "OmaStudio locks Qt Quick Controls to the Basic style at both environment and C++ startup so qtengine's Fusion quick style never breaks custom QML controls — while keeping QT_QPA_PLATFORMTHEME intact so native file dialogs open through xdgdesktopportal into Folio, and background export notifications let you jump straight into Omaview or Folio.",
+        "OmaStudio locks Qt Quick Controls to the `Basic` style at both environment and C++ startup so `qtengine`'s Fusion quick style never breaks custom QML controls — while keeping `QT_QPA_PLATFORMTHEME` intact so native file dialogs open through `xdgdesktopportal` into Folio, and background export notifications let you jump straight into Omaview or Folio.",
       faq_3_q: "Which languages and regional formats are supported?",
       faq_3_a:
-        "The interface and bar plugin ship in all 50 Omarchy v4.6 languages — including Serbian Cyrillic, European and Brazilian Portuguese, and full right-to-left (RTL) layouts for Arabic, Hebrew, Persian, and Urdu — while live-following Setup > Region > Formats (51-omarchy-region). Full user guides and architecture docs are translated into 30 languages.",
+        "The interface and bar plugin ship in all 50 Omarchy v4.6 languages — including Serbian Cyrillic, European and Brazilian Portuguese, and full right-to-left (RTL) layouts for Arabic, Hebrew, Persian, and Urdu — while live-following `Setup > Region > Formats` (`51-omarchy-region`). Full user guides and architecture docs are translated into 30 languages.",
       faq_4_q: "How is OmaStudio hardened against untrusted files and credentials?",
       faq_4_a:
-        "Every parser enforces strict size caps and is covered by standalone cargo-fuzz targets; files reject symbolic links with O_NOFOLLOW and O_NONBLOCK; external encoders run in isolated process groups with bounded timeouts; and API keys stay in the system keyring or are passed over stdin — never on command lines.",
+        "Every parser enforces strict size caps and is covered by standalone `cargo-fuzz` targets; files reject symbolic links with `O_NOFOLLOW` and `O_NONBLOCK`; external encoders run in isolated process groups with bounded timeouts; and API keys stay in the system keyring or are passed over stdin — never on command lines.",
       footer_copy: "MIT License © 2026 Ozan Özdil · Independent open source software for Omarchy Linux.",
       foot_rel: "Releases",
       foot_docs: "Documentation (30 langs)",
@@ -724,7 +770,7 @@
       arch_kicker: "Süreç yalıtımlı mimari",
       arch_title: "RAW çözücüdeki bir hata arayüzü asla düşüremez",
       arch_sub:
-        "Masaüstü penceresi (omastudio-app, cxx-qt ile Rust destekli Qt 6 / QML) ve motor (omastudio-engine, Rust) ayrı süreçler olarak çalışır; JSON satırları ve sıfır kopyalı DMA-BUF veya mühürlü memfd halkalarıyla haberleşir.",
+        "Masaüstü penceresi (`omastudio-app`, cxx-qt ile Rust destekli Qt 6 / QML) ve motor (`omastudio-engine`, Rust) ayrı süreçler olarak çalışır; JSON satırları ve sıfır kopyalı DMA-BUF veya mühürlü `memfd` halkalarıyla haberleşir.",
       pipe_1_t: "LibRaw 0.22",
       pipe_1_p: "Salt-okunur RAW sensör açma, siyah seviyeler, kamera matrisi ve Fujifilm/Hasselblad üstverisi.",
       pipe_2_t: "X-Trans & Bayer",
@@ -732,17 +778,18 @@
       pipe_3_t: "16-bit Nokta & Yerel",
       pipe_3_p: "Pozlama, film simülasyonu, eğriler, 3D LUT ve 150 MP'ye kadar satır-şeritli yerel maskeler.",
       pipe_4_t: "FP16 DMA-BUF",
-      pipe_4_p: "Otomatik memfd yedeğiyle Qt 6 RHI içine açık SYNC_FD sıfır kopyalı GPU aktarımı.",
+      pipe_4_p: "Otomatik `memfd` yedeğiyle Qt 6 RHI içine açık SYNC_FD sıfır kopyalı GPU aktarımı.",
       pipe_5_t: "LCMS2 & Kodlayıcılar",
       pipe_5_p: "ICC gamut dönüşümü, AVIF, JXL, HEIF, TIFF, EXR ve JPEG için HDR10/HLG/Gain Map kodlama.",
       arch_note_b: "Her yerde aynı motor:",
       arch_note_t:
-        "Etkileşimli önizlemeleri üreten aynı ikili dosya, omastudio CLI betiklerine, Unix IPC soketine ve yapay zekâ ajanları için omastudio mcp sunucusuna da güç verir.",
+        "Etkileşimli önizlemeleri üreten aynı ikili dosya, `omastudio` CLI betiklerine, Unix IPC soketine ve yapay zekâ ajanları için `omastudio mcp` sunucusuna da güç verir.",
       hw_kicker: "x86_64 ve ARM64 LINUX",
       hw_title: "Modern masaüstleri, Snapdragon dizüstüler ve NVIDIA N1X için hazır",
       hw_sub:
-        "Qt 6 bir Vulkan aygıtı açmadan önce OmaStudio dinamik libvulkan.so.1 ön-denetimiyle donanım bağdaştırıcısını ve 5 DMA-BUF/SYNC_FD uzantısını doğrular; çökmesiz açılış ve 8 GiB cihazlarda otomatik 96 MiB VRAM sınırı sunar.",
-      hw_caption: "Desteklenen Linux GPU hesaplama ve yerel ONNX Runtime yapay zekâ matrisi",
+        "Qt 6 bir Vulkan aygıtı açmadan önce OmaStudio dinamik `libvulkan.so.1` ön-denetimiyle donanım bağdaştırıcısını ve 5 DMA-BUF/SYNC_FD uzantısını doğrular; çökmesiz açılış ve 8 GiB cihazlarda otomatik `96 MiB` VRAM sınırı sunar.",
+      hw_caption:
+        "Desteklenen Linux GPU hesaplama ve yerel ONNX Runtime yapay zekâ matrisi (gerekirse yatay veya dikey kaydırın)",
       hw_col1: "Donanım platformu",
       hw_col2: "Vulkan hesaplama sürücüsü",
       hw_col3: "Yerel yapay zekâ maskeleri (ONNX Runtime)",
@@ -752,43 +799,43 @@
         "Omarchy tema belirteçlerini, yazı tipi ölçeğini, Hyprland pencere köşelerini, bölgesel tarih/saat biçimlerini ve 50 arayüz dilinin tamamını yeniden başlatmadan canlı izler.",
       oma_1_t: "Sembolik Bağlantısız 50 Dilli Çubuk Eklentisi",
       oma_1_p:
-        "omarchy-plugin-validate ile doğrulanan atomik yönetilen dizin olarak kurulur; 50 Omarchy dilinde canlı Commons.Translations ve anında yeniden yükleme sunar.",
+        "`omarchy-plugin-validate` ile doğrulanan atomik yönetilen dizin olarak kurulur; 50 Omarchy dilinde canlı `Commons.Translations` ve anında yeniden yükleme sunar.",
       oma_2_t: "Temalı Papercraft SVG İkon",
       oma_2_p:
-        "Omarchy 4.6'nın {{ icon_* }} palet belirteçlerine bağlı 512×512 Papercraft şablonu sayesinde başlatıcı, dock ve başlık çubuğu ikonları aktif temanızı izler.",
+        "Omarchy 4.6'nın `{{ icon_* }}` palet belirteçlerine bağlı 512×512 Papercraft şablonu sayesinde başlatıcı, dock ve başlık çubuğu ikonları aktif temanızı izler.",
       oma_3_t: "Omarchy Yerel Modelleri, Tailscale ve Ortak Beceri",
       oma_3_p:
-        "Yerel veya eşleşmiş Tailscale cihazlardaki omarchy models servislerini algılar, çoklu hesap Claude/Codex/Grok sarmalayıcılarını destekler ve tek kanonik beceriyi ~/.agents/skills/omastudio altına kurar.",
+        "Yerel veya eşleşmiş Tailscale cihazlardaki `omarchy models` servislerini algılar, çoklu hesap Claude/Codex/Grok sarmalayıcılarını destekler ve tek kanonik beceriyi `~/.agents/skills/omastudio` altına kurar.",
       oma_4_t: "Glassy Pencereler Renk Doğruluğu Kuralı",
       oma_4_p:
-        'Glassy modu açıkken OmaStudio\'yu tamamen opak ve bulanıklıksız tutmak için bu kuralı ~/.config/hypr/hyprland.lua dosyasının en altına, require("default.hypr.toggles") satırından SONRA ekleyin.',
+        'Glassy modu açıkken OmaStudio\'yu tamamen opak ve bulanıklıksız tutmak için bu kuralı `~/.config/hypr/hyprland.lua` dosyasının en altına, `require("default.hypr.toggles")` satırından **SONRA** ekleyin.',
       inst_kicker: "Saniyeler içinde kurun",
       inst_title: "OmaStudio 3.4 Kurulumu",
       inst_sub:
-        "Hem x86_64 hem aarch64 için kaynak-kanıtlı (attested) sürüm arşivleri, yerel Arch PKGBUILD veya kaynaktan tekrarlanabilir derleme.",
+        "Hem `x86_64` hem `aarch64` için kaynak-kanıtlı (attested) sürüm arşivleri, yerel Arch `PKGBUILD` veya kaynaktan tekrarlanabilir derleme.",
       tab_pkg: "Arch / PKGBUILD",
       tab_archive: "Sürüm Arşivi (x86_64 & ARM64)",
       tab_source: "Kaynaktan Derle",
       panel_pkg_p:
         "Masaüstü uygulamasını, Rust motorunu, ICC profillerini, 50 dilli çubuk eklentisini, Papercraft ikon şablonunu, ajan becerisini ve Fujifilm USB PTP udev kuralını kurar.",
       panel_archive_p:
-        "İşlemci mimarinize uygun hazır arşivi GitHub Releases sayfasından indirin ve SHA-256 özetini checksums.txt ile doğrulayın.",
+        "İşlemci mimarinize uygun hazır arşivi GitHub Releases sayfasından indirin ve SHA-256 özetini `checksums.txt` ile doğrulayın.",
       panel_source_p:
-        "Rust 1.100+ (rust-toolchain.toml), clang, mold, libraw>=0.22, lcms2, sqlite ve qt6-base/declarative/wayland/svg/tools paketleri gerekir.",
+        "Rust 1.100+ (`rust-toolchain.toml`), `clang`, `mold`, `libraw>=0.22`, `lcms2`, `sqlite` ve `qt6-base/declarative/wayland/svg/tools` paketleri gerekir.",
       faq_kicker: "Sorular ve ayrıntılar",
       faq_title: "Linux disipliniyle geliştirildi",
       faq_1_q: "OmaStudio orijinal RAW dosyalarımı hiç değiştirir mi?",
       faq_1_a:
-        "Asla. RAW dosyaları her zaman salt-okunur açılır. Tüm düzenlemeler, maskeler, A–D sürümleri ve anlık görüntüler 0600 izniyle atomik olarak <fotoğraf>.omastudio yan dosyasına yazılır; Lightroom, Capture One, darktable ve digiKam için standart XMP içe/dışa aktarımı desteklenir.",
+        "Asla. RAW dosyaları her zaman salt-okunur açılır. Tüm düzenlemeler, maskeler, A–D sürümleri ve anlık görüntüler `0600` izniyle atomik olarak `<fotoğraf>.omastudio` yan dosyasına yazılır; Lightroom, Capture One, darktable ve digiKam için standart XMP içe/dışa aktarımı desteklenir.",
       faq_2_q: "OmaStudio, qtengine 0.2.4, Folio ve Omaview ile nasıl çalışır?",
       faq_2_a:
-        "OmaStudio, Qt Quick Controls stilini hem ortam değişkeni hem de C++ açılışında Basic olarak kilitler; böylece qtengine'in Fusion stili özel QML kontrollerini bozmaz. Aynı anda QT_QPA_PLATFORMTHEME korunduğu için dosya iletişim kutuları xdgdesktopportal üzerinden Folio ile açılır ve dışa aktarma bildirimleri doğrudan Omaview veya Folio'ya götürür.",
+        "OmaStudio, Qt Quick Controls stilini hem ortam değişkeni hem de C++ açılışında `Basic` olarak kilitler; böylece `qtengine`'in Fusion stili özel QML kontrollerini bozmaz. Aynı anda `QT_QPA_PLATFORMTHEME` korunduğu için dosya iletişim kutuları `xdgdesktopportal` üzerinden Folio ile açılır ve dışa aktarma bildirimleri doğrudan Omaview veya Folio'ya götürür.",
       faq_3_q: "Hangi diller ve bölge biçimleri destekleniyor?",
       faq_3_a:
-        "Arayüz ve çubuk eklentisi Omarchy v4.6'daki 50 dilin tamamıyla gelir (Sırpça Kiril, Avrupa ve Brezilya Portekizcesi ile Arapça, İbranice, Farsça ve Urduca için tam sağdan sola RTL düzeni dahil) ve Setup > Region > Formats (51-omarchy-region) ayarını canlı izler. Kapsamlı kullanım kılavuzları ve mimari belgeleri 30 dilde sunulur.",
+        "Arayüz ve çubuk eklentisi Omarchy v4.6'daki 50 dilin tamamıyla gelir (Sırpça Kiril, Avrupa ve Brezilya Portekizcesi ile Arapça, İbranice, Farsça ve Urduca için tam sağdan sola RTL düzeni dahil) ve `Setup > Region > Formats` (`51-omarchy-region`) ayarını canlı izler. Kapsamlı kullanım kılavuzları ve mimari belgeleri 30 dilde sunulur.",
       faq_4_q: "Güvenilmeyen dosyalara ve kimlik bilgilerine karşı nasıl korunuyor?",
       faq_4_a:
-        "Her ayrıştırıcı katı boyut sınırları uygular ve bağımsız cargo-fuzz hedefleriyle test edilir; dosya okumaları O_NOFOLLOW ve O_NONBLOCK ile sembolik bağlantıları reddeder; harici kodlayıcılar zaman aşımı sınırlı ayrı süreç gruplarında çalışır; API anahtarları sistem anahtarlığında kalır ve asla komut satırından geçirilmez.",
+        "Her ayrıştırıcı katı boyut sınırları uygular ve bağımsız `cargo-fuzz` hedefleriyle test edilir; dosya okumaları `O_NOFOLLOW` ve `O_NONBLOCK` ile sembolik bağlantıları reddeder; harici kodlayıcılar zaman aşımı sınırlı ayrı süreç gruplarında çalışır; API anahtarları sistem anahtarlığında kalır ve asla komut satırından geçirilmez.",
       footer_copy: "MIT Lisansı © 2026 Ozan Özdil · Omarchy Linux için bağımsız açık kaynak yazılım.",
       foot_rel: "Sürümler",
       foot_docs: "Belgeler (30 dil)",
@@ -799,6 +846,49 @@
   const langToggle = document.getElementById("lang-toggle");
   const hwTable = document.getElementById("hw-table");
 
+  const renderInlineRichText = (el, text) => {
+    if (!text.includes("`") && !text.includes("**")) {
+      el.textContent = text;
+      return;
+    }
+    const nodes = [];
+    let i = 0;
+    let buf = "";
+    const flushText = () => {
+      if (buf) {
+        nodes.push(document.createTextNode(buf));
+        buf = "";
+      }
+    };
+    while (i < text.length) {
+      if (text[i] === "`") {
+        const end = text.indexOf("`", i + 1);
+        if (end > i + 1) {
+          flushText();
+          const code = document.createElement("code");
+          code.textContent = text.slice(i + 1, end);
+          nodes.push(code);
+          i = end + 1;
+          continue;
+        }
+      } else if (text[i] === "*" && text[i + 1] === "*") {
+        const end = text.indexOf("**", i + 2);
+        if (end > i + 2) {
+          flushText();
+          const strong = document.createElement("strong");
+          strong.textContent = text.slice(i + 2, end);
+          nodes.push(strong);
+          i = end + 2;
+          continue;
+        }
+      }
+      buf += text[i];
+      i += 1;
+    }
+    flushText();
+    el.replaceChildren(...nodes);
+  };
+
   const applyLang = (lang) => {
     currentLang = lang === "tr" ? "tr" : "en";
     const dict = COPY[currentLang];
@@ -806,10 +896,13 @@
 
     for (const el of document.querySelectorAll("[data-i18n]")) {
       const key = el.getAttribute("data-i18n");
-      if (dict[key]) el.textContent = dict[key];
+      if (key && Object.hasOwn(dict, key)) {
+        renderInlineRichText(el, dict[key]);
+      }
     }
-    for (const btn of document.querySelectorAll("[data-copy]")) {
-      btn.textContent = currentLang === "tr" ? "Kopyala" : "Copy";
+    for (const btn of copyButtons) {
+      copySeq.set(btn, (copySeq.get(btn) || 0) + 1);
+      setCopyFeedback(btn, "idle");
     }
 
     if (hwTable) {

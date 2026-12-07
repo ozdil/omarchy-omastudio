@@ -18,7 +18,7 @@ jobs:
   analyze:
     name: CodeQL Security Scan
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     permissions:
       actions: read
       contents: read
@@ -32,29 +32,47 @@ jobs:
       - name: Initialize CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
-          # The Rust engine, application, workflows, and Python tools are analysed from source
-          languages: actions, rust, python
+          # The Rust engine, application, workflows, Python tools, and showcase site JS are analysed from source
+          languages: actions, rust, python, javascript-typescript
           build-mode: none
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
 
   analyze-c:
-    name: CodeQL C Shim Scan (libraw_shim.c)
+    name: CodeQL C/C++ Scan (libraw shim & Qt RHI)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       actions: read
       contents: read
       security-events: write
+    # Digest-pinned Arch Linux base-devel image matching CI/Release (Qt 6.12+ private RHI headers & LibRaw >= 0.22)
+    container: archlinux:base-devel@sha256:25f10772416c8021a1a6bbdc2598c76b71645cc405335b52c02d13bdf37059a3
+    env:
+      # Keep generated cxx-qt/Cargo artifacts outside $GITHUB_WORKSPACE so CodeQL focuses on repository sources
+      CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
     steps:
+      - name: Install build and Qt6 dependencies
+        run: >
+          pacman -Syu --noconfirm --needed
+          base-devel clang git gzip lcms2 libraw mold pkgconf sqlite
+          qt6-base qt6-declarative qt6-shadertools qt6-tools rustup
+          tar vulkan-headers zstd
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install LibRaw headers
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libraw-dev pkg-config clang
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: Pre-warm Cargo dependencies
+        run: |
+          cargo build --locked --workspace
+          cargo clean -p omastudio-engine -p omastudio-app
+          rm -rf "$CARGO_TARGET_DIR"/debug/build/omastudio-{engine,app} "$CARGO_TARGET_DIR"/debug/build/omastudio-{engine,app}-*
 
       - name: Initialize CodeQL (C/C++)
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
@@ -62,10 +80,15 @@ jobs:
           languages: c-cpp
           build-mode: manual
 
-      - name: Compile LibRaw C shim
+      - name: Compile C/C++ sources for CodeQL
         run: |
+          cargo build --locked --workspace
+          test -n "$(find "$CARGO_TARGET_DIR/debug/build" \( -path '*/omastudio-engine/*/out/libomaraw_shim.a' -o -path '*/omastudio-engine-*/out/libomaraw_shim.a' \) -print -quit)"
+          test -n "$(find "$CARGO_TARGET_DIR/debug/build" \( -path '*/omastudio-app/*/out/shaders/viewport_rhi.vert.qsb' -o -path '*/omastudio-app-*/out/shaders/viewport_rhi.vert.qsb' \) -print -quit)"
+          # Also compile the Qt < 6.7 fallback stub (skipped by app/build.rs when Qt >= 6.7 QRhi is active)
           # shellcheck disable=SC2046
-          clang -c -I src/raw src/raw/libraw_shim.c -o "$RUNNER_TEMP/libraw_shim.o" $(pkg-config --cflags libraw_r)
+          c++ -c -std=c++17 -fPIC -I app/cpp app/cpp/viewport_rhi_stub.cpp \
+            -o "$RUNNER_TEMP/viewport_rhi_stub.o" $(pkg-config --cflags Qt6Quick Qt6Qml)
 
       - name: Perform CodeQL Analysis (C/C++)
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5

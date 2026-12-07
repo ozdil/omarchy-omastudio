@@ -1,0 +1,969 @@
+"""Audit regression tests for M4 Desktop App & QML findings (O-02, O-03, O-06,
+O-13/O-14, O-19, O-20, D-17, D-18, D-21, D-23).
+"""
+
+from __future__ import annotations
+
+import ast
+import importlib.util
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote, unquote, urlparse
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+QML_DIR = REPO_ROOT / "app" / "qml"
+PREVIEW_PY = REPO_ROOT / "tools" / "i18n" / "preview.py"
+
+
+def _snake_to_camel(name: str) -> str:
+    parts = name.split("_")
+    return parts[0] + "".join(p.capitalize() for p in parts[1:])
+
+
+def _extract_js_function_body(src: str, header_regex: str) -> str:
+    match = re.search(header_regex, src)
+    assert match is not None, f"Pattern not found: {header_regex}"
+    brace_start = src.index("{", match.end() - 1)
+    depth = 0
+    in_str: str | None = None
+    i = brace_start
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        if in_str is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+        elif ch == "/" and i + 1 < n and src[i + 1] == "/":
+            nl = src.find("\n", i + 2)
+            i = n if nl == -1 else nl + 1
+            continue
+        elif ch == "/" and i + 1 < n and src[i + 1] == "*":
+            end = src.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            continue
+        elif ch == "/" and i > brace_start and src[i - 1] in "(,=:[!&|?;\n ":
+            # JS regex literal like /'/g
+            j = i + 1
+            while j < n and src[j] != "\n":
+                if src[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if src[j] == "/":
+                    i = j + 1
+                    break
+                j += 1
+            else:
+                i += 1
+            continue
+        else:
+            if ch in ("'", '"'):
+                in_str = ch
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return src[match.start() : i + 1]
+        i += 1
+    raise AssertionError(f"Unclosed block for pattern: {header_regex}")
+
+
+def _extract_rust_block(src: str, header_regex: str) -> str:
+    match = re.search(header_regex, src)
+    assert match is not None, f"Pattern not found: {header_regex}"
+    brace_start = src.index("{", match.end() - 1)
+    depth = 0
+    in_str = False
+    i = brace_start
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        if in_str:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+        elif ch == "/" and i + 1 < n and src[i + 1] == "/":
+            nl = src.find("\n", i + 2)
+            i = n if nl == -1 else nl + 1
+            continue
+        elif ch == "/" and i + 1 < n and src[i + 1] == "*":
+            end = src.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            continue
+        elif ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[match.start() : i + 1]
+        i += 1
+    raise AssertionError(f"Unclosed Rust block for pattern: {header_regex}")
+
+
+def _run_node(script: str) -> Any:
+    proc = subprocess.run(
+        ["node", "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(f"node exited {proc.returncode}:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+    return json.loads(proc.stdout)
+
+
+def _extract_rust_qml_type(rs_path: Path) -> tuple[str, bool, set[str], set[str], set[str]]:
+    """Extract (qml_name, is_singleton, properties, signals, invokables) from a cxx-qt bridge file."""
+    src = rs_path.read_text(encoding="utf-8")
+    bridge_match = re.search(r'extern\s+"RustQt"\s*\{', src)
+    assert bridge_match is not None, f'extern "RustQt" not found in {rs_path}'
+    block = _extract_rust_block(src[bridge_match.start() :], r'extern\s+"RustQt"\s*\{')
+
+    qml_elem = re.search(r'#\[qml_element(?:\s*=\s*"([^"]+)")?\]', block)
+    assert qml_elem is not None, f"#[qml_element] not found in {rs_path}"
+    type_match = re.search(r"\btype\s+([A-Za-z0-9_]+)\s*=", block)
+    assert type_match is not None, f"type binding not found in {rs_path}"
+    qml_name = qml_elem.group(1) or type_match.group(1)
+    is_singleton = "#[qml_singleton]" in block
+
+    properties: set[str] = set()
+    signals: set[str] = set()
+    for m in re.finditer(r"#\[qproperty\(([^)]+)\)\]", block):
+        parts = [p.strip() for p in m.group(1).split(",")]
+        prop_camel = _snake_to_camel(parts[1])
+        properties.add(prop_camel)
+        flags = set(parts[2:])
+        # Either explicit NOTIFY or default READ/WRITE/NOTIFY (e.g. Process properties).
+        if "CONSTANT" not in flags and ("NOTIFY" in flags or len(parts) == 2):
+            signals.add(f"{prop_camel}Changed")
+
+    for m in re.finditer(r"#\[qsignal\]\s*(?:///[^\n]*\n\s*)*fn\s+([a-z0-9_]+)\s*\(", block):
+        signals.add(_snake_to_camel(m.group(1)))
+
+    invokables: set[str] = set()
+    for m in re.finditer(r"#\[qinvokable\]\s*(?:///[^\n]*\n\s*)*fn\s+([a-z0-9_]+)\s*\(", block):
+        invokables.add(_snake_to_camel(m.group(1)))
+
+    return qml_name, is_singleton, properties, signals, invokables
+
+
+def _extract_cpp_qml_type(header_path: Path) -> tuple[str, str, set[str], set[str], set[str]]:
+    """Extract (class_name, base_class, properties, signals, invokables) from a Qt header."""
+    src = header_path.read_text(encoding="utf-8")
+    cls_match = re.search(r"class\s+([A-Za-z0-9_]+)\s*:\s*public\s+([A-Za-z0-9_]+)", src)
+    assert cls_match is not None, f"class declaration not found in {header_path}"
+    cls_name, base_name = cls_match.group(1), cls_match.group(2)
+
+    properties = set(re.findall(r"Q_PROPERTY\([^)]*?\s+([A-Za-z0-9_]+)\s+READ\b", src))
+    invokables = set(re.findall(r"Q_INVOKABLE\s+[A-Za-z0-9_:<>\s*&]+?\b([A-Za-z0-9_]+)\s*\(", src))
+
+    sig_match = re.search(r"signals\s*:(.*?)(?:\b(?:public|protected|private)\s*:|\};)", src, re.DOTALL)
+    assert sig_match is not None, f"signals: section not found in {header_path}"
+    signals = set(re.findall(r"\bvoid\s+([A-Za-z0-9_]+)\s*\(", sig_match.group(1)))
+
+    return cls_name, base_name, properties, signals, invokables
+
+
+def _extract_preview_py_classes(py_path: Path) -> dict[str, dict[str, Any]]:
+    tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+    result: dict[str, dict[str, Any]] = {}
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef):
+            continue
+        decorators = [
+            d.id if isinstance(d, ast.Name) else (d.func.id if isinstance(d, ast.Call) and isinstance(d.func, ast.Name) else "")
+            for d in node.decorator_list
+        ]
+        bases = [b.id for b in node.bases if isinstance(b, ast.Name)]
+        properties: set[str] = set()
+        signals: set[str] = set()
+        slots: set[str] = set()
+        for stmt in node.body:
+            if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Call):
+                fn = stmt.value.func
+                fn_name = fn.id if isinstance(fn, ast.Name) else ""
+                for tgt in stmt.targets:
+                    if isinstance(tgt, ast.Name):
+                        if fn_name == "Property":
+                            properties.add(tgt.id)
+                        elif fn_name == "Signal":
+                            signals.add(tgt.id)
+            elif isinstance(stmt, ast.FunctionDef):
+                for dec in stmt.decorator_list:
+                    dec_name = (
+                        dec.func.id
+                        if isinstance(dec, ast.Call) and isinstance(dec.func, ast.Name)
+                        else (dec.id if isinstance(dec, ast.Name) else "")
+                    )
+                    if dec_name == "Property":
+                        properties.add(stmt.name)
+                    elif dec_name == "Slot":
+                        slots.add(stmt.name)
+        result[node.name] = {
+            "decorators": set(decorators),
+            "bases": bases,
+            "properties": properties,
+            "signals": signals,
+            "slots": slots,
+        }
+    return result
+
+
+def _load_preview_module_with_fake_pyside6() -> tuple[Any, list[Any]]:
+    """Load tools/i18n/preview.py in-memory using a minimal fake PySide6 without touching disk."""
+    scheduled_callbacks: list[Any] = []
+
+    class _BoundSignal:
+        def __init__(self, name: str, owner: Any) -> None:
+            self._name = name
+            self._owner = owner
+            self.calls: list[tuple[Any, ...]] = []
+
+        def emit(self, *args: Any) -> None:
+            self.calls.append(args)
+
+    class _FakeSignal:
+        def __init__(self, *types_: Any) -> None:
+            self._types = types_
+            self._name = ""
+
+        def __set_name__(self, _owner: Any, name: str) -> None:
+            self._name = name
+
+        def __get__(self, obj: Any, _objtype: Any = None) -> Any:
+            if obj is None:
+                return self
+            bag = obj.__dict__.setdefault("_signals", {})
+            if self._name not in bag:
+                bag[self._name] = _BoundSignal(self._name, obj)
+            return bag[self._name]
+
+    def _fake_property(*args: Any, **kwargs: Any) -> Any:
+        # Supports both `@Property(type, ...)` decorator and `x = Property(type, fget, fset, ...)`
+        if len(args) >= 2 and callable(args[1]):
+            fget = args[1]
+            fset = args[2] if len(args) >= 3 and callable(args[2]) else None
+            return property(fget, fset)
+
+        def _decorator(fn: Any) -> Any:
+            return property(fn)
+
+        return _decorator
+
+    def _fake_slot(*_args: Any, **_kwargs: Any) -> Any:
+        def _decorator(fn: Any) -> Any:
+            return fn
+
+        return _decorator
+
+    class _FakeQObject:
+        def __init__(self, parent: Any = None) -> None:
+            self._parent = parent
+
+    class _FakeQQuickItem(_FakeQObject):
+        pass
+
+    class _FakeQQuickWindow(_FakeQObject):
+        @staticmethod
+        def grabWindow(_win: Any) -> Any:
+            raise RuntimeError("unused in unit test")
+
+    class _FakeQTimer:
+        @staticmethod
+        def singleShot(_ms: int, cb: Any) -> None:
+            scheduled_callbacks.append(cb)
+
+    class _FakeQUrl:
+        _scheme: str
+        _host: str
+        _path: str
+        _valid: bool
+
+        def __init__(self, raw: str | _FakeQUrl = "") -> None:
+            if isinstance(raw, _FakeQUrl):
+                self._scheme = raw._scheme
+                self._host = raw._host
+                self._path = raw._path
+                self._valid = raw._valid
+                return
+            if not raw:
+                self._scheme = ""
+                self._host = ""
+                self._path = ""
+                self._valid = False
+                return
+            parsed = urlparse(raw)
+            self._scheme = parsed.scheme
+            self._host = parsed.hostname or ""
+            self._path = unquote(parsed.path)
+            self._valid = bool(parsed.scheme)
+
+        @classmethod
+        def fromLocalFile(cls, path: str) -> _FakeQUrl:
+            u = cls()
+            u._scheme = "file"
+            u._host = ""
+            u._path = path
+            u._valid = bool(path)
+            return u
+
+        def isValid(self) -> bool:
+            return self._valid
+
+        def isLocalFile(self) -> bool:
+            return self._scheme == "file"
+
+        def host(self) -> str:
+            return self._host
+
+        def setHost(self, h: str) -> None:
+            self._host = h
+
+        def toLocalFile(self) -> str:
+            if not self.isLocalFile():
+                return ""
+            if self._host:
+                return f"//{self._host}{self._path}"
+            return self._path
+
+        def toEncoded(self) -> bytes:
+            if not self._valid:
+                return b""
+            enc_path = quote(self._path, safe="/-._~!$&'()*+,;=:@")
+            return f"{self._scheme}://{self._host}{enc_path}".encode("ascii")
+
+    class _FakeQGuiApplication:
+        def __init__(self, _argv: Any) -> None:
+            pass
+
+        def exec(self) -> int:
+            return 0
+
+        def quit(self) -> None:
+            pass
+
+    class _FakeQQmlApplicationEngine:
+        def load(self, _path: str) -> None:
+            pass
+
+        def rootObjects(self) -> list[Any]:
+            return []
+
+        def setUiLanguage(self, _code: str) -> None:
+            pass
+
+    pyside6 = types.ModuleType("PySide6")
+    qtcore = types.ModuleType("PySide6.QtCore")
+    qtgui = types.ModuleType("PySide6.QtGui")
+    qtqml = types.ModuleType("PySide6.QtQml")
+    qtquick = types.ModuleType("PySide6.QtQuick")
+
+    qtcore.Property = _fake_property  # type: ignore[attr-defined]
+    qtcore.QObject = _FakeQObject  # type: ignore[attr-defined]
+    qtcore.QTimer = _FakeQTimer  # type: ignore[attr-defined]
+    qtcore.QUrl = _FakeQUrl  # type: ignore[attr-defined]
+    qtcore.Signal = _FakeSignal  # type: ignore[attr-defined]
+    qtcore.Slot = _fake_slot  # type: ignore[attr-defined]
+
+    qtgui.QGuiApplication = _FakeQGuiApplication  # type: ignore[attr-defined]
+
+    qtqml.QmlElement = lambda cls: cls  # type: ignore[attr-defined]
+    qtqml.QmlSingleton = lambda cls: cls  # type: ignore[attr-defined]
+    qtqml.QQmlApplicationEngine = _FakeQQmlApplicationEngine  # type: ignore[attr-defined]
+
+    qtquick.QQuickItem = _FakeQQuickItem  # type: ignore[attr-defined]
+    qtquick.QQuickWindow = _FakeQQuickWindow  # type: ignore[attr-defined]
+
+    fake_modules = {
+        "PySide6": pyside6,
+        "PySide6.QtCore": qtcore,
+        "PySide6.QtGui": qtgui,
+        "PySide6.QtQml": qtqml,
+        "PySide6.QtQuick": qtquick,
+    }
+    saved = {k: sys.modules.get(k) for k in fake_modules}
+    old_dont_write = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        sys.modules.update(fake_modules)
+        spec = importlib.util.spec_from_file_location("omastudio_preview_under_test", PREVIEW_PY)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod, scheduled_callbacks
+    finally:
+        sys.dont_write_bytecode = old_dont_write
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+
+
+class M4AppQmlAuditTests(unittest.TestCase):
+    def test_o02_main_qml_uses_host_save_screenshot(self) -> None:
+        main_qml = (QML_DIR / "Main.qml").read_text(encoding="utf-8")
+        self.assertIn("Host.validateScreenshotPath(path)", main_qml)
+        self.assertIn("Host.saveScreenshot(out, r)", main_qml)
+        for qml in sorted(QML_DIR.glob("*.qml")):
+            self.assertNotIn(
+                ".saveToFile(",
+                qml.read_text(encoding="utf-8"),
+                f"Direct Qt saveToFile() must not be used in {qml.name}",
+            )
+
+    def test_o03_tooltip_dual_layer_and_i18n_parity(self) -> None:
+        theme_src = (QML_DIR / "Theme.qml").read_text(encoding="utf-8")
+        self.assertIn("property bool plainTextTooltips: false", theme_src)
+        esc_fn = _extract_js_function_body(theme_src, r"function\s+escapeHtml\s*\([^)]*\)\s*\{")
+        safe_fn = _extract_js_function_body(theme_src, r"function\s+safeToolTip\s*\([^)]*\)\s*\{")
+        for line in (esc_fn + "\n" + safe_fn).splitlines():
+            if re.search(r"\breturn\s", line):
+                self.assertNotRegex(
+                    line,
+                    r"""["']""",
+                    f"return line in Theme.qml must have zero string literals for i18n check.py: {line}",
+                )
+
+        # Live Node execution of extracted escapeHtml & safeToolTip
+        node_script = (
+            "const root = { plainTextTooltips: false };\n"
+            + esc_fn
+            + "\n"
+            + safe_fn
+            + "\n"
+            + "root.escapeHtml = escapeHtml;\n"
+            + "const payload = '<img src=\"https://x\"> & \\'b\\'';\n"
+            + "const escaped = safeToolTip(payload);\n"
+            + "root.plainTextTooltips = true;\n"
+            + "const plain = safeToolTip(payload);\n"
+            + "console.log(JSON.stringify({\n"
+            + "  escaped, plain,\n"
+            + "  nul: safeToolTip(null),\n"
+            + "  undef: safeToolTip(undefined)\n"
+            + "}));\n"
+        )
+        res = _run_node(node_script)
+        self.assertEqual(res["escaped"], "&lt;img src=&quot;https://x&quot;&gt; &amp; &#39;b&#39;")
+        self.assertEqual(res["plain"], '<img src="https://x"> & \'b\'')
+        self.assertEqual(res["nul"], "")
+        self.assertEqual(res["undef"], "")
+
+        # Layer 1 in MainWindow.qml
+        mw_src = (QML_DIR / "MainWindow.qml").read_text(encoding="utf-8")
+        self.assertIn("var tt = ToolTip.toolTip;", mw_src)
+        self.assertIn("ci.textFormat = Text.PlainText;", mw_src)
+        self.assertIn("Theme.plainTextTooltips = (ci.textFormat === Text.PlainText);", mw_src)
+
+        # Exhaustive scan of all ToolTip.text bindings across all QML files
+        dynamic_files_expected = {
+            "ExportDialog.qml": 3,
+            "TopBar.qml": 1,
+            "PanelSection.qml": 1,
+            "CloudDialog.qml": 1,
+            "OmaButton.qml": 1,
+            "HistoryPanel.qml": 1,
+        }
+        static_files_expected = {
+            "AboutDialog.qml": 1,
+            "ExportDialog.qml": 1,
+            "RightInspector.qml": 1,
+            "ScopesView.qml": 2,
+            "TopBar.qml": 1,
+            "FilmSimulationPanel.qml": 1,
+            "AiChatPanel.qml": 1,
+        }
+        safe_counts: dict[str, int] = {}
+        static_counts: dict[str, int] = {}
+        for qml in sorted(QML_DIR.glob("*.qml")):
+            for line in qml.read_text(encoding="utf-8").splitlines():
+                m = re.search(r"ToolTip\.text\s*:\s*(.+)", line)
+                if not m:
+                    continue
+                rhs = m.group(1).strip()
+                if rhs.startswith("Theme.safeToolTip("):
+                    safe_counts[qml.name] = safe_counts.get(qml.name, 0) + 1
+                else:
+                    # Must be strictly static qsTr literal or static hardcoded array item
+                    self.assertTrue(
+                        rhs.startswith("qsTr(") or rhs in ("modelData.tip", "modelData.desc"),
+                        f"Unwrapped dynamic ToolTip.text in {qml.name}: {rhs}",
+                    )
+                    static_counts[qml.name] = static_counts.get(qml.name, 0) + 1
+
+        self.assertEqual(safe_counts, dynamic_files_expected)
+        self.assertEqual(static_counts, static_files_expected)
+
+        # Confirm i18n check passes 707 strings x 50 languages with 0 errors
+        check = subprocess.run(
+            [sys.executable, "-B", str(REPO_ROOT / "tools" / "i18n" / "check.py")],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(check.returncode, 0, f"i18n check failed:\n{check.stdout}\n{check.stderr}")
+        self.assertIn("707 strings, 50 languages", check.stdout)
+
+    def test_o06_ai_assist_local_first_priority(self) -> None:
+        src = (QML_DIR / "AiAssistPanel.qml").read_text(encoding="utf-8")
+        status_block = _extract_js_function_body(src, r"readonly\s+property\s+string\s+statusText\s*:\s*\{")
+        self.assertEqual(status_block.count('qsTr("%1 (automatic)")'), 1)
+
+        # Strip property header so Node can execute the body inside a function
+        body = status_block[status_block.index("{") :]
+        node_script = (
+            "function qsTr(s) { return { arg(x) { return s.replace('%1', String(x)); }, toString() { return s; } }; }\n"
+            + "function evalStatus(providers) {\n"
+            + "  const root = { choice: {}, omarchyAgent: '', providers, providerName: x => x, agentLabel: x => x };\n"
+            + f"  const fn = () => {body};\n"
+            + "  return String(fn());\n"
+            + "}\n"
+            + "console.log(JSON.stringify({\n"
+            + "  localWins: evalStatus([\n"
+            + "    { name: 'Anthropic', local: false, ready: true },\n"
+            + "    { name: 'Ollama', local: true, ready: true }\n"
+            + "  ]),\n"
+            + "  cloudFallback: evalStatus([\n"
+            + "    { name: 'Anthropic', local: false, ready: true },\n"
+            + "    { name: 'Ollama', local: true, ready: false }\n"
+            + "  ]),\n"
+            + "  undefLocal: evalStatus([\n"
+            + "    { name: 'Custom', ready: true }\n"
+            + "  ]),\n"
+            + "  empty: evalStatus([])\n"
+            + "}));\n"
+        )
+        res = _run_node(node_script)
+        self.assertEqual(res["localWins"], "Ollama (automatic)")
+        self.assertEqual(res["cloudFallback"], "Anthropic (automatic)")
+        self.assertEqual(res["undefLocal"], "Custom (automatic)")
+        self.assertEqual(res["empty"], "No provider set up")
+
+    def test_o13_o14_all_21_qml_cli_callers_use_dd_and_m3_parity(self) -> None:
+        mw = (QML_DIR / "MainWindow.qml").read_text(encoding="utf-8")
+        ai = (QML_DIR / "AiAssistPanel.qml").read_text(encoding="utf-8")
+        fuji = (QML_DIR / "FujiPanel.qml").read_text(encoding="utf-8")
+        layers = (QML_DIR / "LayersPanel.qml").read_text(encoding="utf-8")
+
+        # All 10 positional sites in MainWindow.qml
+        self.assertIn('root.fujiPanel.run("read", ["fuji-recipe", "--", p])', mw)
+        self.assertIn('[root.resolveEnginePath(), "xmp", "import", "--", root.activePhotoPath]', mw)
+        self.assertIn('var cmd = [root.resolveEnginePath(), "xmp", "export", "--recipe", "-"];', mw)
+        self.assertIn('cmd.push("--", root.activePhotoPath);', mw)
+        self.assertIn('[root.resolveEnginePath(), "cloud", "list", "--", account, path]', mw)
+        self.assertIn('[root.resolveEnginePath(), "cloud", "fetch", "--", next.account, next.remote]', mw)
+        self.assertIn('[root.resolveEnginePath(), "cloud", "upload", "--", root.cloudUploadAccount, file]', mw)
+        self.assertIn('[root.resolveEnginePath(), "scan", "--", dir]', mw)
+        self.assertRegex(
+            mw,
+            r'exportProc\.command\s*=\s*\[\s*root\.resolveEnginePath\(\),\s*"export",\s*"--recipe",\s*"-",\s*"--options",\s*optsJson,\s*"--",\s*root\.activePhotoPath\s*\]',
+        )
+        self.assertIn('var cmd = [root.resolveEnginePath(), "cloud", "connect"];', mw)
+        self.assertIn('cmd.push("--", provider);', mw)
+        self.assertIn('[root.resolveEnginePath(), "cloud", "disconnect", "--", acct]', mw)
+
+        # Valued-flag-only catalog query must NOT insert "--"
+        self.assertIn('[root.resolveEnginePath(), "catalog", "query", "--search", q]', mw)
+        # notifyDesktop omarchy-notification-send must NOT have "--" (preserves E2E t2_c07)
+        notify_fn = _extract_js_function_body(mw, r"function\s+notifyDesktop\s*\([^)]*\)\s*\{")
+        self.assertIn("omarchy-notification-send", notify_fn)
+        self.assertNotRegex(notify_fn, r'"omarchy-notification-send"[^;\n]*"--"')
+
+        # All 4 positional sites in AiAssistPanel.qml
+        self.assertRegex(
+            ai,
+            r'editProc\.command\s*=\s*\[root\.enginePath,\s*"ai",\s*"edit",\s*"--prompt",\s*promptInput\.text,\s*"--recipe",\s*"-",\s*"--",\s*root\.activePhotoPath\]',
+        )
+        self.assertIn('[root.enginePath, "ai", "use", "--", "omarchy"]', ai)
+        self.assertIn('[root.enginePath, "ai", "key", "--", root.setupProvider]', ai)
+        self.assertIn('var cmd = [root.enginePath, "ai", "use", "--", root.setupProvider];', ai)
+
+        # 1 positional site in LayersPanel.qml
+        self.assertIn('[root.enginePath, "ai-mask", "--kind", kind, "--", root.activePhotoPath]', layers)
+
+        # All 6 positional sites in FujiPanel.qml
+        self.assertIn('root.run("import", ["fuji-recipe", "save", "--", p])', fuji)
+        self.assertIn('root.run("read", ["fuji-recipe", "--", root.activePhotoPath])', fuji)
+        self.assertIn('root.run("save", ["fuji-recipe", "save", "--", root.activePhotoPath])', fuji)
+        self.assertIn('var args = ["fuji-camera", "convert"];', fuji)
+        self.assertIn('args.push("--", root.activePhotoPath);', fuji)
+        self.assertIn('root.run("write", ["fuji-camera", "write-preset", "--", String(root.targetSlot), root.selectedRecipePath])', fuji)
+        self.assertIn('root.run("shift", ["fuji-pixel-shift", "--"].concat(root.shiftFrames))', fuji)
+
+        # Exhaustive check: zero other .qml files invoke engine subcommands with positional args
+        engine_cmd_files: set[str] = set()
+        for qml in sorted(QML_DIR.glob("*.qml")):
+            txt = qml.read_text(encoding="utf-8")
+            if re.search(r"(?:enginePath|resolveEnginePath)\b[^\n;]*(?:\.command\s*=|command\s*:)|(?:\.command\s*=|command\s*:)\s*\[[^\]]*(?:enginePath|resolveEnginePath)", txt):
+                engine_cmd_files.add(qml.name)
+        self.assertEqual(
+            engine_cmd_files,
+            {"AboutDialog.qml", "AiAssistPanel.qml", "FujiPanel.qml", "LayersPanel.qml", "MainWindow.qml"},
+        )
+
+        # Live M3 engine CLI parity checks when target/debug/omastudio-engine exists
+        engine_bin = REPO_ROOT / "target" / "debug" / "omastudio-engine"
+        if engine_bin.is_file():
+            for argv in [
+                ["scan", "--", "--nonexistent"],
+                ["xmp", "import", "--", "--nonexistent.raf"],
+                ["fuji-recipe", "--", "--nonexistent.raf"],
+                ["cloud", "list", "--", "nonexistent", "--Archive"],
+            ]:
+                proc = subprocess.run(
+                    [str(engine_bin), *argv],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                combined = proc.stdout + proc.stderr
+                self.assertNotIn(
+                    "Unknown option",
+                    combined,
+                    f"M3 CLI rejected '--' positional args for {argv}: {combined}",
+                )
+
+    def test_o19_list_proc_generation_gating_and_disconnect_queue(self) -> None:
+        mw = (QML_DIR / "MainWindow.qml").read_text(encoding="utf-8")
+        self.assertIn("property int listRequestGen: 0", mw)
+        self.assertIn("property int cloudListRequestGen: 0", mw)
+        self.assertIn("property var cloudDisconnectQueue: []", mw)
+
+        load_cat = _extract_js_function_body(mw, r"function\s+loadStudioCatalog\s*\([^)]*\)\s*\{")
+        self.assertLess(load_cat.index("listProc.running = false;"), load_cat.index("listProc.requestGen = ++root.listRequestGen;"))
+        self.assertLess(load_cat.index("listProc.requestGen = ++root.listRequestGen;"), load_cat.index("listProc.running = true;"))
+
+        scan_fn = _extract_js_function_body(mw, r"function\s+scanLocalFolder\s*\([^)]*\)\s*\{")
+        self.assertLess(scan_fn.index("listProc.running = false;"), scan_fn.index("listProc.requestGen = ++root.listRequestGen;"))
+        self.assertLess(scan_fn.index("listProc.requestGen = ++root.listRequestGen;"), scan_fn.index("listProc.running = true;"))
+
+        list_proc = _extract_js_function_body(mw, r"Process\s*\{\s*id:\s*listProc\b")
+        self.assertIn("property int requestGen: 0", list_proc)
+        self.assertLess(
+            list_proc.index("if (listProc.requestGen !== root.listRequestGen) return;"),
+            list_proc.index("root.isListingFolder = false;"),
+        )
+
+        open_cloud = _extract_js_function_body(mw, r"function\s+openCloudFolder\s*\([^)]*\)\s*\{")
+        self.assertIn("listProc.running = false;", open_cloud)
+        self.assertIn("root.listRequestGen++;", open_cloud)
+        self.assertLess(
+            open_cloud.index("cloudListProc.requestGen = ++root.cloudListRequestGen;"),
+            open_cloud.index("cloudListProc.running = true;"),
+        )
+
+        leave_cloud = _extract_js_function_body(mw, r"function\s+leaveCloud\s*\([^)]*\)\s*\{")
+        self.assertIn("root.cloudListRequestGen++;", leave_cloud)
+
+        cloud_list_proc = _extract_js_function_body(mw, r"Process\s*\{\s*id:\s*cloudListProc\b")
+        self.assertIn("property int requestGen: 0", cloud_list_proc)
+        self.assertLess(
+            cloud_list_proc.index("if (cloudListProc.requestGen !== root.cloudListRequestGen) return;"),
+            cloud_list_proc.index("root.isListingFolder = false;"),
+        )
+
+        disc_fn = _extract_js_function_body(mw, r"function\s+disconnectCloudAccount\s*\([^)]*\)\s*\{")
+        self.assertIn("cloudDisconnectProc.activeAccount === acct", disc_fn)
+        self.assertIn("root.cloudDisconnectQueue.indexOf(acct) >= 0", disc_fn)
+        self.assertIn("root.disconnectNextCloudAccount()", disc_fn)
+
+        next_fn = _extract_js_function_body(mw, r"function\s+disconnectNextCloudAccount\s*\([^)]*\)\s*\{")
+        self.assertIn("root.refreshCloud();", next_fn)
+        self.assertIn("cloudDisconnectProc.activeAccount = acct;", next_fn)
+
+        disc_proc = _extract_js_function_body(mw, r"Process\s*\{\s*id:\s*cloudDisconnectProc\b")
+        self.assertIn('property string activeAccount: ""', disc_proc)
+        self.assertIn("root.disconnectNextCloudAccount();", disc_proc)
+
+    def test_o20_center_workspace_folder_drop_uses_open_local_folder(self) -> None:
+        cw = (QML_DIR / "CenterWorkspace.qml").read_text(encoding="utf-8")
+        drop_handler = _extract_js_function_body(cw, r"onFolderDropped\s*:\s*function\s*\([^)]*\)\s*\{")
+        self.assertIn("centerColumn.host.openLocalFolder(folderPath);", drop_handler)
+        self.assertNotIn("scanLocalFolder(", drop_handler)
+
+        mw = (QML_DIR / "MainWindow.qml").read_text(encoding="utf-8")
+        open_local = _extract_js_function_body(mw, r"function\s+openLocalFolder\s*\([^)]*\)\s*\{")
+        self.assertIn("root.leaveCloud();", open_local)
+        self.assertIn("filmstripBar.isCatalogMode = false;", open_local)
+
+    def test_d17_d18_zero_raw_file_url_concat_and_safe_watermark(self) -> None:
+        for qml in sorted(QML_DIR.glob("*.qml")):
+            txt = qml.read_text(encoding="utf-8")
+            self.assertNotRegex(
+                txt,
+                r'"file://"\s*\+',
+                f'Raw "file://" + concatenation must not exist in {qml.name}',
+            )
+
+        viewport = (QML_DIR / "Viewport.qml").read_text(encoding="utf-8")
+        on_dropped = _extract_js_function_body(viewport, r"onDropped\s*:\s*function\s*\([^)]*\)\s*\{")
+        self.assertIn("var path = Host.localPath(drop.urls[0]);", on_dropped)
+        self.assertNotIn("decodeURIComponent", on_dropped)
+        self.assertNotIn('"file://"', on_dropped)
+
+        for name in ("WatermarkOverlay.qml", "Filmstrip.qml", "Viewport.qml", "Navigator.qml", "MainWindow.qml"):
+            txt = (QML_DIR / name).read_text(encoding="utf-8")
+            self.assertIn("import OmaStudio.Host", txt, f"{name} must import OmaStudio.Host")
+            self.assertIn("Host.localFileUrl(", txt, f"{name} must call Host.localFileUrl()")
+
+        wm = (QML_DIR / "WatermarkOverlay.qml").read_text(encoding="utf-8")
+        logo_block = _extract_js_function_body(wm, r"Image\s*\{\s*id:\s*logoImage\b")
+        self.assertIn("root.shown", logo_block)
+        self.assertIn('source: logoImage.visible ? Host.localFileUrl(root.logoPath) : ""', logo_block)
+        self.assertIn("sourceSize: Qt.size(512, 512)", logo_block)
+        self.assertIn("asynchronous: true", logo_block)
+
+    def test_d21_qml_micro_fixes(self) -> None:
+        curve = (QML_DIR / "CurveEditor.qml").read_text(encoding="utf-8")
+        tangents_fn = _extract_js_function_body(curve, r"function\s+tangents\s*\([^)]*\)\s*\{")
+        value_at_fn = _extract_js_function_body(curve, r"function\s+valueAt\s*\([^)]*\)\s*\{")
+        self.assertIn("dx > 1e-6", tangents_fn)
+        self.assertIn("!(h > 1e-6)", value_at_fn)
+        self.assertIn("isFinite(y)", value_at_fn)
+
+        curve_res = _run_node(
+            tangents_fn
+            + "\n"
+            + value_at_fn
+            + "\n"
+            + "const dup = [[0, 0], [0.5, 0.2], [0.5, 0.8], [1, 1]];\n"
+            + "const mDup = tangents(dup);\n"
+            + "const rev = [[0, 0], [0.6, 0.7], [0.4, 0.3], [1, 1]];\n"
+            + "const mRev = tangents(rev);\n"
+            + "console.log(JSON.stringify({\n"
+            + "  mDupFinite: mDup.every(Number.isFinite),\n"
+            + "  vDup: valueAt(dup, mDup, 0.5),\n"
+            + "  vRev: valueAt(rev, mRev, 0.5),\n"
+            + "  vNan: valueAt([[0, 0], [1, 1]], [NaN, NaN], 0.5)\n"
+            + "}));\n"
+        )
+        self.assertTrue(curve_res["mDupFinite"])
+        self.assertTrue(0.0 <= curve_res["vDup"] <= 1.0)
+        self.assertTrue(0.0 <= curve_res["vRev"] <= 1.0)
+        self.assertEqual(curve_res["vNan"], 0)
+
+        main_qml = (QML_DIR / "Main.qml").read_text(encoding="utf-8")
+        lut_match = re.search(r'case\s+"applyLut"\s*:(.*?)return\s+"OK";', main_qml, re.DOTALL)
+        assert lut_match is not None
+        lut_block = lut_match.group(1)
+        self.assertIn("isFinite(rawLut)", lut_block)
+        lut_res = _run_node(
+            "function str(v) { return (v === undefined || v === null) ? '' : String(v); }\n"
+            + "function testLut(a) {\n"
+            + "  const mainWin = { requestRender() {} };\n"
+            + lut_block
+            + "\n  return mainWin.activeLutIntensity;\n"
+            + "}\n"
+            + "console.log(JSON.stringify({\n"
+            + "  inf: testLut(['x', Infinity]),\n"
+            + "  neg: testLut(['x', -0.5]),\n"
+            + "  high: testLut(['x', 2.5]),\n"
+            + "  empty: testLut(['x', '']),\n"
+            + "  nan: testLut(['x', 'abc']),\n"
+            + "  half: testLut(['x', 0.5]),\n"
+            + "  zero: testLut(['x', 0])\n"
+            + "}));\n"
+        )
+        self.assertEqual(lut_res, {"inf": 1, "neg": 0, "high": 1, "empty": 1, "nan": 1, "half": 0.5, "zero": 0})
+
+        cloud = (QML_DIR / "CloudDialog.qml").read_text(encoding="utf-8")
+        self.assertIn("visible: /^https?:\\/\\//i.test(root.signInUrl)", cloud)
+        self.assertIn("onClicked: if (/^https?:\\/\\//i.test(root.signInUrl)) Qt.openUrlExternally(root.signInUrl)", cloud)
+
+        ai = (QML_DIR / "AiAssistPanel.qml").read_text(encoding="utf-8")
+        self.assertIn("(p.models || []).join(\", \")", ai)
+
+        for path in list((REPO_ROOT / "app").rglob("*")) + list((REPO_ROOT / "tests" / "e2e").rglob("*.py")):
+            if path.is_file() and path.suffix in (".qml", ".rs", ".py", ".h", ".cpp"):
+                self.assertNotIn(
+                    "currentRenderPath",
+                    path.read_text(encoding="utf-8"),
+                    f"Dead property currentRenderPath still referenced in {path}",
+                )
+
+        wm_cfg = (QML_DIR / "WatermarkConfig.qml").read_text(encoding="utf-8")
+        self.assertNotIn("wl-paste", wm_cfg)
+        self.assertIn("Host.clipboardTextBounded", wm_cfg)
+
+    def test_d23_preview_py_full_6_type_ast_parity_and_runtime(self) -> None:
+        # 1. Executable permission bit
+        mode = PREVIEW_PY.stat().st_mode
+        self.assertEqual(mode & 0o111, 0o111, "tools/i18n/preview.py must be executable (chmod +x)")
+
+        # 2. Full 6-type AST parity against Rust cxx-qt bridges + C++ viewport_rhi_item.h
+        py_classes = _extract_preview_py_classes(PREVIEW_PY)
+        rust_sources = [
+            REPO_ROOT / "app" / "src" / "host.rs",
+            REPO_ROOT / "app" / "src" / "hyprland.rs",
+            REPO_ROOT / "app" / "src" / "process.rs",
+            REPO_ROOT / "app" / "src" / "watched_file.rs",
+            REPO_ROOT / "app" / "src" / "history.rs",
+        ]
+        seen_types: set[str] = set()
+        for rs_path in rust_sources:
+            qml_name, is_singleton, props, sigs, invs = _extract_rust_qml_type(rs_path)
+            seen_types.add(qml_name)
+            self.assertIn(qml_name, py_classes, f"{qml_name} missing from preview.py")
+            info = py_classes[qml_name]
+            self.assertIn("QmlElement", info["decorators"], f"{qml_name} missing @QmlElement")
+            if is_singleton:
+                self.assertIn("QmlSingleton", info["decorators"], f"{qml_name} missing @QmlSingleton")
+            self.assertEqual(props - info["properties"], set(), f"{qml_name} missing properties")
+            self.assertEqual(sigs - info["signals"], set(), f"{qml_name} missing signals")
+            self.assertEqual(invs - info["slots"], set(), f"{qml_name} missing slots")
+
+        cpp_name, _cpp_base, cpp_props, cpp_sigs, cpp_invs = _extract_cpp_qml_type(
+            REPO_ROOT / "app" / "cpp" / "viewport_rhi_item.h"
+        )
+        seen_types.add(cpp_name)
+        self.assertIn(cpp_name, py_classes)
+        rhi_info = py_classes[cpp_name]
+        self.assertIn("QmlElement", rhi_info["decorators"])
+        self.assertIn("QQuickItem", rhi_info["bases"], "OmaRhiViewport MUST inherit QQuickItem")
+        self.assertEqual(cpp_props - rhi_info["properties"], set())
+        self.assertEqual(cpp_sigs - rhi_info["signals"], set())
+        self.assertEqual(cpp_invs - rhi_info["slots"], set())
+        self.assertEqual(
+            seen_types,
+            {"Host", "HyprlandEvents", "Process", "WatchedFile", "HistoryController", "OmaRhiViewport"},
+        )
+
+        # Compatibility with tests/e2e/helpers.py::extract_python_class_qt_members
+        helpers_src = (REPO_ROOT / "tests" / "e2e" / "helpers.py").read_text(encoding="utf-8")
+        self.assertIn("def extract_python_class_qt_members", helpers_src)
+        for cls_name in seen_types:
+            self.assertIn(cls_name, py_classes)
+
+        # 3. Live in-memory runtime execution with fake PySide6
+        mod, scheduled = _load_preview_module_with_fake_pyside6()
+        with tempfile.TemporaryDirectory(prefix="omastudio_m4_preview_") as td:
+            tmp = Path(td)
+
+            # WatchedFile: regular, oversize (1 MiB + 1), FIFO (non-blocking), dir, invalid UTF-8
+            wf = mod.WatchedFile()
+            reg = tmp / "ok.txt"
+            reg.write_text("hello world", encoding="utf-8")
+            wf._path = str(reg)
+            wf.reload()
+            self.assertEqual(wf.text, "hello world")
+            self.assertEqual(len(wf.loaded.calls), 1)
+            self.assertEqual(len(wf.loadFailed.calls), 0)
+
+            big = tmp / "big.bin"
+            big.write_bytes(b"a" * ((1 << 20) + 1))
+            wf._path = str(big)
+            wf.reload()
+            self.assertEqual(len(wf.loadFailed.calls), 1)
+
+            fifo = tmp / "fifo"
+            os.mkfifo(fifo, 0o600)
+            wf._path = str(fifo)
+            wf.reload()
+            self.assertEqual(len(wf.loadFailed.calls), 2)
+
+            wf._path = str(tmp)
+            wf.reload()
+            self.assertEqual(len(wf.loadFailed.calls), 3)
+
+            bad_utf8 = tmp / "bad.bin"
+            bad_utf8.write_bytes(b"ok\xff\xfe!")
+            wf._path = str(bad_utf8)
+            wf.reload()
+            self.assertIn("\ufffd", wf.text)
+            self.assertEqual(len(wf.loaded.calls), 2)
+
+            # Host: localFileUrl & saveScreenshot
+            host = mod.Host()
+            special = tmp / "pic #1?a=b%20c.png"
+            special.write_bytes(b"png")
+            url = host.localFileUrl(str(special))
+            self.assertTrue(url.startswith("file:///"))
+            self.assertIn("%23", url)
+            self.assertIn("%3F", url)
+            self.assertIn("%2520", url)
+            self.assertEqual(host.localFileUrl(str(tmp)), "")
+            self.assertEqual(host.localFileUrl("relative/pic.png"), "")
+            self.assertEqual(host.localFileUrl(f"{tmp}/bad\x00.png"), "")
+            self.assertEqual(host.localFileUrl(str(fifo)), "")
+            self.assertFalse(host.saveScreenshot(str(special), None))
+
+            # OmaRhiViewport
+            vp = mod.OmaRhiViewport()
+            self.assertFalse(vp.available)
+            vp.presentFrame(1, 100, 100, 0)
+            self.assertEqual(len(vp.dmaBufFailed.calls), 1)
+
+            # Process generation cancellation on stop
+            proc = mod.Process()
+            proc.command = ["/bin/echo", "hi"]
+            scheduled.clear()
+            proc.running = True
+            self.assertTrue(proc.running)
+            self.assertEqual(len(scheduled), 1)
+            proc.running = False
+            scheduled[0]()  # stale singleShot must be ignored
+            self.assertEqual(len(proc.finished.calls), 0)
+
+            # main() rejects invalid language codes with exit code 2 BEFORE creating out dir
+            out_dir = tmp / "should_not_exist"
+            old_argv = sys.argv
+            try:
+                for bad_code in ("../evil", "bogus", ""):
+                    sys.argv = ["preview.py", str(out_dir), bad_code]
+                    err_buf = io.StringIO()
+                    with redirect_stderr(err_buf):
+                        rc = mod.main()
+                    self.assertEqual(rc, 2, f"Expected exit 2 for invalid lang {bad_code!r}")
+                    self.assertFalse(out_dir.exists(), f"out dir must not be created for invalid lang {bad_code!r}")
+            finally:
+                sys.argv = old_argv
+
+        # 4. ruff & mypy clean checks on preview.py
+        ruff = subprocess.run(
+            ["ruff", "check", "--no-cache", str(PREVIEW_PY)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(ruff.returncode, 0, f"ruff failed on preview.py:\n{ruff.stdout}\n{ruff.stderr}")
+
+        mypy = subprocess.run(
+            ["mypy", "--ignore-missing-imports", "--cache-dir=/dev/null", str(PREVIEW_PY)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(mypy.returncode, 0, f"mypy failed on preview.py:\n{mypy.stdout}\n{mypy.stderr}")
+
+    def test_m6a05_viewport_rhi_pipeline_early_return_handles_resync_gen(self) -> None:
+        cpp_src = (REPO_ROOT / "app" / "cpp" / "viewport_rhi_item.cpp").read_text(encoding="utf-8")
+        early_return = _extract_js_function_body(
+            cpp_src,
+            r"if\s*\(\s*!m_rhi\s*\|\|\s*!m_pipeline\s*\|\|\s*!m_srb\s*\|\|\s*!m_ubo\s*\)\s*\{",
+        )
+        self.assertIn("if (m_pendingGen > 0)", early_return)
+        self.assertIn("} else if (m_resyncGen > 0) {", early_return)
+        self.assertIn("const qint64 resyncGen = m_resyncGen;", early_return)
+        self.assertIn("m_resyncGen = 0;", early_return)
+        self.assertIn("postImportResult(resyncGen, false, 0, 0, 0);", early_return)
+
+
+if __name__ == "__main__":
+    unittest.main()

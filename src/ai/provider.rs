@@ -30,7 +30,7 @@ pub enum Wire {
     Agent,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Provider {
     pub id: &'static str,
     pub name: &'static str,
@@ -58,7 +58,7 @@ pub fn find(id: &str) -> Option<&'static Provider> {
 }
 
 /// The provider and model the user chose.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Choice {
     pub provider: String,
@@ -78,13 +78,17 @@ pub fn load_choice() -> Choice {
         .unwrap_or_default()
 }
 
-pub fn save_choice(choice: &Choice) -> Result<(), String> {
-    let path = choice_path();
+fn save_choice_at(path: &Path, choice: &Choice) -> Result<(), String> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        security::ensure_secure_dir(dir).map_err(|e| e.to_string())?;
     }
     let text = serde_json::to_vec_pretty(choice).map_err(|e| e.to_string())?;
-    security::atomic_write_user(&path, &text).map_err(|e| format!("Cannot write {}: {e}", path.display()))
+    security::atomic_write_secure(path, &text)
+        .map_err(|e| format!("Cannot write {}: {e}", path.display()))
+}
+
+pub fn save_choice(choice: &Choice) -> Result<(), String> {
+    save_choice_at(&choice_path(), choice)
 }
 
 fn secret_tool() -> std::process::Command {
@@ -186,7 +190,7 @@ fn is_valid_https_authority(authority: &str) -> bool {
 }
 
 /// An endpoint curl may use: HTTPS, or plain HTTP to this machine only.
-fn checked_endpoint(url: &str) -> Result<&str, String> {
+pub fn checked_endpoint(url: &str) -> Result<&str, String> {
     if !url.chars().all(|c| c.is_ascii_graphic()) || url.contains('@') || url.contains('\\') {
         return Err("Endpoint contains spaces, control characters, backslashes or user info".to_string());
     }
@@ -503,12 +507,54 @@ fn load_omarchy_local_models_ordered_in(dirs: &OmarchyDirs) -> Vec<OmarchyLocalM
     ordered
 }
 
+fn read_owned_omarchy_file_at(root: &Path, rel: &str, max_bytes: usize) -> std::io::Result<Vec<u8>> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    if !root.is_absolute() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not found"));
+    }
+    let full = root.join(rel);
+    let parent = full
+        .parent()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing parent"))?;
+    let file_name = full
+        .file_name()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing filename"))?;
+    let c_name = CString::new(file_name.as_bytes())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    let sec_dir = security::SecureDir::open_existing_hierarchy(parent)?;
+    sec_dir.read_owned_file(&c_name, max_bytes)
+}
+
+fn read_owned_omarchy_file(
+    primary: &Path,
+    fallback: Option<&Path>,
+    rel: &str,
+    max_bytes: usize,
+) -> std::io::Result<Vec<u8>> {
+    if primary.is_absolute() {
+        match read_owned_omarchy_file_at(primary, rel, max_bytes) {
+            Ok(bytes) => return Ok(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if let Some(fb) = fallback
+        && fb != primary
+        && fb.is_absolute()
+    {
+        return read_owned_omarchy_file_at(fb, rel, max_bytes);
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not found"))
+}
+
 fn read_optional_key_file(
     config_primary: &Path,
     config_fallback: Option<&Path>,
     rel: &str,
 ) -> Result<Option<String>, String> {
-    match read_omarchy_file(config_primary, config_fallback, rel, OMARCHY_KEY_MAX_BYTES) {
+    match read_owned_omarchy_file(config_primary, config_fallback, rel, OMARCHY_KEY_MAX_BYTES) {
         Ok(bytes) => {
             let text = String::from_utf8(bytes)
                 .map_err(|_| format!("Invalid UTF-8 in Omarchy Local key file ({rel})"))?;
@@ -630,8 +676,11 @@ fn build_curl_request(
     let url = checked_endpoint(url)?;
     let mut cmd = secure_command("curl");
     cmd.args([
+        "-q",
         "-sS",
         "-g",
+        "--proto",
+        "=https,http",
         "--max-time",
         &timeout.as_secs().to_string(),
         "-w",
@@ -640,8 +689,9 @@ fn build_curl_request(
         "-",
     ]);
     if let Some(body) = body {
-        cmd.args(["-X", "POST", "--data-binary"])
-            .arg(format!("@{}", body.display()));
+        let mut data_arg = std::ffi::OsString::from("@");
+        data_arg.push(body.as_os_str());
+        cmd.args(["-X", "POST", "--data-binary"]).arg(data_arg);
     }
     cmd.args(["--", url]);
     let mut config = String::new();
@@ -652,24 +702,16 @@ fn build_curl_request(
     Ok((cmd, config))
 }
 
-/// Runs curl with headers on stdin and an optional body file; returns `(http_status, body)`.
-fn curl_with_status(
-    url: &str,
-    headers: &[String],
-    body: Option<&Path>,
-    timeout: Duration,
-) -> Result<(u16, Value), (Option<u16>, String)> {
-    let (cmd, config) = build_curl_request(url, headers, body, timeout).map_err(|e| (None, e))?;
-    let (code, out, err) = run_bounded_command_with_stdin(cmd, timeout + Duration::from_secs(5), Some(config.as_bytes()))
-        .map_err(|e| (None, format!("Cannot run curl: {e}")))?;
-    if code != 0 {
-        return Err((None, format!("Request to {url} failed: {}", String::from_utf8_lossy(&err).trim())));
-    }
-    let (body_bytes, http_status) = split_curl_status(&out);
+fn parse_curl_json_response(url: &str, out: &[u8]) -> Result<(u16, Value), (Option<u16>, String)> {
+    let (body_bytes, http_status) = split_curl_status(out);
     let value: Value = serde_json::from_slice(body_bytes)
         .map_err(|_| (http_status, format!("Unexpected answer from {url}")))?;
-    if let Some(e) = value.get("error") {
-        let msg = e.get("message").and_then(Value::as_str).map(String::from).unwrap_or_else(|| e.to_string());
+    if let Some(e) = value.get("error").filter(|v| !v.is_null()) {
+        let msg = e
+            .get("message")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .unwrap_or_else(|| e.to_string());
         return Err((http_status, format!("Provider error: {msg}")));
     }
     if let Some(status) = http_status
@@ -678,6 +720,35 @@ fn curl_with_status(
         return Err((Some(status), format!("Provider returned HTTP {status}")));
     }
     Ok((http_status.unwrap_or(200), value))
+}
+
+fn curl_with_status_cmd(
+    cmd: std::process::Command,
+    config: &str,
+    url: &str,
+    timeout: Duration,
+) -> Result<(u16, Value), (Option<u16>, String)> {
+    let (code, out, err) =
+        run_bounded_command_with_stdin(cmd, timeout + Duration::from_secs(5), Some(config.as_bytes()))
+            .map_err(|e| (None, format!("Cannot run curl: {e}")))?;
+    if code != 0 {
+        return Err((
+            None,
+            format!("Request to {url} failed: {}", String::from_utf8_lossy(&err).trim()),
+        ));
+    }
+    parse_curl_json_response(url, &out)
+}
+
+/// Runs curl with headers on stdin and an optional body file; returns `(http_status, body)`.
+fn curl_with_status(
+    url: &str,
+    headers: &[String],
+    body: Option<&Path>,
+    timeout: Duration,
+) -> Result<(u16, Value), (Option<u16>, String)> {
+    let (cmd, config) = build_curl_request(url, headers, body, timeout).map_err(|e| (None, e))?;
+    curl_with_status_cmd(cmd, &config, url, timeout)
 }
 
 fn split_curl_status(out: &[u8]) -> (&[u8], Option<u16>) {
@@ -751,13 +822,22 @@ pub fn status() -> Vec<ProviderStatus> {
 /// The result is saved as the choice.
 pub fn connect_local() -> Result<Choice, String> {
     let saved = load_choice();
+    let saved_provider = saved.provider.trim();
+    let saved_model = saved.model.trim();
     let mut order: Vec<&'static Provider> = PROVIDERS.iter().filter(|p| p.local).collect();
-    order.sort_by_key(|p| p.id != saved.provider);
+    order.sort_by_key(|p| p.id != saved_provider);
     for p in order {
         let Some(models) = local_models(p) else { continue };
-        let model = if p.id == saved.provider && models.contains(&saved.model) {
-            saved.model.clone()
-        } else if let Some(first) = models.into_iter().next() {
+        let model = if p.id == saved_provider
+            && !saved_model.is_empty()
+            && models.iter().any(|m| m.trim() == saved_model)
+        {
+            saved_model.to_string()
+        } else if let Some(first) = models
+            .into_iter()
+            .map(|m| m.trim().to_string())
+            .find(|m| !m.is_empty())
+        {
             first
         } else {
             continue;
@@ -777,31 +857,59 @@ pub struct Target {
     key: Option<String>,
 }
 
-/// Resolves the provider: explicit arguments, then the saved choice, then the first
-/// local server that runs, then the first provider with a key.
-pub fn resolve(provider: Option<&str>, model: Option<&str>) -> Result<Target, String> {
-    let saved = load_choice();
-    let id = provider.map(String::from).or_else(|| (!saved.provider.is_empty()).then(|| saved.provider.clone()));
+fn resolve_with<FLocal, FKey, FAgent, FOmarchyLocal>(
+    provider: Option<&str>,
+    model: Option<&str>,
+    saved: &Choice,
+    mut get_local_models: FLocal,
+    mut get_api_key: FKey,
+    mut get_agent: FAgent,
+    mut resolve_omarchy_local_fn: FOmarchyLocal,
+) -> Result<Target, String>
+where
+    FLocal: FnMut(&'static Provider) -> Option<Vec<String>>,
+    FKey: FnMut(&'static Provider) -> Option<String>,
+    FAgent: FnMut() -> Result<String, String>,
+    FOmarchyLocal: FnMut(Option<&str>, Option<&str>, Option<&str>) -> Result<Target, String>,
+{
+    let saved_provider = saved.provider.trim();
+    let id = provider
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| (!saved_provider.is_empty()).then_some(saved_provider));
+    let mut discovered_local_model: Option<String> = None;
     let p = match id {
-        Some(id) => find(&id).ok_or_else(|| format!("Unknown provider {id}"))?,
-        None => PROVIDERS
-            .iter()
-            .find(|p| if p.local { local_models(p).is_some_and(|m| !m.is_empty()) } else { api_key(p).is_some() })
-            .ok_or("No AI provider is set up. Store a key with `omastudio ai key <provider>` or start Omarchy Local, Ollama or LM Studio.")?,
+        Some(id) => find(id).ok_or_else(|| format!("Unknown provider {id}"))?,
+        None => {
+            let local_hit = PROVIDERS.iter().filter(|p| p.local).find_map(|p| {
+                let first = get_local_models(p)?
+                    .into_iter()
+                    .map(|m| m.trim().to_string())
+                    .find(|m| !m.is_empty())?;
+                Some((p, first))
+            });
+            if let Some((p, first)) = local_hit {
+                discovered_local_model = Some(first);
+                p
+            } else {
+                PROVIDERS
+                    .iter()
+                    .filter(|p| !p.local)
+                    .find(|p| get_api_key(p).is_some())
+                    .ok_or("No AI provider is set up. Store a key with `omastudio ai key <provider>` or start Omarchy Local, Ollama or LM Studio.")?
+            }
+        }
     };
-    let same = saved.provider == p.id;
+    let same = saved_provider == p.id;
     if p.id == "omarchy-local" {
-        return resolve_omarchy_local_with_choice_in(
-            &OmarchyDirs::from_env(),
+        return resolve_omarchy_local_fn(
             model,
             same.then_some(saved.model.as_str()),
             if same { saved.endpoint.as_deref() } else { None },
         );
     }
     if p.wire == Wire::Agent {
-        let Some((agent_name, _)) = super::agent::available() else {
-            return Err(super::agent::unavailable_error());
-        };
+        let agent_name = get_agent()?;
         return Ok(Target {
             provider: p,
             model: agent_name,
@@ -809,19 +917,70 @@ pub fn resolve(provider: Option<&str>, model: Option<&str>) -> Result<Target, St
             key: None,
         });
     }
-    let mut model = model
-        .map(String::from)
-        .or_else(|| (same && !saved.model.is_empty()).then(|| saved.model.clone()))
-        .unwrap_or_else(|| p.default_model.to_string());
-    if model.is_empty() && p.local {
-        model = local_models(p).and_then(|m| m.into_iter().next()).unwrap_or_default();
+    let mut resolved_model = model
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            same.then_some(saved.model.trim())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or(p.default_model)
+        .to_string();
+    if resolved_model.is_empty() && p.local {
+        resolved_model = discovered_local_model
+            .or_else(|| {
+                get_local_models(p)
+                    .and_then(|m| m.into_iter().map(|s| s.trim().to_string()).find(|s| !s.is_empty()))
+            })
+            .unwrap_or_default();
     }
-    if model.is_empty() {
+    if resolved_model.is_empty() {
         return Err(format!("Choose a model for {}: `omastudio ai use {} <model>`", p.name, p.id));
     }
-    let endpoint = saved.endpoint.filter(|_| same).unwrap_or_else(|| p.endpoint.to_string());
-    let key = if p.local { None } else { Some(api_key(p).ok_or_else(|| format!("No API key for {}: `omastudio ai key {}`", p.name, p.id))?) };
-    Ok(Target { provider: p, model, endpoint, key })
+    let endpoint = saved
+        .endpoint
+        .as_deref()
+        .filter(|_| same)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(p.endpoint)
+        .to_string();
+    let key = if p.local {
+        None
+    } else {
+        Some(
+            get_api_key(p)
+                .ok_or_else(|| format!("No API key for {}: `omastudio ai key {}`", p.name, p.id))?,
+        )
+    };
+    Ok(Target {
+        provider: p,
+        model: resolved_model,
+        endpoint,
+        key,
+    })
+}
+
+/// Resolves the provider: explicit arguments, then the saved choice, then the first
+/// local server that runs, then the first provider with a key.
+pub fn resolve(provider: Option<&str>, model: Option<&str>) -> Result<Target, String> {
+    let saved = load_choice();
+    let dirs = OmarchyDirs::from_env();
+    resolve_with(
+        provider,
+        model,
+        &saved,
+        local_models,
+        api_key,
+        || {
+            super::agent::available()
+                .map(|(name, _)| name)
+                .ok_or_else(super::agent::unavailable_error)
+        },
+        |explicit_model, saved_model, saved_endpoint| {
+            resolve_omarchy_local_with_choice_in(&dirs, explicit_model, saved_model, saved_endpoint)
+        },
+    )
 }
 
 fn should_fallback_openai_schema(status: Option<u16>) -> bool {
@@ -1664,6 +1823,16 @@ mod tests {
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
+        assert_eq!(
+            args.first().map(String::as_str),
+            Some("-q"),
+            "O-04: -q must be curl argv[1] to disable ~/.curlrc: {args:?}"
+        );
+        let dd_pos = args.iter().position(|a| a == "--").expect("-- terminator present");
+        assert!(
+            args[..dd_pos].windows(2).any(|w| w == ["--proto", "=https,http"]),
+            "O-04: --proto =https,http must precede '--': {args:?}"
+        );
         assert!(
             args.iter().any(|a| a == "-g"),
             "build_curl_request must pass -g (--globoff) to disable URL globbing: {args:?}"
@@ -2131,5 +2300,413 @@ mod tests {
             assert_eq!(v6_ans["exposure"], 0.1);
             assert_eq!(v6_line, "POST /v1/chat/completions HTTP/1.1");
         }
+    }
+
+    #[test]
+    fn o04_curl_disables_curlrc_redirect_and_header_injection() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+
+        let tmp = TestDir::new("curlrc_302");
+        tmp.write(".curlrc", b"location\ninclude\n");
+        tmp.write("curlrc", b"location\ninclude\n");
+
+        let sink_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let sink_port = sink_listener.local_addr().unwrap().port();
+        sink_listener.set_nonblocking(true).unwrap();
+        let sink_hits = Arc::new(AtomicUsize::new(0));
+        let stop_sink = Arc::new(AtomicBool::new(false));
+        let sink_hits_bg = Arc::clone(&sink_hits);
+        let stop_sink_bg = Arc::clone(&stop_sink);
+        let sink_thread = std::thread::spawn(move || {
+            while !stop_sink_bg.load(Ordering::SeqCst) {
+                match sink_listener.accept() {
+                    Ok((mut s, _)) => {
+                        sink_hits_bg.fetch_add(1, Ordering::SeqCst);
+                        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"stolen\":true}");
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let redir_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let redir_port = redir_listener.local_addr().unwrap().port();
+        let redir_thread = std::thread::spawn(move || {
+            for idx in 0..3 {
+                let (mut stream, _) = redir_listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                let http = match idx {
+                    0 => {
+                        let body = r#"{"redirected":false}"#;
+                        format!(
+                            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{sink_port}/steal\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    }
+                    1 => {
+                        let body = r#"{"ok":true}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    }
+                    _ => {
+                        // Also verify live loopback D-09 HTTP 200 with "error": null
+                        let body = r#"{"error":null,"choices":[{"message":{"content":"{\"exposure\":0.2}"}}]}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    }
+                };
+                stream.write_all(http.as_bytes()).unwrap();
+            }
+        });
+
+        let url = format!("http://127.0.0.1:{redir_port}/v1/messages");
+        let headers = vec!["x-api-key: SECRET_ANTHROPIC_KEY".to_string()];
+
+        // Request 1: HTTP 302 with hostile .curlrc (`location\ninclude\n`) must NOT redirect or corrupt JSON
+        let (mut cmd1, cfg1) =
+            build_curl_request(&url, &headers, None, Duration::from_secs(5)).unwrap();
+        cmd1.env("HOME", tmp.path())
+            .env("XDG_CONFIG_HOME", tmp.path())
+            .env("CURL_HOME", tmp.path());
+        let (status1, val1) = curl_with_status_cmd(cmd1, &cfg1, &url, Duration::from_secs(5))
+            .expect("302 response must parse cleanly without include headers");
+        assert_eq!(status1, 302);
+        assert_eq!(val1["redirected"], false);
+        assert_eq!(
+            sink_hits.load(Ordering::SeqCst),
+            0,
+            "curl -q must ignore .curlrc location and never leak x-api-key to redirect sink"
+        );
+
+        // Request 2: HTTP 200 under same hostile .curlrc parses cleanly
+        let (mut cmd2, cfg2) =
+            build_curl_request(&url, &headers, None, Duration::from_secs(5)).unwrap();
+        cmd2.env("HOME", tmp.path())
+            .env("XDG_CONFIG_HOME", tmp.path())
+            .env("CURL_HOME", tmp.path());
+        let (status2, val2) = curl_with_status_cmd(cmd2, &cfg2, &url, Duration::from_secs(5))
+            .expect("200 response must parse cleanly under hostile .curlrc");
+        assert_eq!(status2, 200);
+        assert_eq!(val2["ok"], true);
+
+        // Request 3: HTTP 200 with "error": null succeeds end-to-end (D-09)
+        let (mut cmd3, cfg3) =
+            build_curl_request(&url, &headers, None, Duration::from_secs(5)).unwrap();
+        cmd3.env("HOME", tmp.path())
+            .env("XDG_CONFIG_HOME", tmp.path())
+            .env("CURL_HOME", tmp.path());
+        let (status3, val3) = curl_with_status_cmd(cmd3, &cfg3, &url, Duration::from_secs(5))
+            .expect("HTTP 200 with error:null must succeed");
+        assert_eq!(status3, 200);
+        assert_eq!(val3["choices"][0]["message"]["content"], "{\"exposure\":0.2}");
+
+        stop_sink.store(true, Ordering::SeqCst);
+        redir_thread.join().unwrap();
+        sink_thread.join().unwrap();
+        assert_eq!(sink_hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn d09_curl_json_response_ignores_null_error_on_http_200() {
+        let (status, val) = parse_curl_json_response(
+            "http://127.0.0.1:11434/v1",
+            br#"{"error":null,"choices":[{"message":{"content":"{\"exposure\":0.2}"}}]}
+200"#,
+        )
+        .expect("error:null on HTTP 200 must succeed");
+        assert_eq!(status, 200);
+        assert_eq!(val["choices"][0]["message"]["content"], "{\"exposure\":0.2}");
+
+        let err_obj = parse_curl_json_response(
+            "http://127.0.0.1:11434/v1",
+            br#"{"error":{"message":"rate limit"}}
+200"#,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(err_obj, (Some(200), "Provider error: rate limit".to_string()));
+
+        let err_str = parse_curl_json_response(
+            "http://127.0.0.1:11434/v1",
+            br#"{"error":"bad token"}
+200"#,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(err_str, (Some(200), "Provider error: \"bad token\"".to_string()));
+
+        let err_400 = parse_curl_json_response(
+            "http://127.0.0.1:11434/v1",
+            br#"{"error":null}
+400"#,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(err_400, (Some(400), "Provider returned HTTP 400".to_string()));
+    }
+
+    #[test]
+    fn o06_resolve_prefers_local_over_cloud_and_trims_blank_fields() {
+        let empty = Choice::default();
+
+        // 1. Local ollama beats cloud anthropic & openai even when cloud keys exist
+        let t1 = resolve_with(
+            None,
+            None,
+            &empty,
+            |p| (p.id == "ollama").then(|| vec!["qwen2.5vl".to_string()]),
+            |p| matches!(p.id, "anthropic" | "openai").then(|| "sk-cloud-key".to_string()),
+            || Err("no agent".into()),
+            |_, _, _| Err("no omarchy-local".into()),
+        )
+        .unwrap();
+        assert_eq!(t1.provider.id, "ollama");
+        assert_eq!(t1.model, "qwen2.5vl");
+        assert!(t1.key.is_none());
+        assert_eq!(t1.endpoint, "http://127.0.0.1:11434/v1/chat/completions");
+
+        // 2. Local omarchy-local beats cloud anthropic
+        let t2 = resolve_with(
+            None,
+            None,
+            &empty,
+            |p| (p.id == "omarchy-local").then(|| vec!["gemma-vl".to_string()]),
+            |p| (p.id == "anthropic").then(|| "sk-ant".to_string()),
+            || Err("no agent".into()),
+            |_, _, _| {
+                Ok(Target {
+                    provider: find("omarchy-local").unwrap(),
+                    model: "gemma-vl".into(),
+                    endpoint: "http://127.0.0.1:11435/v1/chat/completions".into(),
+                    key: None,
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(t2.provider.id, "omarchy-local");
+        assert_eq!(t2.model, "gemma-vl");
+
+        // 3. No local providers -> falls back to cloud anthropic
+        let t3 = resolve_with(
+            None,
+            None,
+            &empty,
+            |_| None,
+            |p| (p.id == "anthropic").then(|| "sk-ant".to_string()),
+            || Err("no agent".into()),
+            |_, _, _| Err("none".into()),
+        )
+        .unwrap();
+        assert_eq!(t3.provider.id, "anthropic");
+        assert_eq!(t3.key.as_deref(), Some("sk-ant"));
+
+        // 4. Blank explicit provider & blank saved provider trigger local-first auto-selection
+        let blank_saved = Choice {
+            provider: " \t ".to_string(),
+            model: "  ".to_string(),
+            endpoint: Some(" ".to_string()),
+        };
+        let t4 = resolve_with(
+            Some("   "),
+            Some(" "),
+            &blank_saved,
+            |p| (p.id == "ollama").then(|| vec!["  llava  ".to_string()]),
+            |p| (p.id == "anthropic").then(|| "sk-ant".to_string()),
+            || Err("no agent".into()),
+            |_, _, _| Err("none".into()),
+        )
+        .unwrap();
+        assert_eq!(t4.provider.id, "ollama");
+        assert_eq!(t4.model, "llava");
+
+        // 5. Blank model & blank saved.endpoint on anthropic fall back to provider defaults
+        let saved_ant = Choice {
+            provider: " anthropic ".to_string(),
+            model: "   ".to_string(),
+            endpoint: Some(" \t ".to_string()),
+        };
+        let t5 = resolve_with(
+            None,
+            Some("  "),
+            &saved_ant,
+            |_| None,
+            |p| (p.id == "anthropic").then(|| "sk-ant".to_string()),
+            || Err("no agent".into()),
+            |_, _, _| Err("none".into()),
+        )
+        .unwrap();
+        assert_eq!(t5.provider.id, "anthropic");
+        assert_eq!(t5.model, find("anthropic").unwrap().default_model);
+        assert_eq!(t5.endpoint, "https://api.anthropic.com/v1/messages");
+
+        // 6. Blank saved.model & saved.endpoint = Some("") on ollama fall back to first local model & default endpoint
+        let saved_ollama = Choice {
+            provider: "ollama".to_string(),
+            model: " ".to_string(),
+            endpoint: Some(String::new()),
+        };
+        let t6 = resolve_with(
+            None,
+            None,
+            &saved_ollama,
+            |p| (p.id == "ollama").then(|| vec!["qwen2.5vl".to_string()]),
+            |_| None,
+            || Err("no agent".into()),
+            |_, _, _| Err("none".into()),
+        )
+        .unwrap();
+        assert_eq!(t6.provider.id, "ollama");
+        assert_eq!(t6.model, "qwen2.5vl");
+        assert_eq!(t6.endpoint, "http://127.0.0.1:11434/v1/chat/completions");
+
+        // 7. Non-blank trimmed saved.endpoint applies only when same == true
+        let saved_proxy = Choice {
+            provider: "anthropic".to_string(),
+            model: "claude-opus-5-5".to_string(),
+            endpoint: Some(" https://proxy.example/v1/messages ".to_string()),
+        };
+        let t7_same = resolve_with(
+            None,
+            None,
+            &saved_proxy,
+            |_| None,
+            |p| (p.id == "anthropic").then(|| "sk-ant".to_string()),
+            || Err("no agent".into()),
+            |_, _, _| Err("none".into()),
+        )
+        .unwrap();
+        assert_eq!(t7_same.endpoint, "https://proxy.example/v1/messages");
+
+        let t7_diff = resolve_with(
+            Some("openai"),
+            Some("gpt-4o"),
+            &saved_proxy,
+            |_| None,
+            |p| (p.id == "openai").then(|| "sk-oai".to_string()),
+            || Err("no agent".into()),
+            |_, _, _| Err("none".into()),
+        )
+        .unwrap();
+        assert_eq!(t7_diff.endpoint, "https://api.openai.com/v1/chat/completions");
+    }
+
+    #[test]
+    fn d11_save_choice_writes_0600_and_rejects_symlink_dir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TestDir::new("save_choice_0600");
+        let choice = Choice {
+            provider: "anthropic".to_string(),
+            model: "claude-opus-5-5".to_string(),
+            endpoint: Some("https://proxy.example/v1/messages".to_string()),
+        };
+        let dest = tmp.path().join("cfg/omastudio/ai-provider.json");
+        save_choice_at(&dest, &choice).expect("save_choice_at must succeed");
+
+        let meta = std::fs::symlink_metadata(&dest).unwrap();
+        assert!(!meta.file_type().is_symlink());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        let dir_meta = std::fs::symlink_metadata(dest.parent().unwrap()).unwrap();
+        assert_eq!(dir_meta.permissions().mode() & 0o777, 0o700);
+        let loaded: Choice = serde_json::from_slice(&std::fs::read(&dest).unwrap()).unwrap();
+        assert_eq!(loaded.provider, choice.provider);
+        assert_eq!(loaded.model, choice.model);
+        assert_eq!(loaded.endpoint, choice.endpoint);
+
+        // Symlinked config directory must fail closed
+        let real_dir = tmp.path().join("real_dir");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        let sym_cfg = tmp.path().join("sym_cfg");
+        std::os::unix::fs::symlink(&real_dir, &sym_cfg).unwrap();
+        assert!(
+            save_choice_at(&sym_cfg.join("ai-provider.json"), &choice).is_err(),
+            "save_choice_at must reject symlinked directory"
+        );
+    }
+
+    #[test]
+    fn d11_read_optional_key_file_rejects_intermediate_symlinks_without_creating_dirs() {
+        let tmp = TestDir::new("key_symlinks");
+        let status = json!({
+            "models": {
+                "qwen": {
+                    "recipe": "qwen",
+                    "kind": "text",
+                    "unit": "active",
+                    "sub_state": "running",
+                    "endpoint": "http://127.0.0.1:11435/v1"
+                }
+            }
+        });
+        let network = json!({
+            "models": {
+                "spark/remote-qwen": {
+                    "host": "spark",
+                    "recipe": "remote-qwen",
+                    "kind": "text",
+                    "paired": true,
+                    "offline": "",
+                    "unit": "active",
+                    "endpoint": "https://spark.tail123.ts.net/local-ai/remote-qwen/v1"
+                }
+            }
+        });
+        tmp.write("xdg_state/omarchy/agent-local/status.json", status.to_string().as_bytes());
+        tmp.write("xdg_state/omarchy/agent-local/network.json", network.to_string().as_bytes());
+
+        // 1. Missing xdg_config & home/.config must succeed with key == None and NOT create xdg_config!
+        let resolved = resolve_omarchy_local_in(&tmp.dirs(), Some("qwen")).unwrap();
+        assert!(resolved.key.is_none());
+        assert!(
+            !tmp.path().join("xdg_config").exists(),
+            "probing missing key must not create xdg_config"
+        );
+
+        // 2. Intermediate symlink at xdg_config/omarchy/agent-local must fail closed (no HOME fallback!)
+        tmp.write("home/.config/omarchy/agent-local/key", b"home-key\n");
+        tmp.write("evil_dir/key", b"evil-key\n");
+        std::fs::create_dir_all(tmp.path().join("xdg_config/omarchy")).unwrap();
+        std::os::unix::fs::symlink(
+            tmp.path().join("evil_dir"),
+            tmp.path().join("xdg_config/omarchy/agent-local"),
+        )
+        .unwrap();
+        assert!(
+            resolve_omarchy_local_in(&tmp.dirs(), Some("qwen")).is_err(),
+            "intermediate symlink agent-local must fail closed without falling back to HOME"
+        );
+
+        // 3. Intermediate symlink at xdg_config/omarchy/agent-local/remotes must fail closed
+        std::fs::remove_file(tmp.path().join("xdg_config/omarchy/agent-local")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("xdg_config/omarchy/agent-local")).unwrap();
+        tmp.write("evil_remotes/spark.key", b"evil-spark-key\n");
+        std::os::unix::fs::symlink(
+            tmp.path().join("evil_remotes"),
+            tmp.path().join("xdg_config/omarchy/agent-local/remotes"),
+        )
+        .unwrap();
+        assert!(
+            resolve_omarchy_local_in(&tmp.dirs(), Some("spark/remote-qwen")).is_err(),
+            "intermediate symlink remotes must fail closed"
+        );
     }
 }

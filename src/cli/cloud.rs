@@ -8,66 +8,142 @@ use omastudio_engine::{
 };
 
 use super::inspect::thumbnail_path_for;
-use super::{ResponseWrapper, print_json, print_line, read_stdin_line};
+use super::{
+    ResponseWrapper, check_max_positionals, parse_args_with_rejected, parse_no_args,
+    parse_positionals, print_json, print_line, read_stdin_line,
+};
+
+const CLIENT_SECRET_ERR: &str = "Passing --client-secret on the command line is disallowed; use --client-secret-stdin and supply the secret on stdin";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CloudCommand {
+    Status,
+    Connect {
+        service: String,
+        client_id: String,
+        client_secret_stdin: bool,
+    },
+    Disconnect {
+        account: String,
+    },
+    List {
+        account: String,
+        path: String,
+    },
+    Fetch {
+        account: String,
+        path: String,
+    },
+    Upload {
+        account: String,
+        file: String,
+        dir: Option<String>,
+    },
+}
+
+pub(crate) fn parse_command(args: &[String]) -> Result<CloudCommand, String> {
+    match args.first().map(String::as_str) {
+        None => Ok(CloudCommand::Status),
+        Some("status") => {
+            parse_no_args(&args[1..])?;
+            Ok(CloudCommand::Status)
+        }
+        Some("connect") => {
+            let parsed = parse_args_with_rejected(
+                &args[1..],
+                &["--client-id"],
+                &["--client-secret-stdin"],
+                &[("--client-secret", CLIENT_SECRET_ERR)],
+            )?;
+            check_max_positionals(&parsed.positionals, 1)?;
+            let service = parsed
+                .positionals
+                .first()
+                .cloned()
+                .ok_or("Usage: cloud connect <service>")?;
+            Ok(CloudCommand::Connect {
+                service,
+                client_id: parsed.value("--client-id").unwrap_or_default().to_string(),
+                client_secret_stdin: parsed.has("--client-secret-stdin"),
+            })
+        }
+        Some("disconnect") => {
+            let pos = parse_positionals(&args[1..]);
+            check_max_positionals(&pos, 1)?;
+            let account = pos
+                .first()
+                .cloned()
+                .ok_or("Usage: cloud disconnect <account>")?;
+            Ok(CloudCommand::Disconnect { account })
+        }
+        Some("list") => {
+            let pos = parse_positionals(&args[1..]);
+            check_max_positionals(&pos, 2)?;
+            let account = pos
+                .first()
+                .cloned()
+                .ok_or("Usage: cloud list <account> [path]")?;
+            let path = pos.get(1).cloned().unwrap_or_default();
+            Ok(CloudCommand::List { account, path })
+        }
+        Some("fetch") => {
+            let pos = parse_positionals(&args[1..]);
+            check_max_positionals(&pos, 2)?;
+            if pos.len() < 2 {
+                return Err("Usage: cloud fetch <account> <path>".to_string());
+            }
+            Ok(CloudCommand::Fetch {
+                account: pos[0].clone(),
+                path: pos[1].clone(),
+            })
+        }
+        Some("upload") => {
+            let pos = parse_positionals(&args[1..]);
+            check_max_positionals(&pos, 3)?;
+            if pos.len() < 2 {
+                return Err("Usage: cloud upload <account> <file> [dir]".to_string());
+            }
+            Ok(CloudCommand::Upload {
+                account: pos[0].clone(),
+                file: pos[1].clone(),
+                dir: pos.get(2).cloned(),
+            })
+        }
+        Some(other) => Err(format!("Unknown cloud command: {other}")),
+    }
+}
 
 pub fn run(args: &[String]) {
-    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    let has = |name: &str| args.iter().any(|a| a == name);
-    let positional: Vec<&String> = {
-        let mut out = Vec::new();
-        let mut skip = false;
-        for a in args.iter().skip(1) {
-            if skip {
-                skip = false;
-            } else if a == "--client-secret-stdin" {
-                // Boolean flag: takes no value argument
-            } else if a.starts_with("--") {
-                skip = true;
-            } else {
-                out.push(a);
-            }
-        }
-        out
-    };
-    let arg = |i: usize, usage: &str| {
-        positional
-            .get(i)
-            .map(|s| s.as_str())
-            .ok_or_else(|| format!("Usage: cloud {usage}"))
-    };
-    let result: Result<serde_json::Value, String> = (|| match args.first().map(String::as_str) {
-        Some("status") | None => serde_json::to_value(cloud::status()).map_err(|e| e.to_string()),
-        Some("connect") => {
-            let service = arg(0, "connect <service>")?;
-            if has("--client-secret") {
-                return Err(
-                    "Passing --client-secret on the command line is disallowed; use --client-secret-stdin and supply the secret on stdin".into(),
-                );
-            }
-            let client_secret = if has("--client-secret-stdin") {
-                read_stdin_line(4096).map_err(|e| format!("Cannot read client secret from stdin: {e}"))?
+    let result: Result<serde_json::Value, String> = parse_command(args).and_then(|cmd| match cmd {
+        CloudCommand::Status => serde_json::to_value(cloud::status()).map_err(|e| e.to_string()),
+        CloudCommand::Connect {
+            service,
+            client_id,
+            client_secret_stdin,
+        } => {
+            let client_secret = if client_secret_stdin {
+                read_stdin_line(4096)
+                    .map_err(|e| format!("Cannot read client secret from stdin: {e}"))?
             } else {
                 String::new()
             };
             let client = cloud::OAuthClient {
-                client_id: flag("--client-id").unwrap_or_default(),
+                client_id,
                 client_secret,
             };
-            let account = cloud::connect(service, &client, &mut |event| {
+            let account = cloud::connect(&service, &client, &mut |event| {
                 if let Ok(line) = serde_json::to_string(&event) {
                     print_line(&line);
                 }
             })?;
             serde_json::to_value(account).map_err(|e| e.to_string())
         }
-        Some("disconnect") => {
-            cloud::disconnect(arg(0, "disconnect <account>")?)?;
+        CloudCommand::Disconnect { account } => {
+            cloud::disconnect(&account)?;
             Ok(serde_json::json!({ "disconnected": true }))
         }
-        Some("list") => {
-            let account = arg(0, "list <account> [path]")?;
-            let path = positional.get(1).map(|s| s.as_str()).unwrap_or("");
-            let items: Vec<serde_json::Value> = cloud::list(account, path)?
+        CloudCommand::List { account, path } => {
+            let items: Vec<serde_json::Value> = cloud::list(&account, &path)?
                 .into_iter()
                 .filter(|e| {
                     e.is_dir
@@ -77,7 +153,11 @@ pub fn run(args: &[String]) {
                             .is_some_and(|x| raw::is_supported_extension(&x.to_lowercase()))
                 })
                 .map(|e| {
-                    let local = if e.is_dir { None } else { cloud::cached_path(account, &e.path).ok() };
+                    let local = if e.is_dir {
+                        None
+                    } else {
+                        cloud::cached_path(&account, &e.path).ok()
+                    };
                     let thumbnail = local
                         .as_ref()
                         .filter(|p| p.is_file())
@@ -96,10 +176,10 @@ pub fn run(args: &[String]) {
                     })
                 })
                 .collect();
-            Ok(serde_json::json!({ "account": account, "path": cloud::clean_path(path)?, "items": items }))
+            Ok(serde_json::json!({ "account": account, "path": cloud::clean_path(&path)?, "items": items }))
         }
-        Some("fetch") => {
-            let local = cloud::fetch(arg(0, "fetch <account> <path>")?, arg(1, "fetch <account> <path>")?)?;
+        CloudCommand::Fetch { account, path } => {
+            let local = cloud::fetch(&account, &path)?;
             let thumb = thumbnail_path_for(&local);
             if !thumb.exists()
                 && let Ok(raw) = RawImage::open(&local)
@@ -113,14 +193,11 @@ pub fn run(args: &[String]) {
             };
             Ok(serde_json::json!({ "local_path": local, "thumbnail": thumbnail }))
         }
-        Some("upload") => {
-            let account = arg(0, "upload <account> <file> [dir]")?;
-            let file = arg(1, "upload <account> <file> [dir]")?;
-            let remote = cloud::upload(account, Path::new(file), positional.get(2).map(|s| s.as_str()))?;
+        CloudCommand::Upload { account, file, dir } => {
+            let remote = cloud::upload(&account, Path::new(&file), dir.as_deref())?;
             Ok(serde_json::json!({ "remote_path": remote }))
         }
-        Some(other) => Err(format!("Unknown cloud command: {other}")),
-    })();
+    });
     match result {
         Ok(v) => print_json(&ResponseWrapper::ok(v)),
         Err(e) => {

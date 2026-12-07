@@ -149,6 +149,51 @@ pub struct HostProcessRust {
     preview_sock: Option<PreviewSocketGuard>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunTransition {
+    Noop,
+    Start,
+    Stop,
+}
+
+impl HostProcessRust {
+    fn plan_set_running(&self, running: bool) -> RunTransition {
+        if running == self.running {
+            RunTransition::Noop
+        } else if running {
+            RunTransition::Start
+        } else {
+            RunTransition::Stop
+        }
+    }
+
+    fn detach_for_stop(&mut self) -> (Arc<Mutex<Option<Child>>>, u64, bool) {
+        let prev = self.generation;
+        self.generation += 1;
+        self.stdin = None;
+        self.preview_sock = None;
+        (self.child.clone(), prev, self.preview_channel)
+    }
+
+    fn install_run(
+        &mut self,
+        child: Child,
+        stdin: Option<StdinWriter>,
+        preview_sock: Option<PreviewSocketGuard>,
+    ) -> u64 {
+        self.generation += 1;
+        self.stdin = stdin;
+        // A new slot per run: a reader thread of an earlier run keeps its own
+        self.child = Arc::new(Mutex::new(Some(child)));
+        self.preview_sock = preview_sock;
+        self.generation
+    }
+
+    fn accepts_generation(&self, generation: u64) -> bool {
+        self.generation == generation
+    }
+}
+
 impl Default for HostProcessRust {
     fn default() -> Self {
         Self {
@@ -300,7 +345,7 @@ fn read_bounded_stderr_lines<R: Read>(reader: R, limit: usize, mut on_line: impl
 
 fn deliver_event(qt: &cxx_qt::CxxQtThread<qobject::HostProcess>, generation: u64, event: Event) -> bool {
     qt.queue(move |mut obj: Pin<&mut qobject::HostProcess>| {
-        if obj.generation != generation {
+        if !obj.rust().accepts_generation(generation) {
             return;
         }
         match event {
@@ -324,13 +369,10 @@ fn deliver_event(qt: &cxx_qt::CxxQtThread<qobject::HostProcess>, generation: u64
 
 impl qobject::HostProcess {
     pub fn set_running(mut self: Pin<&mut Self>, running: bool) {
-        if running == self.running {
-            return;
-        }
-        if running {
-            self.as_mut().start();
-        } else {
-            self.as_mut().stop();
+        match self.rust().plan_set_running(running) {
+            RunTransition::Noop => {}
+            RunTransition::Start => self.as_mut().start(),
+            RunTransition::Stop => self.as_mut().stop(),
         }
     }
 
@@ -343,14 +385,7 @@ impl qobject::HostProcess {
 
     pub fn graceful_stop(mut self: Pin<&mut Self>, timeout_ms: i32) {
         let wait = Duration::from_millis(timeout_ms.clamp(0, 10_000) as u64);
-        let (child, prev_gen, has_preview) = {
-            let rust = self.as_mut().rust_mut().get_mut();
-            let prev = rust.generation;
-            rust.generation += 1;
-            rust.stdin = None;
-            rust.preview_sock = None;
-            (rust.child.clone(), prev, rust.preview_channel)
-        };
+        let (child, prev_gen, has_preview) = self.as_mut().rust_mut().get_mut().detach_for_stop();
         if has_preview {
             preview_provider::clear_ring(prev_gen);
             viewport_rhi::clear_frames(prev_gen);
@@ -367,14 +402,7 @@ impl qobject::HostProcess {
     }
 
     fn stop(mut self: Pin<&mut Self>) {
-        let (child, prev_gen, has_preview) = {
-            let rust = self.as_mut().rust_mut().get_mut();
-            let prev = rust.generation;
-            rust.generation += 1;
-            rust.stdin = None;
-            rust.preview_sock = None;
-            (rust.child.clone(), prev, rust.preview_channel)
-        };
+        let (child, prev_gen, has_preview) = self.as_mut().rust_mut().get_mut().detach_for_stop();
         if has_preview {
             preview_provider::clear_ring(prev_gen);
             viewport_rhi::clear_frames(prev_gen);
@@ -438,17 +466,15 @@ impl qobject::HostProcess {
         let split = self.split_lines;
         let limit = self.max_output_bytes.max(0) as usize;
         let qt = self.qt_thread();
-        {
-            let rust = self.as_mut().rust_mut().get_mut();
-            rust.generation += 1;
-            rust.stdin = child.stdin.take().map(StdinWriter::spawn);
-            // A new slot per run: a reader thread of an earlier run keeps its own
-            rust.child = Arc::new(Mutex::new(Some(child)));
-            rust.preview_sock = parent_preview_fd
-                .as_ref()
-                .map(|fd| PreviewSocketGuard { fd: Arc::clone(fd) });
-        }
-        let generation = self.generation;
+        let stdin = child.stdin.take().map(StdinWriter::spawn);
+        let preview_sock = parent_preview_fd
+            .as_ref()
+            .map(|fd| PreviewSocketGuard { fd: Arc::clone(fd) });
+        let generation = self
+            .as_mut()
+            .rust_mut()
+            .get_mut()
+            .install_run(child, stdin, preview_sock);
         if let Some(parent_fd) = parent_preview_fd {
             std::thread::spawn(move || {
                 match PreviewRingReader::recv_and_ack(parent_fd.as_raw_fd()) {
@@ -667,5 +693,57 @@ mod tests {
         assert!(lines[1].ends_with(" ..."), "overlong line should be marked truncated: {}", lines[1]);
         assert_eq!(lines[1].len(), 64 + 4);
         assert_eq!(lines[2], "final line");
+    }
+
+    #[test]
+    fn stop_bumps_generation_and_allows_immediate_restart_without_dropping_new_command() {
+        let mut state = HostProcessRust::default();
+        assert_eq!(state.plan_set_running(true), RunTransition::Start);
+
+        let mut cmd1 = Command::new("/bin/sh");
+        cmd1.process_group(0)
+            .args(["-c", "sleep 30"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let child1 = cmd1.spawn().expect("spawn sleeper child 1");
+        let gen1 = state.install_run(child1, None, None);
+        state.running = true;
+
+        // While already running, requesting running=true is a no-op (proves O-19 root cause).
+        assert_eq!(state.plan_set_running(true), RunTransition::Noop);
+        assert!(state.accepts_generation(gen1));
+
+        // O-19 stop transition: running=false detaches child 1 and bumps generation.
+        assert_eq!(state.plan_set_running(false), RunTransition::Stop);
+        let (child1_arc, prev_gen, _) = state.detach_for_stop();
+        assert_eq!(prev_gen, gen1);
+        assert_eq!(state.generation, gen1 + 1);
+        assert!(!state.accepts_generation(gen1));
+        terminate(&child1_arc, Duration::ZERO);
+        state.running = false;
+
+        // Immediate restart now plans Start and executes the new command cleanly.
+        assert_eq!(state.plan_set_running(true), RunTransition::Start);
+        let mut cmd2 = Command::new("/bin/sh");
+        cmd2.process_group(0)
+            .args(["-c", "printf 'restarted_ok'"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child2 = cmd2.spawn().expect("spawn restarted child 2");
+        let mut stdout2 = child2.stdout.take().expect("piped stdout for child 2");
+        let gen2 = state.install_run(child2, None, None);
+        state.running = true;
+
+        assert_eq!(gen2, gen1 + 2);
+        assert!(!state.accepts_generation(gen1));
+        assert!(state.accepts_generation(gen2));
+
+        let mut out = String::new();
+        stdout2.read_to_string(&mut out).expect("read restarted child stdout");
+        assert_eq!(out, "restarted_ok");
+        terminate(&state.child, Duration::from_secs(2));
+        state.running = false;
     }
 }

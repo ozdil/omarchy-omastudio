@@ -889,6 +889,7 @@ _CURL_PROBE_VALUE_FLAGS: frozenset[str] = frozenset({
     "-A", "--user-agent", "-u", "--user",
     "-b", "--cookie", "-c", "--cookie-jar",
     "--retry", "--retry-delay", "--max-filesize",
+    "--proto", "--proto-redir",
 })
 _CURL_STDIN_URL_RE = re.compile(
     r"^\s*(?:--)?url(?:\s*=\s*|\s+)(.+?)\s*$", re.IGNORECASE | re.MULTILINE
@@ -1154,7 +1155,7 @@ def t2_b07_openai_http_400_retries_with_json_object_schema() -> None:
     tier=2,
     area="B",
     features=("F12",),
-    desc="Empty-string OMARCHY_AGENT_{CLAUDE,CODEX,GROK}_HOME='' pins are preserved in agent child env while untrusted vars are stripped",
+    desc="Empty-string OMARCHY_AGENT_{CLAUDE,CODEX}_HOME='' pins are preserved per active agent while cross-agent and untrusted vars are stripped",
 )
 def t2_b08_agent_empty_string_pin_preserved_and_untrusted_env_stripped() -> None:
     with tempfile.TemporaryDirectory(prefix="omastudio_e2e_") as td:
@@ -1163,9 +1164,10 @@ def t2_b08_agent_empty_string_pin_preserved_and_untrusted_env_stripped() -> None
         xdg_config = root / "xdg_config"
         xdg_state = root / "xdg_state"
         accounts_bin = home / ".local" / "share" / "omarchy" / "agent-accounts" / "bin"
-        log_path = root / "claude.jsonl"
-        install_agent_spy(accounts_bin, "claude", log_path, mode="claude")
-        write_secret_file(xdg_config / "omarchy" / "defaults" / "agent", "claude\n")
+        claude_log = root / "claude.jsonl"
+        codex_log = root / "codex.jsonl"
+        install_agent_spy(accounts_bin, "claude", claude_log, mode="claude")
+        install_agent_spy(accounts_bin, "codex", codex_log, mode="codex")
         photo = make_synthetic_png(root / "sample.png")
 
         env = base_isolated_env(
@@ -1176,26 +1178,56 @@ def t2_b08_agent_empty_string_pin_preserved_and_untrusted_env_stripped() -> None
                 "OMARCHY_AGENT_CLAUDE_HOME": "",
                 "OMARCHY_AGENT_CODEX_HOME": "",
                 "OMARCHY_AGENT_GROK_HOME": "",
+                "ANTHROPIC_API_KEY": "sk-ant-test",
+                "OPENAI_API_KEY": "sk-oai-test",
+                "DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/fake-dbus",
                 "UNTRUSTED_SECRET_VAR": "leak_me_not",
             },
         )
+
+        # 1. Active agent = claude
+        write_secret_file(xdg_config / "omarchy" / "defaults" / "agent", "claude\n")
         res, _ = run_engine_json(
             ["ai", "edit", str(photo), "--provider", "omarchy", "--prompt", "Crisp"],
             env=env,
         )
-        assert res["success"] is True, f"ai edit failed: {res}"
-        calls = read_jsonl(log_path)
+        assert res["success"] is True, f"ai edit (claude) failed: {res}"
+        calls = read_jsonl(claude_log)
         assert len(calls) == 1, f"Expected 1 claude spy call, got {len(calls)}"
         cenv = calls[0]["env"]
-        for pin_var in (
-            "OMARCHY_AGENT_CLAUDE_HOME",
+        assert "OMARCHY_AGENT_CLAUDE_HOME" in cenv and cenv["OMARCHY_AGENT_CLAUDE_HOME"] == "", (
+            f"Empty-string OMARCHY_AGENT_CLAUDE_HOME='' pin was stripped! got {cenv.get('OMARCHY_AGENT_CLAUDE_HOME')!r}"
+        )
+        for forbidden in (
             "OMARCHY_AGENT_CODEX_HOME",
             "OMARCHY_AGENT_GROK_HOME",
+            "OPENAI_API_KEY",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "UNTRUSTED_SECRET_VAR",
         ):
-            assert pin_var in cenv and cenv[pin_var] == "", (
-                f"Empty-string {pin_var}='' Main-account pin was stripped by agent.rs! got {cenv.get(pin_var)!r}"
-            )
-        assert "UNTRUSTED_SECRET_VAR" not in cenv, "Untrusted env var leaked into agent child env!"
+            assert forbidden not in cenv, f"{forbidden} leaked into claude child env!"
+
+        # 2. Active agent = codex
+        write_secret_file(xdg_config / "omarchy" / "defaults" / "agent", "codex\n")
+        res_codex, _ = run_engine_json(
+            ["ai", "edit", str(photo), "--provider", "omarchy", "--prompt", "Crisp"],
+            env=env,
+        )
+        assert res_codex["success"] is True, f"ai edit (codex) failed: {res_codex}"
+        codex_calls = read_jsonl(codex_log)
+        assert len(codex_calls) == 1, f"Expected 1 codex spy call, got {len(codex_calls)}"
+        codex_env = codex_calls[0]["env"]
+        assert "OMARCHY_AGENT_CODEX_HOME" in codex_env and codex_env["OMARCHY_AGENT_CODEX_HOME"] == "", (
+            f"Empty-string OMARCHY_AGENT_CODEX_HOME='' pin was stripped! got {codex_env.get('OMARCHY_AGENT_CODEX_HOME')!r}"
+        )
+        for forbidden in (
+            "OMARCHY_AGENT_CLAUDE_HOME",
+            "OMARCHY_AGENT_GROK_HOME",
+            "ANTHROPIC_API_KEY",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "UNTRUSTED_SECRET_VAR",
+        ):
+            assert forbidden not in codex_env, f"{forbidden} leaked into codex child env!"
 
 
 @e2e_test(

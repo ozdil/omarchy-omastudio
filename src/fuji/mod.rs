@@ -303,10 +303,20 @@ impl CameraRecipe {
             _ => "Unknown",
         }
         .to_string();
-        let color_temperature = (int(0x1002) == Some(0xff0)).then(|| int(0x1005)).flatten().map(|k| k as u32);
+        let color_temperature = (int(0x1002) == Some(0xff0))
+            .then(|| int(0x1005))
+            .flatten()
+            .filter(|&k| k > 0)
+            .map(|k| k.clamp(2000, 12000) as u32);
         // Newer bodies store the shift multiplied by 20
         let wb = tags.get(&0x100a).map(|v| v.ints().to_vec()).unwrap_or_default();
-        let shift = |v: Option<&i64>| v.map(|&x| if x.abs() > 9 { x / 20 } else { x } as i32).unwrap_or(0);
+        let shift = |v: Option<&i64>| {
+            v.map(|&x| {
+                let step = if x.unsigned_abs() > 9 { x / 20 } else { x };
+                step.clamp(-9, 9) as i32
+            })
+            .unwrap_or(0)
+        };
         let wb_shift = (shift(wb.first()), shift(wb.get(1)));
 
         let dr_setting = int(0x1402);
@@ -332,7 +342,7 @@ impl CameraRecipe {
         .map(str::to_string);
 
         // `+ 0.0` turns -0.0 into 0.0 for tags that hold zero
-        let tone = |t: u16| int(t).map(|v| -(v as f32) / 16.0 + 0.0).unwrap_or(0.0);
+        let tone = |t: u16| int(t).map(|v| (-(v as f32) / 16.0).clamp(-2.0, 4.0) + 0.0).unwrap_or(0.0);
         Some(Self {
             camera: camera.to_string(),
             film_simulation,
@@ -352,9 +362,9 @@ impl CameraRecipe {
             color,
             sharpness,
             noise_reduction,
-            clarity: int(0x100f).map(|v| (v / 1000) as i32).unwrap_or(0),
-            mono_warm_cool: int(0x1049).unwrap_or(0) as i32,
-            mono_magenta_green: int(0x104b).unwrap_or(0) as i32,
+            clarity: int(0x100f).map(|v| (v / 1000).clamp(-5, 5) as i32).unwrap_or(0),
+            mono_warm_cool: int(0x1049).unwrap_or(0).clamp(-9, 9) as i32,
+            mono_magenta_green: int(0x104b).unwrap_or(0).clamp(-9, 9) as i32,
             exposure_bias: 0.0,
         })
     }
@@ -370,12 +380,18 @@ impl CameraRecipe {
         r.preset_name = Some(format!("Camera: {}", self.film_simulation_name));
 
         // Highlight/Shadow -2..+4: positive is harder (brighter highlights, deeper shadows)
-        r.highlights = (self.highlight * 12.5).clamp(-100.0, 100.0);
-        r.shadows = (-self.shadow * 12.5).clamp(-100.0, 100.0);
-        r.saturation = if self.film_simulation.is_monochrome() { 0.0 } else { self.color as f32 * 10.0 };
+        let highlight = if self.highlight.is_finite() { self.highlight } else { 0.0 };
+        let shadow = if self.shadow.is_finite() { self.shadow } else { 0.0 };
+        r.highlights = (highlight * 12.5).clamp(-100.0, 100.0);
+        r.shadows = (-shadow * 12.5).clamp(-100.0, 100.0);
+        r.saturation = if self.film_simulation.is_monochrome() {
+            0.0
+        } else {
+            (self.color as f32 * 10.0).clamp(-100.0, 100.0)
+        };
         r.sharpness = (25.0 + self.sharpness as f32 * 10.0).clamp(0.0, 100.0);
         r.denoise_lum = (10.0 + self.noise_reduction as f32 * 5.0).clamp(0.0, 100.0);
-        r.clarity = self.clarity as f32 * 10.0;
+        r.clarity = (self.clarity as f32 * 10.0).clamp(-100.0, 100.0);
 
         // DR200/DR400 expose the raw 1/2 stops darker and lift it back in development.
         // D-Range Priority does the same: Weak as DR200, Strong and Plus as DR400
@@ -388,17 +404,18 @@ impl CameraRecipe {
         if let Some(dr) = effective_dr
             && dr > 100
         {
-            let stops = (dr as f32 / 100.0).log2();
+            let stops = (dr.min(800) as f32 / 100.0).log2();
             r.exposure = stops;
-            r.highlights -= 25.0 * stops;
+            r.highlights = (r.highlights - 25.0 * stops).clamp(-100.0, 100.0);
         }
 
-        r.exposure += self.exposure_bias;
+        let exposure_bias = if self.exposure_bias.is_finite() { self.exposure_bias } else { 0.0 };
+        r.exposure = (r.exposure + exposure_bias).clamp(-5.0, 5.0);
 
         // WB shift: blue steps move along the amber/blue axis, red steps along magenta/green
         let (red, blue) = self.wb_shift;
-        r.wb_temperature = 5500.0 - blue as f32 * 150.0 + red as f32 * 50.0;
-        r.wb_tint = red as f32 * 4.0;
+        r.wb_temperature = (5500.0 - blue as f32 * 150.0 + red as f32 * 50.0).clamp(2000.0, 12000.0);
+        r.wb_tint = (red as f32 * 4.0).clamp(-100.0, 100.0);
 
         if self.grain != Strength::Off {
             r.grain_amount = if self.grain == Strength::Weak { 20.0 } else { 40.0 };
@@ -484,5 +501,54 @@ mod tests {
     #[test]
     fn non_recipe_makernotes_are_ignored() {
         assert!(CameraRecipe::from_tags(&tags(&[(0x1000, 1)]), "").is_none());
+    }
+
+    #[test]
+    fn from_tags_clamps_extreme_and_min_i64_values() {
+        let mut t = tags(&[
+            (0x1401, 0x600),
+            (0x1002, 0xff0),
+            (0x1005, -100),
+            (0x1041, 100_000),
+            (0x1040, -100_000),
+            (0x100f, 999_000),
+            (0x1049, 500),
+            (0x104b, -500),
+        ]);
+        t.insert(0x100a, Value::Ints(vec![i64::MIN, 20_000]));
+        let r = CameraRecipe::from_tags(&t, "X-T5").unwrap();
+        assert_eq!(r.color_temperature, None);
+        assert_eq!(r.wb_shift, (-9, 9));
+        assert_eq!(r.highlight, -2.0);
+        assert_eq!(r.shadow, 4.0);
+        assert_eq!(r.clarity, 5);
+        assert_eq!(r.mono_warm_cool, 9);
+        assert_eq!(r.mono_magenta_green, -9);
+
+        t.insert(0x1005, Value::Ints(vec![999_999]));
+        let r2 = CameraRecipe::from_tags(&t, "X-T5").unwrap();
+        assert_eq!(r2.color_temperature, Some(12000));
+    }
+
+    #[test]
+    fn to_recipe_clamps_post_dr_highlights_and_direct_extreme_fields() {
+        let cam = CameraRecipe {
+            highlight: -10.0,
+            shadow: f32::NAN,
+            color: 500,
+            clarity: -500,
+            dynamic_range: Some(400),
+            exposure_bias: f32::INFINITY,
+            wb_shift: (500, -500),
+            ..CameraRecipe::default()
+        };
+        let out = cam.to_recipe();
+        assert_eq!(out.highlights, -100.0);
+        assert_eq!(out.shadows, 0.0);
+        assert_eq!(out.saturation, 100.0);
+        assert_eq!(out.clarity, -100.0);
+        assert!((out.exposure - 2.0).abs() < 1e-6);
+        assert_eq!(out.wb_temperature, 12000.0);
+        assert_eq!(out.wb_tint, 100.0);
     }
 }

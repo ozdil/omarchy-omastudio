@@ -263,18 +263,30 @@ fn encode_opcodes(corr: &RadialCorrection) -> Vec<u8> {
 /// Turns an OpcodeList3 into a radial correction. Opcodes centred away from the image
 /// centre, or with tangential terms, are not handled and give None.
 fn decode_opcodes(data: &[u8]) -> Option<RadialCorrection> {
-    let be32 = |b: &[u8], o: usize| b.get(o..o + 4).map(|s| u32::from_be_bytes(s.try_into().unwrap()));
-    let f64_at = |b: &[u8], o: usize| b.get(o..o + 8).map(|s| f64::from_be_bytes(s.try_into().unwrap()));
+    let be32 = |b: &[u8], o: usize| {
+        b.get(o..o.checked_add(4)?)
+            .map(|s| u32::from_be_bytes(s.try_into().unwrap()))
+    };
+    let f64_at = |b: &[u8], o: usize| {
+        b.get(o..o.checked_add(8)?)
+            .map(|s| f64::from_be_bytes(s.try_into().unwrap()))
+    };
     let count = be32(data, 0)?.min(64);
     let mut pos = 4usize;
     let mut warp: Option<Vec<[f64; 4]>> = None;
     let mut vignette: Option<[f64; 5]> = None;
     for _ in 0..count {
         let id = be32(data, pos)?;
-        let size = be32(data, pos + 12)? as usize;
-        let p = data.get(pos + 16..pos + 16 + size)?;
-        pos += 16 + size;
-        let centred = |o: usize| Some((f64_at(p, o)? - 0.5).abs() < 0.02 && (f64_at(p, o + 8)? - 0.5).abs() < 0.02);
+        let size = be32(data, pos.checked_add(12)?)? as usize;
+        let payload_start = pos.checked_add(16)?;
+        let payload_end = payload_start.checked_add(size)?;
+        let p = data.get(payload_start..payload_end)?;
+        pos = payload_end;
+        let centred = |o: usize| -> Option<bool> {
+            let cx = f64_at(p, o)?;
+            let cy = f64_at(p, o.checked_add(8)?)?;
+            Some(cx.is_finite() && cy.is_finite() && (cx - 0.5).abs() < 0.02 && (cy - 0.5).abs() < 0.02)
+        };
         match id {
             OP_WARP_RECTILINEAR => {
                 let planes = be32(p, 0)? as usize;
@@ -285,7 +297,7 @@ fn decode_opcodes(data: &[u8]) -> Option<RadialCorrection> {
                 for plane in 0..planes {
                     let o = 4 + plane * 48;
                     let c: Vec<f64> = (0..6).map(|i| f64_at(p, o + i * 8)).collect::<Option<_>>()?;
-                    if c[4].abs() > 1e-4 || c[5].abs() > 1e-4 {
+                    if !c.iter().all(|v| v.is_finite()) || c[4].abs() > 1e-4 || c[5].abs() > 1e-4 {
                         return None;
                     }
                     k.push([c[0], c[1], c[2], c[3]]);
@@ -297,6 +309,9 @@ fn decode_opcodes(data: &[u8]) -> Option<RadialCorrection> {
                     return None;
                 }
                 let c: Vec<f64> = (0..5).map(|i| f64_at(p, i * 8)).collect::<Option<_>>()?;
+                if !c.iter().all(|v| v.is_finite()) {
+                    return None;
+                }
                 vignette = Some([c[0], c[1], c[2], c[3], c[4]]);
             }
             _ => {}
@@ -307,25 +322,53 @@ fn decode_opcodes(data: &[u8]) -> Option<RadialCorrection> {
     let (distortion, ca) = match &warp {
         Some(k) => {
             let g = &k[k.len() / 2];
-            let d: Vec<f32> = knots.iter().map(|&r| ((poly(g, r as f64) - 1.0) * 100.0) as f32).collect();
-            let ca = (k.len() == 3).then(|| {
-                let diff = |c: &[f64; 4]| knots.iter().map(|&r| (poly(c, r as f64) - poly(g, r as f64)) as f32).collect();
-                (diff(&k[0]), diff(&k[2]))
-            });
+            let d: Vec<f32> = knots
+                .iter()
+                .map(|&r| {
+                    let v = ((poly(g, r as f64) - 1.0) * 100.0) as f32;
+                    v.is_finite().then_some(v)
+                })
+                .collect::<Option<_>>()?;
+            let ca = if k.len() == 3 {
+                let diff = |c: &[f64; 4]| -> Option<Vec<f32>> {
+                    knots
+                        .iter()
+                        .map(|&r| {
+                            let v = (poly(c, r as f64) - poly(g, r as f64)) as f32;
+                            v.is_finite().then_some(v)
+                        })
+                        .collect()
+                };
+                Some((diff(&k[0])?, diff(&k[2])?))
+            } else {
+                None
+            };
             (Some(d), ca)
         }
         None => (None, None),
     };
-    let vignetting = vignette.map(|k| {
-        knots
+    let vignetting = if let Some(k) = vignette {
+        let v: Vec<f32> = knots
             .iter()
             .map(|&r| {
                 let r2 = r as f64 * r as f64;
-                let gain = 1.0 + k[0] * r2 + k[1] * r2.powi(2) + k[2] * r2.powi(3) + k[3] * r2.powi(4) + k[4] * r2.powi(5);
-                (100.0 / gain.max(0.1)) as f32
+                let gain = 1.0
+                    + k[0] * r2
+                    + k[1] * r2.powi(2)
+                    + k[2] * r2.powi(3)
+                    + k[3] * r2.powi(4)
+                    + k[4] * r2.powi(5);
+                if !gain.is_finite() {
+                    return None;
+                }
+                let pct = (100.0 / gain.max(0.1)) as f32;
+                pct.is_finite().then_some(pct)
             })
-            .collect()
-    });
+            .collect::<Option<_>>()?;
+        Some(v)
+    } else {
+        None
+    };
     let corr = RadialCorrection { knots, distortion, ca, vignetting };
     corr.is_active().then_some(corr)
 }
@@ -441,5 +484,65 @@ mod tests {
         assert_eq!(u16::from_le_bytes([tail[6], tail[7]]), rgb[3]);
         assert!(read_corrections(&path).is_some());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn packet(id: u32, params: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend(1u32.to_be_bytes());
+        out.extend(id.to_be_bytes());
+        out.extend(OP_VERSION.to_be_bytes());
+        out.extend(OP_FLAG_OPTIONAL.to_be_bytes());
+        out.extend((params.len() as u32).to_be_bytes());
+        out.extend(params);
+        out
+    }
+
+    fn warp_params(c: [f64; 6]) -> Vec<u8> {
+        let mut p = Vec::new();
+        p.extend(1u32.to_be_bytes());
+        for v in c {
+            p.extend(v.to_be_bytes());
+        }
+        p.extend(0.5f64.to_be_bytes());
+        p.extend(0.5f64.to_be_bytes());
+        p
+    }
+
+    fn vignette_params(c: [f64; 5]) -> Vec<u8> {
+        let mut p = Vec::new();
+        for v in c {
+            p.extend(v.to_be_bytes());
+        }
+        p.extend(0.5f64.to_be_bytes());
+        p.extend(0.5f64.to_be_bytes());
+        p
+    }
+
+    #[test]
+    fn decode_opcodes_rejects_nan_and_inf_warp_coefficients() {
+        let cases = [
+            [1.0, 0.0, 0.0, 0.0, f64::NAN, 0.0],
+            [f64::NAN, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [1.0, f64::INFINITY, 0.0, 0.0, 0.0, 0.0],
+            [1e300, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ];
+        for c in cases {
+            let pkt = packet(OP_WARP_RECTILINEAR, &warp_params(c));
+            assert!(decode_opcodes(&pkt).is_none(), "warp {c:?} must be rejected");
+        }
+    }
+
+    #[test]
+    fn decode_opcodes_rejects_nan_and_overflow_vignette_coefficients() {
+        let cases = [
+            [f64::NAN, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, f64::NEG_INFINITY, 0.0, 0.0],
+            // Triggers Inf - Inf = NaN in gain evaluation before gain.max(0.1).
+            [1e308, 1e308, -1e308, 0.0, 0.0],
+        ];
+        for c in cases {
+            let pkt = packet(OP_FIX_VIGNETTE_RADIAL, &vignette_params(c));
+            assert!(decode_opcodes(&pkt).is_none(), "vignette {c:?} must be rejected");
+        }
     }
 }

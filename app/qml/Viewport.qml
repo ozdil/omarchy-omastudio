@@ -25,8 +25,8 @@ Rectangle {
         if (!src || src.length === 0) return "";
         if (src.indexOf("image://") === 0 || src.indexOf("file://") === 0 || src.indexOf("qrc:/") === 0)
             return src;
-        var url = "file://" + src + "?v=" + rev;
-        return url;
+        var url = Host.localFileUrl(src);
+        return url !== "" ? (url + "?v=" + rev) : "";
     }
     function showDmaBufPreview(url, generation, w, h, colorSpace) {
         rhiViewport.presentFrame(generation, w, h, colorSpace);
@@ -1872,11 +1872,7 @@ Rectangle {
 
         onDropped: function(drop) {
             if (!drop.hasUrls || drop.urls.length === 0) return;
-            var urlStr = String(drop.urls[0]);
-            var path = urlStr;
-            if (path.indexOf("file://") === 0) {
-                path = decodeURIComponent(path.substring(7));
-            }
+            var path = Host.localPath(drop.urls[0]);
             if (!path || path.trim() === "") return;
 
             if (Host.isDirectory(path)) {

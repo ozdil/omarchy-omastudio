@@ -808,6 +808,13 @@ fn resolve_output_dims(out_dims: &[i64], values_len: usize) -> Result<(u32, u32,
     Ok((*oh as u32, *ow as u32, count))
 }
 
+fn first_output<T>(outputs: impl IntoIterator<Item = T>) -> Result<T, String> {
+    outputs
+        .into_iter()
+        .next()
+        .ok_or_else(|| "The model produced no outputs".to_string())
+}
+
 /// Runs a salient-object or sky segmentation model (`[1,3,H,W]` in, `[1,1,H,W]` out)
 /// on an RGB image and returns the mask at the image's size, reusing cached sessions.
 pub fn segment(model: &Path, image: &image::RgbImage) -> Result<Mask, String> {
@@ -835,7 +842,8 @@ pub fn segment(model: &Path, image: &image::RgbImage) -> Result<Mask, String> {
     let outputs = session
         .run(ort::inputs![input_name.as_str() => tensor])
         .map_err(|e| format!("Model failed: {e}"))?;
-    let (out_shape, values) = outputs[0]
+    let output = first_output(outputs.values())?;
+    let (out_shape, values) = output
         .try_extract_tensor::<f32>()
         .map_err(|e| format!("Unexpected model output: {e}"))?;
     let out_dims: Vec<i64> = out_shape.iter().copied().collect();
@@ -1298,5 +1306,15 @@ mod tests {
         assert!(webgpu_ok.is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn first_output_rejects_empty_outputs_and_selects_first() {
+        let err = first_output(std::iter::empty::<u32>()).unwrap_err();
+        assert_eq!(err, "The model produced no outputs");
+        let err_vec = first_output(Vec::<&str>::new()).unwrap_err();
+        assert!(err_vec.contains("no outputs"));
+        assert_eq!(first_output(["primary_mask"]).unwrap(), "primary_mask");
+        assert_eq!(first_output(["primary_mask", "aux_logits"]).unwrap(), "primary_mask");
     }
 }
