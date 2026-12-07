@@ -1,0 +1,31 @@
+pkgbase = omastudio-bin
+	pkgdesc = The Complete Medium Format RAW Editor for Omarchy (prebuilt binary)
+	pkgver = 3.4.1
+	pkgrel = 1
+	url = https://github.com/ozdil/omarchy-omastudio
+	arch = x86_64
+	arch = aarch64
+	license = MIT
+	depends = libraw>=0.22
+	depends = lcms2
+	depends = sqlite
+	depends = xdg-desktop-portal
+	depends = qt6-base>=6.12
+	depends = qt6-declarative>=6.12
+	depends = qt6-wayland
+	depends = qt6-svg
+	depends = libjxl
+	depends = libavif
+	depends = libwebp-utils
+	depends = libheif
+	optdepends = quickshell: OmaStudio button in the Omarchy bar
+	provides = omastudio
+	conflicts = omastudio
+	options = !strip
+	options = !debug
+	source_x86_64 = https://github.com/ozdil/omarchy-omastudio/releases/download/v3.4.1/omastudio-3.4.1-x86_64-linux.tar.gz
+	sha256sums_x86_64 = a3fdffa55c12e00f839248daf70ff5ebc350cf4ae2c7d9089a38ccecb42016e6
+	source_aarch64 = https://github.com/ozdil/omarchy-omastudio/releases/download/v3.4.1/omastudio-3.4.1-aarch64-linux.tar.gz
+	sha256sums_aarch64 = b575f5d88d93d502278c5ab1ad58c7fd5561984276533641fd597c3210a4eff5
+
+pkgname = omastudio-bin

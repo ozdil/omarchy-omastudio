@@ -12,6 +12,10 @@ Removed, Fixed and Security. Releases up to 3.1.0 group their entries by area.
 
 ## [Unreleased]
 
+### Added
+- **AUR `omastudio-bin` packaging & `omarchy update` auto-update automation:** Added `packaging/aur/omastudio-bin/{PKGBUILD,.SRCINFO}`, deterministic generator `tools/release/render-aur-bin.py` (syncing runtime `depends`/`optdepends` directly from root `PKGBUILD`), and a hardened `publish-aur` job in `.github/workflows/release.yml` (pinned `aur.archlinux.org` Ed25519 host key, graceful skip when `AUR_SSH_PRIVATE_KEY` is unset) so users who install `omastudio-bin` from the AUR receive automatic SHA-256-verified upgrades whenever `omarchy update` runs `yay -Sua`.
+- **Automatic managed bar plugin sync after upgrades:** `omastudio` now detects when an existing managed `~/.config/omarchy/plugins/ozdil.omastudio` copy is behind the newly upgraded packaged `manifest.json`/`Panel.qml` and refreshes it locally and atomically on launch without touching unmanaged plugin installations.
+
 ## [3.4.1] - 2026-12-07
 
 Comprehensive 56-finding security and quality remediation across the Rust engine, Vulkan DMA-BUF/C++ RHI viewport, Qt/QML desktop app, shell launchers, Arch packaging, CI/CodeQL workflows, and mobile-responsive GitHub Pages showcase, plus GitHub default export repository privacy verification and `serde_json` security patch (`RUSTSEC-2026-0649`).
