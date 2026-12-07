@@ -753,7 +753,7 @@ fn ai_followed_omarchy_local_to_cloud_requires_confirmation_before_sending_photo
     std::fs::write(
         &fake_claude,
         format!(
-            "#!/bin/sh\necho invoked >> \"{}\"\nprintf '{{\"is_error\":false,\"result\":\"{{\\\"exposure\\\":0.1,\\\"explanation\\\":\\\"ok\\\"}}\"}}\\n'\n",
+            "#!/bin/sh\necho invoked >> \"{}\"\ncat <<'EOF'\n{{\"is_error\":false,\"result\":\"{{\\\"exposure\\\":0.1,\\\"explanation\\\":\\\"ok\\\"}}\"}}\nEOF\n",
             claude_log.display()
         ),
     )
