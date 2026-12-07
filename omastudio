@@ -514,5 +514,21 @@ if [[ ! -x "${APP}" ]]; then
     echo "omastudio-app is not installed. Falling back to the omastudio-engine CLI." >&2
     exec_sanitized "${BIN}" help
 fi
+# Keep an already-installed managed bar plugin copy in sync after package upgrades
+# (e.g. `omarchy update` upgrading `omastudio-bin` via yay). Purely local and non-blocking.
+MANAGED_PLUGIN_DIR="${SAN_XDG_CONFIG_HOME}/omarchy/plugins/ozdil.omastudio"
+if [[ -d "${MANAGED_PLUGIN_DIR}" && ! -L "${MANAGED_PLUGIN_DIR}" \
+      && -f "${MANAGED_PLUGIN_DIR}/.omastudio-managed" && ! -L "${MANAGED_PLUGIN_DIR}/.omastudio-managed" ]]; then
+    for _psrc in "${DIR}/omarchy-plugin" "${DIR}/../share/omastudio/omarchy-plugin" \
+                 "${HOME}/.local/share/omastudio/omarchy-plugin" "/usr/share/omastudio/omarchy-plugin"; do
+        if [[ -f "${_psrc}/manifest.json" && -f "${_psrc}/Panel.qml" ]]; then
+            if ! run_sanitized /usr/bin/cmp -s "${_psrc}/manifest.json" "${MANAGED_PLUGIN_DIR}/manifest.json" 2>/dev/null \
+               || ! run_sanitized /usr/bin/cmp -s "${_psrc}/Panel.qml" "${MANAGED_PLUGIN_DIR}/Panel.qml" 2>/dev/null; then
+                run_sanitized "${DIR}/omastudio" omarchy-plugin install >/dev/null 2>&1 || true
+            fi
+            break
+        fi
+    done
+fi
 # Opens the window, or hands the photo to the one already running
 exec_sanitized "${APP}" "$@"

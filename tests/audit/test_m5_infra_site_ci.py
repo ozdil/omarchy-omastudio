@@ -1835,6 +1835,164 @@ class TestM5CiPackagingAndReleaseHygiene(unittest.TestCase):
         self.assertIn("src/cloud/github.rs", recent)
         self.assertIn("## [3.4.0] - 2026-12-02", cl)
 
+    def test_aur_omastudio_bin_packaging_and_release_workflow(self) -> None:
+        aur_dir = REPO_ROOT / "packaging" / "aur" / "omastudio-bin"
+        pkgbuild_path = aur_dir / "PKGBUILD"
+        srcinfo_path = aur_dir / ".SRCINFO"
+        self.assertTrue(pkgbuild_path.is_file())
+        self.assertTrue(srcinfo_path.is_file())
+
+        pkgbuild_text = pkgbuild_path.read_text(encoding="utf-8")
+        srcinfo_text = srcinfo_path.read_text(encoding="utf-8")
+        m_ver = re.search(r"^pkgver=(\S+)$", pkgbuild_text, re.MULTILINE)
+        m_x86 = re.search(r"^sha256sums_x86_64=\('([0-9a-f]{64})'\)$", pkgbuild_text, re.MULTILINE)
+        m_arm = re.search(r"^sha256sums_aarch64=\('([0-9a-f]{64})'\)$", pkgbuild_text, re.MULTILINE)
+        self.assertIsNotNone(m_ver)
+        self.assertIsNotNone(m_x86)
+        self.assertIsNotNone(m_arm)
+        assert m_ver is not None and m_x86 is not None and m_arm is not None
+
+        # 1. render-aur-bin.py --check verifies exact PKGBUILD & .SRCINFO parity with root PKGBUILD depends/optdepends
+        p_check = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(REPO_ROOT / "tools" / "release" / "render-aur-bin.py"),
+                "--check",
+                "--version",
+                m_ver.group(1),
+                "--sha256-x86-64",
+                m_x86.group(1),
+                "--sha256-aarch64",
+                m_arm.group(1),
+                "--out-dir",
+                str(aur_dir),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+        self.assertEqual(p_check.returncode, 0, f"{p_check.stdout}\n{p_check.stderr}")
+
+        # 2. Checksums-file rendering works end-to-end into a fresh temp dir and passes bash -n + shellcheck
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            cs_file = td_path / "checksums.txt"
+            cs_file.write_text(
+                f"{'a' * 64}  ./omastudio-9.8.7-x86_64-linux.tar.gz\n"
+                f"{'b' * 64}  ./omastudio-9.8.7-aarch64-linux.tar.gz\n",
+                encoding="utf-8",
+            )
+            out_dir = td_path / "aur"
+            p_gen = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(REPO_ROOT / "tools" / "release" / "render-aur-bin.py"),
+                    "--version",
+                    "v9.8.7",
+                    "--checksums",
+                    str(cs_file),
+                    "--out-dir",
+                    str(out_dir),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(p_gen.returncode, 0, p_gen.stderr)
+            self.assertIn("pkgver=9.8.7", (out_dir / "PKGBUILD").read_text(encoding="utf-8"))
+            self.assertIn("\tpkgver = 9.8.7", (out_dir / ".SRCINFO").read_text(encoding="utf-8"))
+            self.assertIn("provides = omastudio", srcinfo_text)
+            self.assertIn("conflicts = omastudio", srcinfo_text)
+
+        p_bash = subprocess.run(["bash", "-n", str(pkgbuild_path)], capture_output=True, text=True, check=False)
+        self.assertEqual(p_bash.returncode, 0, p_bash.stderr)
+        p_sc = subprocess.run(
+            ["shellcheck", "-s", "bash", "-e", "SC2034,SC2154", str(pkgbuild_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(p_sc.returncode, 0, p_sc.stdout + p_sc.stderr)
+
+        # 3. release.yml publish-aur job is SHA-pinned, least-privilege, pins AUR Ed25519 host key, and skips cleanly without secret
+        release_wf = _load_yaml(REPO_ROOT / ".github" / "workflows" / "release.yml")
+        pub_aur = release_wf["jobs"]["publish-aur"]
+        self.assertEqual(pub_aur.get("permissions"), {"contents": "read"})
+        self.assertIn("timeout-minutes", pub_aur)
+        self.assertEqual(pub_aur.get("needs"), ["build", "publish"])
+        sha_uses_re = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+        for step in pub_aur["steps"]:
+            uses = step.get("uses")
+            if uses:
+                self.assertRegex(uses, sha_uses_re)
+                if uses.startswith("actions/checkout@"):
+                    self.assertIs(step.get("with", {}).get("persist-credentials"), False)
+        aur_step = next(s for s in pub_aur["steps"] if s.get("name") == "Update AUR omastudio-bin package")
+        aur_run = aur_step["run"]
+        self.assertIn("AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN", aur_run)
+        self.assertIn("StrictHostKeyChecking=yes", aur_run)
+        self.assertIn("AUR_SSH_PRIVATE_KEY", aur_run)
+        self.assertIn("render-aur-bin.py", aur_run)
+
+    def test_omastudio_auto_syncs_managed_plugin_on_upgrade(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            fake_root = td_path / "prefix"
+            bin_dir = fake_root / "bin"
+            plugin_src = fake_root / "share" / "omastudio" / "omarchy-plugin"
+            (plugin_src / "i18n").mkdir(parents=True)
+            bin_dir.mkdir(parents=True)
+
+            # Copy real launcher + minimal stub app + upgraded packaged plugin files
+            launcher = bin_dir / "omastudio"
+            launcher.write_text((REPO_ROOT / "omastudio").read_text(encoding="utf-8"), encoding="utf-8")
+            launcher.chmod(0o755)
+            stub_app = bin_dir / "omastudio-app"
+            stub_app.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            stub_app.chmod(0o755)
+            stub_eng = bin_dir / "omastudio-engine"
+            stub_eng.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            stub_eng.chmod(0o755)
+
+            (plugin_src / "manifest.json").write_text('{"id":"ozdil.omastudio","version":"9.9.9"}\n', encoding="utf-8")
+            (plugin_src / "Panel.qml").write_text("// updated panel 9.9.9\n", encoding="utf-8")
+            (plugin_src / "i18n" / "en.json").write_text('{"tooltip":"OmaStudio"}\n', encoding="utf-8")
+
+            home = td_path / "home"
+            xdg_cfg = home / ".config"
+            managed_dir = xdg_cfg / "omarchy" / "plugins" / "ozdil.omastudio"
+            managed_dir.mkdir(parents=True)
+            (managed_dir / ".omastudio-managed").write_text("managed-by=omastudio\n", encoding="utf-8")
+            (managed_dir / "manifest.json").write_text('{"id":"ozdil.omastudio","version":"3.4.0"}\n', encoding="utf-8")
+            (managed_dir / "Panel.qml").write_text("// old panel 3.4.0\n", encoding="utf-8")
+
+            env = {
+                "PATH": "/usr/bin:/bin",
+                "HOME": str(home),
+                "USER": "tester",
+                "XDG_CONFIG_HOME": str(xdg_cfg),
+                "XDG_CACHE_HOME": str(home / ".cache"),
+                "XDG_STATE_HOME": str(home / ".local" / "state"),
+                "XDG_RUNTIME_DIR": str(td_path / "run"),
+            }
+            (td_path / "run").mkdir(mode=0o700)
+
+            p = subprocess.run([str(launcher)], env=env, capture_output=True, text=True, check=False, timeout=20)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("9.9.9", (managed_dir / "manifest.json").read_text(encoding="utf-8"))
+            self.assertIn("updated panel 9.9.9", (managed_dir / "Panel.qml").read_text(encoding="utf-8"))
+
+            # Unmanaged directory (no .omastudio-managed) must never be modified on launch
+            (managed_dir / ".omastudio-managed").unlink()
+            (managed_dir / "manifest.json").write_text('{"id":"ozdil.omastudio","version":"custom"}\n', encoding="utf-8")
+            p2 = subprocess.run([str(launcher)], env=env, capture_output=True, text=True, check=False, timeout=20)
+            self.assertEqual(p2.returncode, 0, p2.stderr)
+            self.assertIn("custom", (managed_dir / "manifest.json").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

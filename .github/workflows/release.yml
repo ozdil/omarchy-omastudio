@@ -125,3 +125,71 @@ jobs:
           files: |
             dist/*.tar.gz
             dist/checksums.txt
+
+  publish-aur:
+    name: Publish AUR (omastudio-bin)
+    needs: [build, publish]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Compute release checksums
+        run: cd dist && sha256sum ./*.tar.gz > checksums.txt
+      - name: Update AUR omastudio-bin package
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          AUR_GIT_NAME: ${{ secrets.AUR_GIT_NAME }}
+          AUR_GIT_EMAIL: ${{ secrets.AUR_GIT_EMAIL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${AUR_SSH_PRIVATE_KEY:-}" ]; then
+            echo "::notice::AUR_SSH_PRIVATE_KEY secret is not configured; skipping automatic AUR omastudio-bin publish."
+            exit 0
+          fi
+
+          version="${GITHUB_REF_NAME#v}"
+          work_dir="$(mktemp -d)"
+          ssh_dir="$work_dir/ssh"
+          aur_dir="$work_dir/omastudio-bin"
+          trap 'rm -rf "$work_dir"' EXIT
+
+          mkdir -m 700 "$ssh_dir"
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > "$ssh_dir/id_aur"
+          chmod 600 "$ssh_dir/id_aur"
+          # Official aur.archlinux.org Ed25519 host key (SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4)
+          printf '%s\n' 'aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN' > "$ssh_dir/known_hosts"
+          chmod 600 "$ssh_dir/known_hosts"
+
+          export GIT_SSH_COMMAND="ssh -i $ssh_dir/id_aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$ssh_dir/known_hosts -o BatchMode=yes"
+          git clone ssh://aur@aur.archlinux.org/omastudio-bin.git "$aur_dir"
+
+          python3 tools/release/render-aur-bin.py \
+            --version "$version" \
+            --checksums dist/checksums.txt \
+            --out-dir "$aur_dir"
+
+          bash -n "$aur_dir/PKGBUILD"
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck -s bash -e SC2034,SC2154 "$aur_dir/PKGBUILD"
+          fi
+
+          git -C "$aur_dir" config user.name "${AUR_GIT_NAME:-Ozan Özdil}"
+          git -C "$aur_dir" config user.email "${AUR_GIT_EMAIL:-ozdil@users.noreply.github.com}"
+          git -C "$aur_dir" add PKGBUILD .SRCINFO
+          if git -C "$aur_dir" diff --cached --quiet; then
+            echo "AUR omastudio-bin is already up to date for v$version"
+            exit 0
+          fi
+          git -C "$aur_dir" commit -m "Update omastudio-bin to v$version"
+          git -C "$aur_dir" push origin HEAD:master
+
