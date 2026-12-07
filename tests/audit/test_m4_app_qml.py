@@ -1139,6 +1139,133 @@ class M4AppQmlAuditTests(unittest.TestCase):
         self.assertIn('root.startEdit("omarchy", pAgent);', ai)
         self.assertIn('root.startEdit("omarchy", agent);', ai)
 
+    def test_theme_adaptation_controls_icons_and_live_reload(self) -> None:
+        theme_src = (QML_DIR / "Theme.qml").read_text(encoding="utf-8")
+        # 1. Theme.qml watches icons.revision and reloads shell.toml + Hyprland on live theme switch
+        self.assertIn("property string iconRevision:", theme_src)
+        self.assertIn('joinPath(root.omarchyStateDir, "/icons/omastudio.svg")', theme_src)
+        self.assertIn('joinPath(root.omarchyStateDir, "/icons.revision")', theme_src)
+        theme_name_block = _extract_js_function_body(theme_src, r"property\s+WatchedFile\s+themeNameFile\s*:\s*WatchedFile\s*\{")
+        self.assertIn("root.colorsFile.reload();", theme_name_block)
+        self.assertIn("root.shellToml.reload();", theme_name_block)
+        self.assertIn("root.iconsRevisionFile.reload();", theme_name_block)
+        self.assertIn("root.refreshHyprland();", theme_name_block)
+        reload_block = _extract_js_function_body(theme_src, r"function\s+reloadTheme\s*\(\)\s*\{")
+        self.assertIn("root.iconsRevisionFile.reload();", reload_block)
+
+        # 2. Live Node execution of Theme.qml::loadColors(raw):
+        #    - auto-detects light/dark when `mode` is omitted
+        #    - honors legacy Omarchy 4.6 aliases (dark_bg, lighter_bg, bright_fg, light_fg, dark_fg)
+        #    - harmonizes accentHover with accent instead of jumping to bright_cyan
+        load_fn = _extract_js_function_body(theme_src, r"function\s+loadColors\s*\(raw\)\s*\{")
+        lum_fn = _extract_js_function_body(theme_src, r"function\s+luminance\s*\(c\)\s*\{")
+        node_script = (
+            "function parseHex(c) {\n"
+            "  if (typeof c === 'object' && c !== null) return c;\n"
+            "  const m = String(c).match(/^#([0-9a-f]{6})$/i);\n"
+            "  if (!m) return { r: 0, g: 0, b: 0, a: 1, tag: String(c) };\n"
+            "  const n = parseInt(m[1], 16);\n"
+            "  return { r: ((n >> 16) & 255) / 255, g: ((n >> 8) & 255) / 255, b: (n & 255) / 255, a: 1, tag: String(c) };\n"
+            "}\n"
+            "const Qt = {\n"
+            "  lighter(c, f) { const k = parseHex(c); return f === 1.0 ? k : { op: 'lighter', base: k.tag, f }; },\n"
+            "  darker(c, f) { const k = parseHex(c); return { op: 'darker', base: k.tag, f }; },\n"
+            "  rgba(r, g, b, a) { return { r, g, b, a }; }\n"
+            "};\n"
+            "function runLoad(raw) {\n"
+            "  let lastLoadedRaw = '';\n"
+            "  const root = { ensureContrast() {} };\n"
+            + lum_fn
+            + "\n  root.luminance = luminance;\n"
+            + load_fn
+            + "\n  loadColors(raw);\n  return root;\n}\n"
+            "const lightNoMode = runLoad('background = \"#eff1f5\"\\nforeground = \"#4c4f69\"\\naccent = \"#1e66f5\"\\nbright_cyan = \"#04a5e5\"\\ndark_bg = \"#dce0e8\"\\nlighter_bg = \"#ffffff\"\\nbright_fg = \"#33364d\"\\nlight_fg = \"#5c5f77\"\\ndark_fg = \"#6c6f85\"\\n');\n"
+            "const darkNoMode = runLoad('background = \"#1d2021\"\\nforeground = \"#ebdbb2\"\\naccent = \"#d79921\"\\nbright_cyan = \"#8ec07c\"\\ndarker_bg = \"#141617\"\\n');\n"
+            "console.log(JSON.stringify({ lightNoMode, darkNoMode }));\n"
+        )
+        res = _run_node(node_script)
+        self.assertFalse(res["lightNoMode"]["isDarkTheme"])
+        self.assertEqual(res["lightNoMode"]["bgDark"], "#dce0e8")
+        self.assertEqual(res["lightNoMode"]["bgSurface"], "#ffffff")
+        self.assertEqual(res["lightNoMode"]["textMain"], "#33364d")
+        self.assertEqual(res["lightNoMode"]["textMuted"], "#5c5f77")
+        self.assertEqual(res["lightNoMode"]["textDim"], "#6c6f85")
+        self.assertEqual(res["lightNoMode"]["accentHover"], {"op": "darker", "base": "#1e66f5", "f": 1.12})
+
+        self.assertTrue(res["darkNoMode"]["isDarkTheme"])
+        self.assertEqual(res["darkNoMode"]["bgDark"], "#141617")
+        self.assertEqual(res["darkNoMode"]["accentHover"], {"op": "lighter", "base": "#d79921", "f": 1.15})
+
+        # 3. AboutDialog uses live themed Omarchy icon (with fallback) instead of hardcoded static icon.svg
+        about_src = (QML_DIR / "AboutDialog.qml").read_text(encoding="utf-8")
+        self.assertNotIn('source: "icon.svg"', about_src)
+        self.assertIn("Host.localFileUrl(Theme.themedAppIconPath)", about_src)
+        self.assertIn("Theme.iconRevision", about_src)
+        self.assertIn("cache: false", about_src)
+        self.assertIn("Theme.onColor(okMouse.containsMouse ? Theme.accentHover : Theme.accent)", about_src)
+
+        # 4. Global ToolTip background + font follow Theme tokens while keeping plain-text lock
+        mw_src = (QML_DIR / "MainWindow.qml").read_text(encoding="utf-8")
+        self.assertIn("id: themedTooltipBg", mw_src)
+        self.assertIn("color: Theme.tooltipBg", mw_src)
+        self.assertIn("border.color: Theme.tooltipBorder", mw_src)
+        self.assertIn("tt.background = themedTooltipBg;", mw_src)
+        self.assertIn("root.syncTooltipFont();", mw_src)
+
+        # 5. All scrollbars across the app use OmaScrollBar (zero bare Qt Basic ScrollBar {})
+        self.assertTrue((QML_DIR / "OmaScrollBar.qml").is_file())
+        self.assertIn("OmaScrollBar 1.0 OmaScrollBar.qml", (QML_DIR / "qmldir").read_text(encoding="utf-8"))
+        for name in (
+            "LeftInspector.qml",
+            "RightInspector.qml",
+            "LanguageMenu.qml",
+            "FilmSimulationPanel.qml",
+            "CloudDialog.qml",
+            "ExportDialog.qml",
+            "AiChatPanel.qml",
+        ):
+            src = (QML_DIR / name).read_text(encoding="utf-8")
+            self.assertIn("OmaScrollBar", src, f"{name} must use themed OmaScrollBar")
+            self.assertNotRegex(src, r"ScrollBar\.vertical\s*:\s*ScrollBar\s*\{", f"Bare ScrollBar in {name}")
+
+        # 6. Selection highlight, switch/toggle/CTA contrast, light-theme canvases, and motion consistency
+        for name in ("BoundedTextInput.qml", "AiAssistPanel.qml", "CloudDialog.qml"):
+            src = (QML_DIR / name).read_text(encoding="utf-8")
+            self.assertIn("selectionColor: Theme.withAlpha(Theme.accent, Theme.selectionAlpha)", src, name)
+            self.assertIn("selectedTextColor: Theme.textMain", src, name)
+
+        sw_src = (QML_DIR / "CustomSwitch.qml").read_text(encoding="utf-8")
+        self.assertNotIn('thumbColor: "#ffffff"', sw_src)
+        self.assertIn("Theme.onColor(root.activeColor)", sw_src)
+
+        self.assertIn("Theme.onColor(Theme.accentCyan)", (QML_DIR / "LayersPanel.qml").read_text(encoding="utf-8"))
+        self.assertIn("Theme.onColor(root.aiBadgeColor)", (QML_DIR / "TopBar.qml").read_text(encoding="utf-8"))
+        self.assertIn("color: Theme.urgent", (QML_DIR / "RightInspector.qml").read_text(encoding="utf-8"))
+        self.assertIn("color: Theme.popupBg", (QML_DIR / "ToastBanner.qml").read_text(encoding="utf-8"))
+
+        filmstrip_src = (QML_DIR / "Filmstrip.qml").read_text(encoding="utf-8")
+        self.assertNotIn("duration: 1000", filmstrip_src)
+        self.assertIn("duration: Theme.duration(1000)", filmstrip_src)
+        self.assertIn("color: Theme.onColor(Theme.urgent)", filmstrip_src)
+
+        fs_src = (QML_DIR / "FilmSimulationPanel.qml").read_text(encoding="utf-8")
+        self.assertNotRegex(fs_src, r'"color"\s*:\s*"#[0-9a-fA-F]{6}"')
+
+        cw_src = (QML_DIR / "ColorWheel.qml").read_text(encoding="utf-8")
+        self.assertIn("radius: Theme.r(9)", cw_src)
+        self.assertIn("color: Theme.onColor(Theme.bgCard)", cw_src)
+        self.assertIn("function onTextMainChanged()", cw_src)
+
+        ce_src = (QML_DIR / "CurveEditor.qml").read_text(encoding="utf-8")
+        self.assertIn("Theme.isDarkTheme", ce_src)
+        self.assertIn("target: Theme", ce_src)
+
+        sv_src = (QML_DIR / "ScopesView.qml").read_text(encoding="utf-8")
+        self.assertIn('dark ? "screen" : "source-over"', sv_src)
+        self.assertIn("Theme.onColor(Theme.shadowClip)", sv_src)
+        self.assertIn("Theme.onColor(Theme.highlightClip)", sv_src)
+        self.assertIn("function onIsDarkThemeChanged()", sv_src)
+
 
 if __name__ == "__main__":
     unittest.main()

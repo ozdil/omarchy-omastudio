@@ -2061,6 +2061,162 @@ class TestM5CiPackagingAndReleaseHygiene(unittest.TestCase):
             )
             self.assertEqual(p_sc.returncode, 0, p_sc.stdout + p_sc.stderr)
 
+    def test_omarchy_icons_cli_auto_sync_and_arcade_packaging(self) -> None:
+        # 1. Both papercraft & arcade SVG templates exist and are packaged across every target
+        paper_tpl = REPO_ROOT / "assets" / "icons" / "papercraft" / "omastudio.svg.tpl"
+        arcade_tpl = REPO_ROOT / "assets" / "icons" / "arcade" / "omastudio.svg.tpl"
+        self.assertTrue(paper_tpl.is_file() and not paper_tpl.is_symlink())
+        self.assertTrue(arcade_tpl.is_file() and not arcade_tpl.is_symlink())
+        for rel in (
+            "PKGBUILD",
+            ".github/workflows/release.yml",
+            "tools/release/render-aur-bin.py",
+            "packaging/aur/omastudio-bin/PKGBUILD",
+            ".github/workflows/pacman-repo.yml",
+        ):
+            txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("icons/arcade/omastudio.svg.tpl", txt, f"{rel} missing arcade icon template")
+
+        # Validate arcade SVG template renders cleanly on dark & light Omarchy palettes
+        e2e_dir = str(REPO_ROOT / "tests" / "e2e")
+        if e2e_dir not in sys.path:
+            sys.path.insert(0, e2e_dir)
+        from helpers import PAPERCRAFT_PALETTES, canonical_svg_xml, render_papercraft_svg
+
+        dark_arcade = render_papercraft_svg(arcade_tpl, PAPERCRAFT_PALETTES["tokyo_night_dark"])
+        light_arcade = render_papercraft_svg(arcade_tpl, PAPERCRAFT_PALETTES["catppuccin_latte_light"])
+        self.assertNotEqual(canonical_svg_xml(dark_arcade), canonical_svg_xml(light_arcade))
+
+        # 2. Live sandbox tests of `omastudio omarchy-icons` + auto-sync + safety boundaries
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            fake_root = td_path / "prefix"
+            bin_dir = fake_root / "bin"
+            icons_src = fake_root / "share" / "omastudio" / "icons"
+            (icons_src / "papercraft").mkdir(parents=True)
+            (icons_src / "arcade").mkdir(parents=True)
+            bin_dir.mkdir(parents=True)
+
+            launcher = bin_dir / "omastudio"
+            launcher.write_text((REPO_ROOT / "omastudio").read_text(encoding="utf-8"), encoding="utf-8")
+            launcher.chmod(0o755)
+            stub_app = bin_dir / "omastudio-app"
+            stub_app.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            stub_app.chmod(0o755)
+            stub_eng = bin_dir / "omastudio-engine"
+            stub_eng.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            stub_eng.chmod(0o755)
+
+            (icons_src / "papercraft" / "omastudio.svg.tpl").write_text(paper_tpl.read_text(encoding="utf-8"), encoding="utf-8")
+            (icons_src / "arcade" / "omastudio.svg.tpl").write_text(arcade_tpl.read_text(encoding="utf-8"), encoding="utf-8")
+
+            home = td_path / "home"
+            xdg_cfg = home / ".config"
+            xdg_state = home / ".local" / "state"
+            omarchy_bin = home / ".local" / "share" / "omarchy" / "bin"
+            omarchy_bin.mkdir(parents=True)
+            (xdg_state / "omarchy" / "current").mkdir(parents=True)
+            shim_log = td_path / "set-icons.log"
+            shim = omarchy_bin / "omarchy-theme-set-icons"
+            shim.write_text(
+                f"#!/bin/sh\n"
+                f"echo invoked >> '{shim_log}'\n"
+                f"mkdir -p \"$XDG_STATE_HOME/omarchy/current/icons\"\n"
+                f"if [ -f \"$XDG_CONFIG_HOME/omarchy/icons/papercraft/omastudio.svg.tpl\" ]; then\n"
+                f"  cp \"$XDG_CONFIG_HOME/omarchy/icons/papercraft/omastudio.svg.tpl\" \"$XDG_STATE_HOME/omarchy/current/icons/omastudio.svg\"\n"
+                f"else\n"
+                f"  rm -f \"$XDG_STATE_HOME/omarchy/current/icons/omastudio.svg\"\n"
+                f"fi\n",
+                encoding="utf-8",
+            )
+            shim.chmod(0o755)
+            run_dir = td_path / "run"
+            run_dir.mkdir(mode=0o700)
+
+            env = {
+                "PATH": "/usr/bin:/bin",
+                "HOME": str(home),
+                "USER": "tester",
+                "XDG_CONFIG_HOME": str(xdg_cfg),
+                "XDG_CACHE_HOME": str(home / ".cache"),
+                "XDG_STATE_HOME": str(xdg_state),
+                "XDG_RUNTIME_DIR": str(run_dir),
+            }
+
+            def run_omastudio(*args: str) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    [str(launcher), *args],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=20,
+                )
+
+            def shim_count() -> int:
+                return len(shim_log.read_text(encoding="utf-8").splitlines()) if shim_log.is_file() else 0
+
+            # First GUI launch auto-syncs both papercraft & arcade and refreshes icons once
+            p1 = run_omastudio()
+            self.assertEqual(p1.returncode, 0, p1.stderr)
+            dst_paper = xdg_cfg / "omarchy" / "icons" / "papercraft" / "omastudio.svg.tpl"
+            dst_arcade = xdg_cfg / "omarchy" / "icons" / "arcade" / "omastudio.svg.tpl"
+            self.assertTrue(dst_paper.is_file() and not dst_paper.is_symlink())
+            self.assertTrue(dst_arcade.is_file() and not dst_arcade.is_symlink())
+            self.assertEqual(shim_count(), 1)
+
+            # Second GUI launch hits fast path and does not re-invoke omarchy-theme-set-icons
+            p2 = run_omastudio()
+            self.assertEqual(p2.returncode, 0, p2.stderr)
+            self.assertEqual(shim_count(), 1)
+
+            # `status` reports managed installation + rendered icon
+            p_st = run_omastudio("omarchy-icons", "status")
+            self.assertEqual(p_st.returncode, 0, p_st.stderr)
+            self.assertIn("papercraft: installed (managed):", p_st.stdout)
+            self.assertIn("arcade: installed (managed):", p_st.stdout)
+            self.assertIn("rendered:", p_st.stdout)
+
+            # Package upgrade auto-updates managed template and refreshes icons
+            updated_svg = paper_tpl.read_text(encoding="utf-8") + "<!-- v2 -->\n"
+            (icons_src / "papercraft" / "omastudio.svg.tpl").write_text(updated_svg, encoding="utf-8")
+            p3 = run_omastudio()
+            self.assertEqual(p3.returncode, 0, p3.stderr)
+            self.assertIn("<!-- v2 -->", dst_paper.read_text(encoding="utf-8"))
+            self.assertEqual(shim_count(), 2)
+
+            # Custom user edit to papercraft template is preserved across install & remove
+            dst_paper.write_text("<svg><!-- user custom --></svg>\n", encoding="utf-8")
+            p_inst = run_omastudio("omarchy-icons", "install")
+            self.assertEqual(p_inst.returncode, 0, p_inst.stderr)
+            self.assertIn("user custom", dst_paper.read_text(encoding="utf-8"))
+
+            p_rm = run_omastudio("omarchy-icons", "remove")
+            self.assertEqual(p_rm.returncode, 0, p_rm.stderr)
+            self.assertIn("user custom", dst_paper.read_text(encoding="utf-8"))
+            self.assertFalse(dst_arcade.exists(), "Managed arcade template should be removed")
+            self.assertIn("disabled=1", (xdg_state / "omastudio" / "omarchy-icons.state").read_text(encoding="utf-8"))
+
+            # After `remove`, GUI launch must not reinstall templates
+            calls_after_rm = shim_count()
+            p4 = run_omastudio()
+            self.assertEqual(p4.returncode, 0, p4.stderr)
+            self.assertFalse(dst_arcade.exists())
+            self.assertEqual(shim_count(), calls_after_rm)
+
+            # `.git` icon set & custom static `omastudio.svg` are never touched on explicit install
+            dst_paper.unlink()
+            (xdg_cfg / "omarchy" / "icons" / "papercraft" / ".git").mkdir()
+            (xdg_cfg / "omarchy" / "icons" / "arcade" / "omastudio.svg").write_text("<svg/>\n", encoding="utf-8")
+            p_guard = run_omastudio("omarchy-icons", "install")
+            self.assertEqual(p_guard.returncode, 0, p_guard.stderr)
+            self.assertFalse(dst_paper.exists(), "Must skip .git icon set")
+            self.assertFalse(dst_arcade.exists(), "Must skip set with custom omastudio.svg")
+
+            # Invalid subcommand exits 2
+            p_bad = run_omastudio("omarchy-icons", "bogus")
+            self.assertEqual(p_bad.returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

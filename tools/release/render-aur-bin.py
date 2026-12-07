@@ -114,6 +114,7 @@ def render_pkgbuild(
         '    install -Dm644 share/icons/hicolor/scalable/apps/omastudio.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/omastudio.svg"\n'
         '    install -Dm644 share/icons/hicolor/scalable/apps/omastudio-mono.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/omastudio-mono.svg"\n'
         '    install -Dm644 share/omastudio/icons/papercraft/omastudio.svg.tpl "$pkgdir/usr/share/omastudio/icons/papercraft/omastudio.svg.tpl"\n'
+        '    install -Dm644 share/omastudio/icons/arcade/omastudio.svg.tpl "$pkgdir/usr/share/omastudio/icons/arcade/omastudio.svg.tpl"\n'
         "    # Omarchy bar widget; `omastudio omarchy-plugin install` copies it into ~/.config/omarchy/plugins\n"
         '    install -Dm644 -t "$pkgdir/usr/share/omastudio/omarchy-plugin" share/omastudio/omarchy-plugin/Panel.qml share/omastudio/omarchy-plugin/manifest.json\n'
         '    install -Dm644 -t "$pkgdir/usr/share/omastudio/omarchy-plugin/i18n" share/omastudio/omarchy-plugin/i18n/*.json\n'

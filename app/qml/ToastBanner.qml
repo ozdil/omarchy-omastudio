@@ -25,7 +25,7 @@ Rectangle {
     implicitWidth: banner.anchorColumn ? Math.min(banner.anchorColumn.width - 32, toastContent.implicitWidth + 28) : (toastContent.implicitWidth + 28)
     implicitHeight: Theme.sp(32)
     radius: Theme.r(16)
-    color: Theme.bgDark
+    color: Theme.popupBg
     border.color: banner.host ? banner.host.toastColor : Theme.accent
     border.width: 1
     clip: true

@@ -779,7 +779,7 @@ ColumnLayout {
             font.family: Theme.fontFamily
             font.pixelSize: Theme.px(9)
             font.weight: Font.Bold
-            color: sb.primary ? Theme.accentText : Theme.textMain
+            color: sb.primary ? Theme.onColor(sbMouse.containsMouse ? Theme.accentHover : Theme.accent) : Theme.textMain
         }
         MouseArea {
             id: sbMouse
@@ -791,11 +791,12 @@ ColumnLayout {
     }
 
     component InputBox: Rectangle {
+        property bool focused: false
         Layout.fillWidth: true
         implicitHeight: Theme.sp(28)
         radius: Theme.r(4)
         color: Theme.bgCard
-        border.color: Theme.border
+        border.color: focused ? Theme.accent : Theme.controlBorder("normal")
         border.width: 1
     }
 
@@ -834,6 +835,7 @@ ColumnLayout {
     }
 
     InputBox {
+        focused: promptInput.activeFocus
         BoundedTextInput {
             id: promptInput
             anchors.fill: parent
@@ -930,6 +932,7 @@ ColumnLayout {
 
         InputBox {
             visible: root.setupProvider !== ""
+            focused: modelInput.activeFocus
             BoundedTextInput {
                 id: modelInput
                 anchors.fill: parent
@@ -953,6 +956,7 @@ ColumnLayout {
                 return false;
             }
             InputBox {
+                focused: keyInput.activeFocus
                 TextInput {
                     id: keyInput
                     anchors.fill: parent
@@ -960,6 +964,9 @@ ColumnLayout {
                     verticalAlignment: TextInput.AlignVCenter
                     echoMode: TextInput.Password
                     maximumLength: 512
+                    selectByMouse: true
+                    selectionColor: Theme.withAlpha(Theme.accent, Theme.selectionAlpha)
+                    selectedTextColor: Theme.textMain
                     clip: true
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.px(10)

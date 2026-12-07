@@ -140,15 +140,15 @@ omastudio status && omastudio gpu && omastudio npu
 * **Omarchy Local (`omarchy-local`):** Automatically discovers running `kind == "text"` models from `~/.local/state/omarchy/agent-local/status.json` (`$XDG_STATE_HOME` first) and paired **Tailscale** peers from `network.json`, authenticating over stdin (`curl -K -`) with `~/.config/omarchy/agent-local/key` and per-host `remotes/<host>.key`.
 * **Live agent routing:** Follows `~/.config/omarchy/defaults/local-model` and routes directly to `omarchy-local` when `defaults/agent` is `local`. Forwards Omarchy 4.6 multi-account `PATH` (`~/.local/share/omarchy/agent-accounts/bin`) and `CLAUDE_CONFIG_DIR` / `CODEX_HOME` / `GROK_HOME` / `OMARCHY_AGENT_{CLAUDE,CODEX,GROK}_HOME` pins.
 
-### Managed Bar Plugin, Folio, Omaview & Papercraft Icon
+### Managed Bar Plugin, Folio, Omaview & Theme-Adaptive Icons
 
 ```bash
 # Install symlink-free 50-language bar widget (validated by omarchy-plugin-validate)
 omastudio omarchy-plugin install
 
-# Activate the 512×512 themed Papercraft SVG icon template
-install -Dm644 /usr/share/omastudio/icons/papercraft/omastudio.svg.tpl \
-  ~/.config/omarchy/icons/papercraft/omastudio.svg.tpl && omarchy-theme-set-icons
+# Sync Papercraft & Arcade SVG icon templates into ~/.config/omarchy/icons and refresh via
+# omarchy-theme-set-icons (runs automatically on first launch on Omarchy; use `remove` to opt out)
+omastudio omarchy-icons install
 
 # Install shared AI skill (~/.agents/skills/omastudio/SKILL.md + harness links) and register MCP
 omastudio skill
@@ -273,7 +273,7 @@ omastudio --cli help                               # complete CLI reference
 | `~/.cache/omastudio/` | Previews, Vulkan pipeline cache, cloud cache |
 | `~/.agents/skills/omastudio/SKILL.md` | Shared AI agent skill |
 | `~/.config/omarchy/plugins/ozdil.omastudio/` | Managed symlink-free Omarchy bar plugin |
-| `~/.config/omarchy/icons/papercraft/omastudio.svg.tpl` | Optional user-activated Papercraft SVG icon template |
+| `~/.config/omarchy/icons/{papercraft,arcade}/omastudio.svg.tpl` | Managed theme-adaptive Papercraft & Arcade SVG icon templates |
 
 </details>
 

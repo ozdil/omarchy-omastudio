@@ -27,6 +27,8 @@ Rectangle {
         anchors.margins: 10
         clip: true
         contentWidth: availableWidth
+        ScrollBar.vertical: OmaScrollBar { policy: ScrollBar.AsNeeded }
+        ScrollBar.horizontal: OmaScrollBar { policy: ScrollBar.AlwaysOff }
 
         ColumnLayout {
             width: parent.width

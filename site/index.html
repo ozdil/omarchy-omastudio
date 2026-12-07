@@ -479,16 +479,14 @@
           </article>
 
           <article class="omarchy-card reveal">
-            <h3 data-i18n="oma_2_t">Themed Papercraft SVG Icon</h3>
-            <p data-i18n="oma_2_p">A 512×512 Papercraft template wired to Omarchy 4.6's <code>{{ icon_* }}</code> palette tokens so launcher, dock, and titlebar icons follow your active theme.</p>
+            <h3 data-i18n="oma_2_t">Theme-Adaptive Papercraft &amp; Arcade Icons</h3>
+            <p data-i18n="oma_2_p">Papercraft and 16×16 Arcade SVG templates wired to Omarchy 4.6's <code>{{ icon_* }}</code> palette tokens sync automatically on launch so launcher, dock, and About icons follow your active theme.</p>
             <div class="code-block">
               <div class="code-header">
                 <span>bash</span>
-                <button type="button" class="copy-btn" data-copy="install -Dm644 /usr/share/omastudio/icons/papercraft/omastudio.svg.tpl ~/.config/omarchy/icons/papercraft/omastudio.svg.tpl && omarchy-theme-set-icons">Copy</button>
+                <button type="button" class="copy-btn" data-copy="omastudio omarchy-icons install">Copy</button>
               </div>
-              <pre><code>install -Dm644 /usr/share/omastudio/icons/papercraft/omastudio.svg.tpl \
-  ~/.config/omarchy/icons/papercraft/omastudio.svg.tpl \
-  &amp;&amp; omarchy-theme-set-icons</code></pre>
+              <pre><code>omastudio omarchy-icons install</code></pre>
             </div>
           </article>
 

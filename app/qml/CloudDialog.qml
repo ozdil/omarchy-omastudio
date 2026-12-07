@@ -137,6 +137,9 @@ Rectangle {
             verticalAlignment: TextInput.AlignVCenter
             echoMode: TextInput.Password
             maximumLength: 256
+            selectByMouse: true
+            selectionColor: Theme.withAlpha(Theme.accent, Theme.selectionAlpha)
+            selectedTextColor: Theme.textMain
             clip: true
             font.family: Theme.fontFamily
             font.pixelSize: Theme.px(11)
@@ -160,7 +163,7 @@ Rectangle {
         contentHeight: content.implicitHeight
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ScrollBar { policy: flick.contentHeight > flick.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+        ScrollBar.vertical: OmaScrollBar { policy: flick.contentHeight > flick.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
 
         ColumnLayout {
             id: content

@@ -95,7 +95,7 @@ Rectangle {
                     implicitWidth: shadowText.implicitWidth + 8
                     implicitHeight: Theme.px(11) + 8
                     radius: Theme.r(3)
-                    color: root.showClippingShadows ? Theme.shadowClip : Qt.rgba(0.2, 0.5, 1.0, 0.15)
+                    color: root.showClippingShadows ? Theme.shadowClip : Theme.withAlpha(Theme.shadowClip, 0.15)
                     border.color: Theme.shadowClip
 
                     Text {
@@ -105,7 +105,7 @@ Rectangle {
                         textFormat: Text.PlainText
                         font.pixelSize: Theme.px(11)
                         font.family: Theme.monoFont
-                        color: root.showClippingShadows ? "#ffffff" : Theme.shadowClip
+                        color: root.showClippingShadows ? Theme.onColor(Theme.shadowClip) : Theme.shadowClip
                     }
 
                     MouseArea {
@@ -132,7 +132,7 @@ Rectangle {
                     implicitWidth: highText.implicitWidth + 8
                     implicitHeight: Theme.px(11) + 8
                     radius: Theme.r(3)
-                    color: root.showClippingHighlights ? Theme.highlightClip : Qt.rgba(1.0, 0.3, 0.4, 0.15)
+                    color: root.showClippingHighlights ? Theme.highlightClip : Theme.withAlpha(Theme.highlightClip, 0.15)
                     border.color: Theme.highlightClip
 
                     Text {
@@ -142,7 +142,7 @@ Rectangle {
                         textFormat: Text.PlainText
                         font.pixelSize: Theme.px(11)
                         font.family: Theme.monoFont
-                        color: root.showClippingHighlights ? "#ffffff" : Theme.highlightClip
+                        color: root.showClippingHighlights ? Theme.onColor(Theme.highlightClip) : Theme.highlightClip
                     }
 
                     MouseArea {
@@ -216,6 +216,7 @@ Rectangle {
                     var green = root.histData.green || [];
                     var blue = root.histData.blue || [];
                     var luma = root.histData.luma || [];
+                    var dark = Theme.isDarkTheme;
 
                     // Grid lines (25%, 50%, 75%)
                     ctx.strokeStyle = String(Theme.border);
@@ -249,11 +250,11 @@ Rectangle {
                         ctx.stroke();
                     }
 
-                    ctx.globalCompositeOperation = "screen";
-                    drawCurve(red, "#f7768e", "rgba(247, 118, 142, 0.12)");
-                    drawCurve(green, "#9ece6a", "rgba(158, 206, 106, 0.12)");
-                    drawCurve(blue, "#7aa2f7", "rgba(122, 162, 247, 0.12)");
-                    drawCurve(luma, "rgba(255, 255, 255, 0.4)", null);
+                    ctx.globalCompositeOperation = dark ? "screen" : "source-over";
+                    drawCurve(red, dark ? "#f7768e" : "#d20f39", dark ? "rgba(247, 118, 142, 0.12)" : "rgba(210, 15, 57, 0.14)");
+                    drawCurve(green, dark ? "#9ece6a" : "#40a02b", dark ? "rgba(158, 206, 106, 0.12)" : "rgba(64, 160, 43, 0.14)");
+                    drawCurve(blue, dark ? "#7aa2f7" : "#1e66f5", dark ? "rgba(122, 162, 247, 0.12)" : "rgba(30, 102, 245, 0.14)");
+                    drawCurve(luma, Theme.withAlpha(Theme.textMain, dark ? 0.45 : 0.6), null);
                     ctx.globalCompositeOperation = "source-over";
                 }
 
@@ -294,7 +295,7 @@ Rectangle {
                             }
                         }
                     }
-                    ctx.fillStyle = "#7dcfff";
+                    ctx.fillStyle = Theme.isDarkTheme ? "#7dcfff" : "#04a5e5";
                     for (var bi = 0; bi < 8; bi++) {
                         var pts = buckets[bi];
                         if (pts.length === 0) continue;
@@ -314,6 +315,10 @@ Rectangle {
                     var pg = root.histData.parade_g || [];
                     var pb = root.histData.parade_b || [];
                     if (pr.length < 32 * 32) return;
+                    var dark = Theme.isDarkTheme;
+                    var redHex = dark ? "#f7768e" : "#d20f39";
+                    var greenHex = dark ? "#9ece6a" : "#40a02b";
+                    var blueHex = dark ? "#7aa2f7" : "#1e66f5";
 
                     var channelW = w / 3.0;
                     var colW = channelW / 32.0;
@@ -329,9 +334,9 @@ Rectangle {
 
                     ctx.font = "" + Theme.px(8) + "px '" + Theme.monoFont + "'";
                     ctx.textAlign = "center";
-                    ctx.fillStyle = "#f7768e"; ctx.fillText(qsTr("RED"), channelW * 0.5, 9);
-                    ctx.fillStyle = "#9ece6a"; ctx.fillText(qsTr("GREEN"), channelW * 1.5, 9);
-                    ctx.fillStyle = "#7aa2f7"; ctx.fillText(qsTr("BLUE"), channelW * 2.5, 9);
+                    ctx.fillStyle = redHex; ctx.fillText(qsTr("RED"), channelW * 0.5, 9);
+                    ctx.fillStyle = greenHex; ctx.fillText(qsTr("GREEN"), channelW * 1.5, 9);
+                    ctx.fillStyle = blueHex; ctx.fillText(qsTr("BLUE"), channelW * 2.5, 9);
 
                     function renderChannelData(data, offsetX, baseHex) {
                         var chBuckets = [[], [], [], [], [], [], [], []];
@@ -359,15 +364,16 @@ Rectangle {
                         ctx.globalAlpha = 1.0;
                     }
 
-                    renderChannelData(pr, 0, "#f7768e");
-                    renderChannelData(pg, channelW, "#9ece6a");
-                    renderChannelData(pb, channelW * 2, "#7aa2f7");
+                    renderChannelData(pr, 0, redHex);
+                    renderChannelData(pg, channelW, greenHex);
+                    renderChannelData(pb, channelW * 2, blueHex);
                 }
 
                 // 4. DaVinci Vectorscope with Skin Tone Line (I-Bar)
                 function drawVectorscope(ctx, w, h) {
                     var vec = root.histData.vectorscope || [];
                     if (vec.length < 48 * 48) return;
+                    var dark = Theme.isDarkTheme;
 
                     var cx = w / 2;
                     var cy = h / 2;
@@ -395,7 +401,7 @@ Rectangle {
                         var a = angleDeg * (Math.PI / 180.0);
                         return { x: cx + Math.cos(a) * radius, y: cy - Math.sin(a) * radius };
                     }
-                    ctx.strokeStyle = "rgba(255, 180, 100, 0.75)";
+                    ctx.strokeStyle = dark ? "rgba(255, 180, 100, 0.75)" : "rgba(190, 95, 25, 0.85)";
                     ctx.lineWidth = 1.5;
                     ctx.beginPath();
                     ctx.moveTo(cx, cy);
@@ -403,7 +409,7 @@ Rectangle {
                     ctx.lineTo(skinEnd.x, skinEnd.y);
                     ctx.stroke();
 
-                    ctx.fillStyle = "rgba(255, 180, 100, 0.85)";
+                    ctx.fillStyle = dark ? "rgba(255, 180, 100, 0.85)" : "rgba(190, 95, 25, 0.95)";
                     ctx.font = "" + Theme.px(7) + "px '" + Theme.monoFont + "'";
                     ctx.textAlign = "left";
                     var skinLabel = toScreen(123.0, maxRadius - 14);
@@ -412,12 +418,12 @@ Rectangle {
                     // 75 % colour bars in BT.709 Cb/Cr: angle and distance from the
                     // centre (1.0 = the edge of the grid, Cb or Cr = ±0.5)
                     var targets = [
-                        { name: "R", angle: 102.9, dist: 0.769, col: "#f7768e" },
-                        { name: "Mg", angle: 49.7, dist: 0.894, col: "#bb9af7" },
-                        { name: "B", angle: -5.2, dist: 0.753, col: "#7aa2f7" },
-                        { name: "Cy", angle: -77.1, dist: 0.769, col: "#7dcfff" },
-                        { name: "G", angle: -130.3, dist: 0.894, col: "#9ece6a" },
-                        { name: "Yl", angle: 174.8, dist: 0.753, col: "#e0af68" }
+                        { name: "R", angle: 102.9, dist: 0.769, col: dark ? "#f7768e" : "#d20f39" },
+                        { name: "Mg", angle: 49.7, dist: 0.894, col: dark ? "#bb9af7" : "#8839ef" },
+                        { name: "B", angle: -5.2, dist: 0.753, col: dark ? "#7aa2f7" : "#1e66f5" },
+                        { name: "Cy", angle: -77.1, dist: 0.769, col: dark ? "#7dcfff" : "#04a5e5" },
+                        { name: "G", angle: -130.3, dist: 0.894, col: dark ? "#9ece6a" : "#40a02b" },
+                        { name: "Yl", angle: 174.8, dist: 0.753, col: dark ? "#e0af68" : "#df8e1d" }
                     ];
 
                     ctx.lineWidth = 1;
@@ -445,7 +451,7 @@ Rectangle {
                             }
                         }
                     }
-                    ctx.fillStyle = "#9ece6a";
+                    ctx.fillStyle = dark ? "#9ece6a" : "#40a02b";
                     for (var bi = 0; bi < 8; bi++) {
                         var pts = vecBuckets[bi];
                         if (pts.length === 0) continue;
@@ -469,7 +475,10 @@ Rectangle {
     // Repaint in the new colours and font when the Omarchy theme or font changes
     Connections {
         target: Theme
+        function onIsDarkThemeChanged() { scopeCanvas.requestPaint(); }
         function onBgDarkChanged() { scopeCanvas.requestPaint(); }
+        function onBorderChanged() { scopeCanvas.requestPaint(); }
+        function onTextMainChanged() { scopeCanvas.requestPaint(); }
         function onTextDimChanged() { scopeCanvas.requestPaint(); }
         function onSystemFontChanged() { scopeCanvas.requestPaint(); }
         function onFontBaseChanged() { scopeCanvas.requestPaint(); }

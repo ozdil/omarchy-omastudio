@@ -96,7 +96,7 @@ ColumnLayout {
         Rectangle {
             implicitWidth: 18
             implicitHeight: Theme.sp(18)
-            radius: 9
+            radius: Theme.r(9)
             color: resetMouse.containsMouse ? Theme.bgCardHover : "transparent"
             Text {
                 anchors.centerIn: parent
@@ -160,7 +160,7 @@ ColumnLayout {
                 }
 
                 // Center crosshair
-                ctx.strokeStyle = "rgba(255, 255, 255, 0.25)";
+                ctx.strokeStyle = Theme.withAlpha(Theme.textMain, 0.25);
                 ctx.lineWidth = 1;
                 ctx.beginPath();
                 ctx.moveTo(cx - 10, cy);
@@ -172,7 +172,7 @@ ColumnLayout {
                 // Outer border ring
                 ctx.beginPath();
                 ctx.arc(cx, cy, r, 0, Math.PI * 2);
-                ctx.strokeStyle = "rgba(255, 255, 255, 0.15)";
+                ctx.strokeStyle = Theme.withAlpha(Theme.textMain, 0.18);
                 ctx.lineWidth = 1.5;
                 ctx.stroke();
             }
@@ -180,6 +180,7 @@ ColumnLayout {
             Connections {
                 target: Theme
                 function onBgCardChanged() { wheelDisc.requestPaint(); }
+                function onTextMainChanged() { wheelDisc.requestPaint(); }
             }
 
             Component.onCompleted: requestPaint()
@@ -193,7 +194,7 @@ ColumnLayout {
             radius: Theme.r(6)
             x: wheelContainer.width / 2 - width / 2
             y: wheelContainer.height / 2 - height / 2
-            color: "#ffffff"
+            color: Theme.onColor(Theme.bgCard)
             border.color: Theme.bgBase
             border.width: 2
             z: 10

@@ -259,6 +259,8 @@ QtObject {
     // Filesystem Paths for Omarchy System Theme
     readonly property string homeDir: Host.homeDir
     readonly property string omarchyStateDir: root.joinPath(Host.xdgStateDir, "/omarchy/current")
+    property string iconRevision: ""
+    readonly property string themedAppIconPath: root.joinPath(root.omarchyStateDir, "/icons/omastudio.svg")
 
     property string lastLoadedRaw: ""
 
@@ -309,15 +311,31 @@ QtObject {
             }
         }
 
-        var mode = dict["mode"] || "dark";
-        root.isDarkTheme = (mode !== "light");
+        // Explicit mode wins; custom themes omitting `mode` infer dark vs light from background luminance
+        var rawBase = dict["background"] || dict["bg"] || "";
+        var mode = dict["mode"] ? dict["mode"].toLowerCase() : "";
+        if (mode === "light") {
+            root.isDarkTheme = false;
+        } else if (mode === "dark") {
+            root.isDarkTheme = true;
+        } else if (rawBase !== "") {
+            root.isDarkTheme = root.luminance(rawBase) < 0.5;
+        } else {
+            root.isDarkTheme = true;
+        }
 
-        // Foundational colors
-        var base = dict["background"] || dict["bg"] || (root.isDarkTheme ? "#16161e" : "#f0f2f5");
+        // Foundational colors (supports both canonical and legacy Omarchy colors.toml aliases)
+        var base = rawBase || (root.isDarkTheme ? "#16161e" : "#f0f2f5");
         var fg = dict["foreground"] || dict["fg"] || (root.isDarkTheme ? "#c0caf5" : "#1a1b26");
         var acc = dict["accent"] || dict["color4"] || dict["color6"] || "#7aa2f7";
         var sel = dict["selection"] || dict["selection_background"] || "";
         var mut = dict["muted"] || dict["color8"] || "";
+        var darkBg = dict["dark_background"] || dict["dark_bg"] || "";
+        var darkerBg = dict["darker_background"] || dict["darker_bg"] || "";
+        var lighterBg = dict["lighter_background"] || dict["lighter_bg"] || "";
+        var brightFg = dict["bright_foreground"] || dict["bright_fg"] || "";
+        var lightFg = dict["light_foreground"] || dict["light_fg"] || "";
+        var darkFg = dict["dark_foreground"] || dict["dark_fg"] || "";
         // fg/acc are hex strings; convert to color so .r/.g/.b exist for Qt.rgba below
         var fgC = Qt.lighter(fg, 1.0);
         var accC = Qt.lighter(acc, 1.0);
@@ -325,29 +343,29 @@ QtObject {
         root.bgBase = base;
 
         if (root.isDarkTheme) {
-            root.bgDark = dict["dark_background"] || dict["darker_background"] || dict["color0"] || Qt.darker(base, 1.3);
-            root.bgSurface = dict["lighter_background"] || Qt.lighter(base, 1.15);
+            root.bgDark = darkBg || darkerBg || dict["color0"] || Qt.darker(base, 1.3);
+            root.bgSurface = lighterBg || Qt.lighter(base, 1.15);
             root.bgCard = (sel && sel !== base) ? sel : Qt.lighter(base, 1.3);
             root.bgCardHover = Qt.lighter(root.bgCard, 1.15);
             root.border = mut ? mut : Qt.rgba(fgC.r, fgC.g, fgC.b, 0.14);
             root.borderLight = acc ? Qt.rgba(accC.r, accC.g, accC.b, 0.35) : Qt.rgba(fgC.r, fgC.g, fgC.b, 0.22);
-            root.textMain = dict["bright_foreground"] || fg;
-            root.textMuted = dict["light_foreground"] || mut || Qt.rgba(fgC.r, fgC.g, fgC.b, 0.65);
-            root.textDim = dict["dark_foreground"] || dict["color8"] || Qt.rgba(fgC.r, fgC.g, fgC.b, 0.40);
+            root.textMain = brightFg || fg;
+            root.textMuted = lightFg || mut || Qt.rgba(fgC.r, fgC.g, fgC.b, 0.65);
+            root.textDim = darkFg || dict["color8"] || Qt.rgba(fgC.r, fgC.g, fgC.b, 0.40);
         } else {
-            root.bgDark = dict["dark_background"] || Qt.darker(base, 1.08);
-            root.bgSurface = dict["lighter_background"] || Qt.lighter(base, 1.02);
+            root.bgDark = darkBg || Qt.darker(base, 1.08);
+            root.bgSurface = lighterBg || Qt.lighter(base, 1.02);
             root.bgCard = (sel && sel !== base) ? sel : Qt.darker(base, 1.04);
             root.bgCardHover = Qt.darker(root.bgCard, 1.06);
             root.border = mut ? mut : Qt.rgba(fgC.r, fgC.g, fgC.b, 0.14);
             root.borderLight = acc ? Qt.rgba(accC.r, accC.g, accC.b, 0.35) : Qt.rgba(fgC.r, fgC.g, fgC.b, 0.22);
-            root.textMain = dict["bright_foreground"] || fg;
-            root.textMuted = dict["light_foreground"] || mut || Qt.rgba(fgC.r, fgC.g, fgC.b, 0.65);
-            root.textDim = dict["dark_foreground"] || dict["color8"] || Qt.rgba(fgC.r, fgC.g, fgC.b, 0.40);
+            root.textMain = brightFg || fg;
+            root.textMuted = lightFg || mut || Qt.rgba(fgC.r, fgC.g, fgC.b, 0.65);
+            root.textDim = darkFg || dict["color8"] || Qt.rgba(fgC.r, fgC.g, fgC.b, 0.40);
         }
 
         root.accent = acc;
-        root.accentHover = dict["bright_cyan"] || dict["bright_blue"] || Qt.lighter(acc, 1.2);
+        root.accentHover = root.isDarkTheme ? Qt.lighter(acc, 1.15) : Qt.darker(acc, 1.12);
         root.accentPurple = dict["purple"] || dict["magenta"] || dict["color5"] || dict["color13"] || "#bb9af7";
         root.accentMagenta = dict["bright_magenta"] || dict["magenta"] || dict["color5"] || "#f778ba";
         root.accentGreen = dict["bright_green"] || dict["green"] || dict["color2"] || dict["color10"] || "#9ece6a";
@@ -366,6 +384,7 @@ QtObject {
         root.refreshHyprland();
         root.shellToml.reload();
         root.userShellToml.reload();
+        root.iconsRevisionFile.reload();
         root.themeNameFile.reload();
         root.colorsFile.reload();
         return "Theme reloaded: " + root.themeName;
@@ -376,6 +395,14 @@ QtObject {
         path: root.joinPath(root.omarchyStateDir, "/theme/colors.toml")
         watch: true
         onLoaded: root.loadColors(text)
+    }
+
+    // icons.revision: bumped by omarchy-theme-set-icons whenever themed app icons are redrawn
+    property WatchedFile iconsRevisionFile: WatchedFile {
+        path: root.joinPath(root.omarchyStateDir, "/icons.revision")
+        watch: true
+        onLoaded: root.iconRevision = text.trim()
+        onLoadFailed: root.iconRevision = ""
     }
 
     // fontconfig's monospace family: omarchy-font-set rewrites fonts.conf
@@ -456,6 +483,9 @@ QtObject {
                 root.themeName = n;
                 root.lastLoadedRaw = "";
                 root.colorsFile.reload();
+                root.shellToml.reload();
+                root.iconsRevisionFile.reload();
+                root.refreshHyprland();
             }
         }
     }

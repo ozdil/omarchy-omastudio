@@ -208,7 +208,7 @@ Rectangle {
                     font.family: Theme.monoFont
                     font.pixelSize: Theme.px(10)
                     font.weight: Font.Bold
-                    color: Theme.highlightClip
+                    color: Theme.urgent
                 }
                 MouseArea {
                     id: resetBtnMouse
@@ -290,6 +290,8 @@ Rectangle {
         anchors.margins: 12
         clip: true
         contentWidth: availableWidth
+        ScrollBar.vertical: OmaScrollBar { policy: ScrollBar.AsNeeded }
+        ScrollBar.horizontal: OmaScrollBar { policy: ScrollBar.AlwaysOff }
 
         ColumnLayout {
             width: parent.width

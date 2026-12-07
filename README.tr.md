@@ -140,15 +140,15 @@ omastudio status && omastudio gpu && omastudio npu
 * **Omarchy Local (`omarchy-local`):** Çalışan `kind == "text"` modellerini `~/.local/state/omarchy/agent-local/status.json` (`$XDG_STATE_HOME` öncelikli) ve eşleşmiş **Tailscale** cihazlarını `network.json` dosyasından okur; kimlik doğrulamayı `~/.config/omarchy/agent-local/key` ve cihaz bazlı `remotes/<host>.key` ile stdin üzerinden (`curl -K -`) yapar.
 * **Canlı ajan yönlendirme:** `~/.config/omarchy/defaults/local-model` ayarını izler ve `defaults/agent` değeri `local` olduğunda doğrudan `omarchy-local`'a yönlendirir. Omarchy 4.6 çoklu hesap `PATH` (`~/.local/share/omarchy/agent-accounts/bin`) ve `CLAUDE_CONFIG_DIR` / `CODEX_HOME` / `GROK_HOME` / `OMARCHY_AGENT_{CLAUDE,CODEX,GROK}_HOME` değişkenlerini iletir.
 
-### Yönetilen Çubuk Eklentisi, Folio, Omaview ve Papercraft İkonu
+### Yönetilen Çubuk Eklentisi, Folio, Omaview ve Tema Uyumlu İkonlar
 
 ```bash
 # Sembolik bağlantısız 50 dilli çubuk eklentisini kur (omarchy-plugin-validate ile doğrulanır)
 omastudio omarchy-plugin install
 
-# 512×512 temalı Papercraft SVG ikon şablonunu etkinleştir
-install -Dm644 /usr/share/omastudio/icons/papercraft/omastudio.svg.tpl \
-  ~/.config/omarchy/icons/papercraft/omastudio.svg.tpl && omarchy-theme-set-icons
+# Papercraft ve Arcade SVG ikon şablonlarını ~/.config/omarchy/icons altına kur ve
+# omarchy-theme-set-icons ile yenile (Omarchy'de ilk açılışta otomatik çalışır; devre dışı bırakmak için `remove`)
+omastudio omarchy-icons install
 
 # Ortak ajan becerisini (~/.agents/skills/omastudio/SKILL.md) kur ve MCP sunucusunu kaydet
 omastudio skill
@@ -273,7 +273,7 @@ omastudio --cli help                               # tüm komutlar
 | `~/.cache/omastudio/` | Önizlemeler, Vulkan işlem hattı önbelleği, bulut önbelleği |
 | `~/.agents/skills/omastudio/SKILL.md` | Ortak yapay zekâ ajan becerisi |
 | `~/.config/omarchy/plugins/ozdil.omastudio/` | Yönetilen sembolik bağlantısız Omarchy çubuk eklentisi |
-| `~/.config/omarchy/icons/papercraft/omastudio.svg.tpl` | İsteğe bağlı temalı Papercraft SVG ikon şablonu |
+| `~/.config/omarchy/icons/{papercraft,arcade}/omastudio.svg.tpl` | Yönetilen tema uyumlu Papercraft ve Arcade SVG ikon şablonları |
 
 </details>
 

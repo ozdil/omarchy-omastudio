@@ -1434,7 +1434,7 @@ Rectangle {
                     textFormat: Text.PlainText
                     font.pixelSize: Theme.px(9)
                     font.weight: Font.Bold
-                    color: resetMouse.containsMouse ? Theme.accentText : Theme.accent
+                    color: resetMouse.containsMouse ? Theme.onColor(Theme.accentHover) : Theme.accent
                 }
 
                 MouseArea {

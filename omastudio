@@ -505,6 +505,207 @@ case "${1:-}" in
         esac
         exit 0
         ;;
+    omarchy-icons)
+        # `omastudio omarchy-icons [install|remove|status]`: installs OmaStudio's
+        # theme-adaptive Papercraft and Arcade SVG templates into ~/.config/omarchy/icons
+        # and runs `omarchy-theme-set-icons` so the launcher, dock and About dialog
+        # follow the active Omarchy theme and icon set.
+        ICONS_DIR="${SAN_XDG_CONFIG_HOME}/omarchy/icons"
+        ICONS_STATE_DIR="${SAN_XDG_STATE_HOME}/omastudio"
+        ICONS_STATE_FILE="${ICONS_STATE_DIR}/omarchy-icons.state"
+        ICON_TPL_SRC=""
+        for SRC in "${DIR}/assets/icons" "${DIR}/../share/omastudio/icons" \
+                   "${HOME}/.local/share/omastudio/icons" "/usr/share/omastudio/icons"; do
+            if [[ -f "${SRC}/papercraft/omastudio.svg.tpl" && ! -L "${SRC}/papercraft/omastudio.svg.tpl" ]]; then
+                ICON_TPL_SRC="${SRC}"
+                break
+            fi
+        done
+
+        icon_sha256() {
+            local _line
+            _line="$(run_sanitized /usr/bin/sha256sum -- "$1")"
+            printf '%s\n' "${_line%% *}"
+        }
+
+        icon_state_get() {
+            local _key="$1" _line
+            if [[ -f "${ICONS_STATE_FILE}" && ! -L "${ICONS_STATE_FILE}" ]]; then
+                while IFS= read -r _line; do
+                    if [[ "${_line}" == "${_key}="* ]]; then
+                        printf '%s\n' "${_line#*=}"
+                        return 0
+                    fi
+                done < "${ICONS_STATE_FILE}"
+            fi
+            return 1
+        }
+
+        icon_state_write() {
+            local _content="$1" _tmp
+            if [[ -L "${ICONS_STATE_DIR}" || ( -e "${ICONS_STATE_DIR}" && ! -d "${ICONS_STATE_DIR}" ) ]]; then
+                echo "Refusing to write icon state into non-directory or symlink: ${ICONS_STATE_DIR}" >&2
+                return 1
+            fi
+            if [[ -L "${ICONS_STATE_FILE}" || ( -e "${ICONS_STATE_FILE}" && ! -f "${ICONS_STATE_FILE}" ) ]]; then
+                echo "Refusing to overwrite non-regular file or symlink: ${ICONS_STATE_FILE}" >&2
+                return 1
+            fi
+            run_sanitized /usr/bin/install -d -m 755 "${ICONS_STATE_DIR}"
+            _tmp="$(run_sanitized /usr/bin/mktemp "${ICONS_STATE_DIR}/.omarchy-icons.state.$$.XXXXXX")"
+            printf '%s' "${_content}" > "${_tmp}"
+            run_sanitized /usr/bin/chmod 644 "${_tmp}"
+            run_sanitized /usr/bin/mv -T "${_tmp}" "${ICONS_STATE_FILE}"
+        }
+
+        ICON_ACTION="${2:-install}"
+        ICON_QUIET=0
+        if [[ "${3:-}" == "--quiet" || "${3:-}" == "-q" ]]; then
+            ICON_QUIET=1
+        elif [[ -n "${3:-}" ]]; then
+            echo "Usage: omastudio omarchy-icons [install|remove|status]" >&2
+            exit 2
+        fi
+
+        case "${ICON_ACTION}" in
+            install)
+                if [[ -z "${ICON_TPL_SRC}" || ! -d "${ICON_TPL_SRC}" ]]; then
+                    echo "OmaStudio icon templates were not found (papercraft/omastudio.svg.tpl)" >&2
+                    exit 1
+                fi
+                if [[ -L "${ICONS_DIR}" || ( -e "${ICONS_DIR}" && ! -d "${ICONS_DIR}" ) ]]; then
+                    echo "Refusing to install icons into non-directory or symlink: ${ICONS_DIR}" >&2
+                    exit 1
+                fi
+                ICON_CHANGED=0
+                NEW_STATE=""
+                for SET in papercraft arcade; do
+                    SRC_TPL="${ICON_TPL_SRC}/${SET}/omastudio.svg.tpl"
+                    if [[ ! -f "${SRC_TPL}" || -L "${SRC_TPL}" ]]; then
+                        continue
+                    fi
+                    SET_DIR="${ICONS_DIR}/${SET}"
+                    DST_TPL="${SET_DIR}/omastudio.svg.tpl"
+                    if [[ -L "${SET_DIR}" || ( -e "${SET_DIR}" && ! -d "${SET_DIR}" ) ]]; then
+                        [[ "${ICON_QUIET}" == "1" ]] || echo "Skipping ${SET_DIR} (not a regular directory)" >&2
+                        continue
+                    fi
+                    if [[ -e "${SET_DIR}/.git" || -L "${SET_DIR}/.git" ]]; then
+                        [[ "${ICON_QUIET}" == "1" ]] || echo "Skipping ${SET_DIR} (git-managed icon set)" >&2
+                        continue
+                    fi
+                    if [[ -e "${SET_DIR}/omastudio.svg" || -L "${SET_DIR}/omastudio.svg" ]]; then
+                        [[ "${ICON_QUIET}" == "1" ]] || echo "Skipping ${SET_DIR} (custom omastudio.svg present)" >&2
+                        continue
+                    fi
+                    if [[ -L "${DST_TPL}" || ( -e "${DST_TPL}" && ! -f "${DST_TPL}" ) ]]; then
+                        [[ "${ICON_QUIET}" == "1" ]] || echo "Skipping ${DST_TPL} (not a regular file)" >&2
+                        continue
+                    fi
+                    SRC_HASH="$(icon_sha256 "${SRC_TPL}")"
+                    if [[ -f "${DST_TPL}" ]]; then
+                        CUR_HASH="$(icon_sha256 "${DST_TPL}")"
+                        if [[ "${CUR_HASH}" == "${SRC_HASH}" ]]; then
+                            NEW_STATE+="${SET}=${SRC_HASH}"$'\n'
+                            [[ "${ICON_QUIET}" == "1" ]] || echo "Up to date: ${DST_TPL}"
+                            continue
+                        fi
+                        PREV_HASH="$(icon_state_get "${SET}" || true)"
+                        if [[ -n "${PREV_HASH}" && "${CUR_HASH}" == "${PREV_HASH}" ]]; then
+                            run_sanitized /usr/bin/install -DTm644 -- "${SRC_TPL}" "${DST_TPL}"
+                            ICON_CHANGED=1
+                            NEW_STATE+="${SET}=${SRC_HASH}"$'\n'
+                            [[ "${ICON_QUIET}" == "1" ]] || echo "Updated ${DST_TPL}"
+                        else
+                            [[ "${ICON_QUIET}" == "1" ]] || echo "Skipping ${DST_TPL} (custom user template; leaving it alone)" >&2
+                        fi
+                    else
+                        run_sanitized /usr/bin/install -DTm644 -- "${SRC_TPL}" "${DST_TPL}"
+                        ICON_CHANGED=1
+                        NEW_STATE+="${SET}=${SRC_HASH}"$'\n'
+                        [[ "${ICON_QUIET}" == "1" ]] || echo "Installed ${DST_TPL}"
+                    fi
+                done
+                icon_state_write "${NEW_STATE}"
+                if command -v omarchy-theme-set-icons >/dev/null 2>&1; then
+                    if [[ "${ICON_CHANGED}" == "1" || "${ICON_QUIET}" == "0" || ! -f "${SAN_XDG_STATE_HOME}/omarchy/current/icons/omastudio.svg" ]]; then
+                        run_sanitized omarchy-theme-set-icons >/dev/null 2>&1 || true
+                        [[ "${ICON_QUIET}" == "1" ]] || echo "Refreshed Omarchy theme icons"
+                    fi
+                fi
+                ;;
+            remove)
+                for SET in papercraft arcade; do
+                    SET_DIR="${ICONS_DIR}/${SET}"
+                    DST_TPL="${SET_DIR}/omastudio.svg.tpl"
+                    if [[ -e "${SET_DIR}/.git" || -L "${SET_DIR}/.git" ]]; then
+                        continue
+                    fi
+                    if [[ ! -e "${DST_TPL}" && ! -L "${DST_TPL}" ]]; then
+                        continue
+                    fi
+                    if [[ -L "${DST_TPL}" || ! -f "${DST_TPL}" ]]; then
+                        echo "Skipping ${DST_TPL} (not a managed regular file)" >&2
+                        continue
+                    fi
+                    CUR_HASH="$(icon_sha256 "${DST_TPL}")"
+                    PREV_HASH="$(icon_state_get "${SET}" || true)"
+                    SRC_HASH=""
+                    if [[ -n "${ICON_TPL_SRC}" && -f "${ICON_TPL_SRC}/${SET}/omastudio.svg.tpl" && ! -L "${ICON_TPL_SRC}/${SET}/omastudio.svg.tpl" ]]; then
+                        SRC_HASH="$(icon_sha256 "${ICON_TPL_SRC}/${SET}/omastudio.svg.tpl")"
+                    fi
+                    if [[ ( -n "${PREV_HASH}" && "${CUR_HASH}" == "${PREV_HASH}" ) || ( -n "${SRC_HASH}" && "${CUR_HASH}" == "${SRC_HASH}" ) ]]; then
+                        run_sanitized /usr/bin/rm -f -- "${DST_TPL}"
+                        [[ "${ICON_QUIET}" == "1" ]] || echo "Removed ${DST_TPL}"
+                    else
+                        echo "${DST_TPL} is not managed by OmaStudio; leaving it alone" >&2
+                    fi
+                done
+                icon_state_write $'disabled=1\n'
+                if command -v omarchy-theme-set-icons >/dev/null 2>&1; then
+                    run_sanitized omarchy-theme-set-icons >/dev/null 2>&1 || true
+                fi
+                ;;
+            status)
+                if [[ "$(icon_state_get disabled || true)" == "1" ]]; then
+                    echo "auto-sync: disabled (run 'omastudio omarchy-icons install' to re-enable)"
+                else
+                    echo "auto-sync: enabled"
+                fi
+                for SET in papercraft arcade; do
+                    SET_DIR="${ICONS_DIR}/${SET}"
+                    DST_TPL="${SET_DIR}/omastudio.svg.tpl"
+                    if [[ -e "${SET_DIR}/.git" || -L "${SET_DIR}/.git" ]]; then
+                        echo "${SET}: skipped (${SET_DIR} is a git icon set)"
+                    elif [[ -e "${SET_DIR}/omastudio.svg" || -L "${SET_DIR}/omastudio.svg" ]]; then
+                        echo "${SET}: custom static override (${SET_DIR}/omastudio.svg)"
+                    elif [[ -L "${DST_TPL}" ]]; then
+                        echo "${SET}: unmanaged symlink (${DST_TPL})"
+                    elif [[ -f "${DST_TPL}" ]]; then
+                        CUR_HASH="$(icon_sha256 "${DST_TPL}")"
+                        PREV_HASH="$(icon_state_get "${SET}" || true)"
+                        if [[ -n "${PREV_HASH}" && "${CUR_HASH}" == "${PREV_HASH}" ]]; then
+                            echo "${SET}: installed (managed): ${DST_TPL}"
+                        else
+                            echo "${SET}: custom (unmanaged): ${DST_TPL}"
+                        fi
+                    else
+                        echo "${SET}: not installed (omastudio omarchy-icons install)"
+                    fi
+                done
+                if [[ -f "${SAN_XDG_STATE_HOME}/omarchy/current/icons/omastudio.svg" ]]; then
+                    echo "rendered: ${SAN_XDG_STATE_HOME}/omarchy/current/icons/omastudio.svg"
+                else
+                    echo "rendered: none"
+                fi
+                ;;
+            *)
+                echo "Usage: omastudio omarchy-icons [install|remove|status]" >&2
+                exit 2
+                ;;
+        esac
+        exit 0
+        ;;
     inspect|render|export|ai-auto|ai-social|ai-jev|icc|scan|catalog|dag|daemon|gpu|npu|bench|ai-mask|mcp|ai|xmp|cloud|cameras|medium-format|fuji-*)
         exec_sanitized "${BIN}" "$@"
         ;;
@@ -529,6 +730,49 @@ if [[ -d "${MANAGED_PLUGIN_DIR}" && ! -L "${MANAGED_PLUGIN_DIR}" \
             break
         fi
     done
+fi
+# Sync theme-adaptive Omarchy icon templates (Papercraft & Arcade) on first launch or
+# after package upgrades when Omarchy is present, unless the user opted out via
+# `omastudio omarchy-icons remove`. Purely local and skips custom / git icon sets.
+if command -v omarchy-theme-set-icons >/dev/null 2>&1 || [[ -d "${SAN_XDG_STATE_HOME}/omarchy/current" ]]; then
+    _ICONS_STATE="${SAN_XDG_STATE_HOME}/omastudio/omarchy-icons.state"
+    _ICONS_DISABLED=0
+    if [[ -f "${_ICONS_STATE}" && ! -L "${_ICONS_STATE}" ]] && run_sanitized /usr/bin/grep -Fxq "disabled=1" "${_ICONS_STATE}" 2>/dev/null; then
+        _ICONS_DISABLED=1
+    fi
+    if [[ "${_ICONS_DISABLED}" == "0" ]]; then
+        for _isrc in "${DIR}/assets/icons" "${DIR}/../share/omastudio/icons" \
+                     "${HOME}/.local/share/omastudio/icons" "/usr/share/omastudio/icons"; do
+            if [[ -f "${_isrc}/papercraft/omastudio.svg.tpl" && ! -L "${_isrc}/papercraft/omastudio.svg.tpl" ]]; then
+                _NEED_ICON_SYNC=0
+                if [[ ! -f "${_ICONS_STATE}" ]]; then
+                    _NEED_ICON_SYNC=1
+                else
+                    for _iset in papercraft arcade; do
+                        _stpl="${_isrc}/${_iset}/omastudio.svg.tpl"
+                        _sdir="${SAN_XDG_CONFIG_HOME}/omarchy/icons/${_iset}"
+                        _dtpl="${_sdir}/omastudio.svg.tpl"
+                        [[ -f "${_stpl}" && ! -L "${_stpl}" ]] || continue
+                        [[ -e "${_sdir}/.git" || -L "${_sdir}/.git" ]] && continue
+                        [[ -e "${_sdir}/omastudio.svg" || -L "${_sdir}/omastudio.svg" ]] && continue
+                        if [[ ! -e "${_dtpl}" && ! -L "${_dtpl}" ]]; then
+                            _NEED_ICON_SYNC=1
+                            break
+                        elif [[ -f "${_dtpl}" && ! -L "${_dtpl}" ]] \
+                             && run_sanitized /usr/bin/grep -Fq "${_iset}=" "${_ICONS_STATE}" 2>/dev/null \
+                             && ! run_sanitized /usr/bin/cmp -s "${_stpl}" "${_dtpl}" 2>/dev/null; then
+                            _NEED_ICON_SYNC=1
+                            break
+                        fi
+                    done
+                fi
+                if [[ "${_NEED_ICON_SYNC}" == "1" ]]; then
+                    run_sanitized "${DIR}/omastudio" omarchy-icons install --quiet >/dev/null 2>&1 || true
+                fi
+                break
+            fi
+        done
+    fi
 fi
 # Opens the window, or hands the photo to the one already running
 exec_sanitized "${APP}" "$@"
