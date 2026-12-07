@@ -2269,8 +2269,8 @@
         <translation>Trimiteți fotografia la o IA în cloud?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>IA implicită din Omarchy s-a schimbat de la local la %1. Continuarea va trimite fotografia developată și cererea dvs. către acest agent din cloud.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>IA implicită din Omarchy s-a schimbat la %1. Continuarea va trimite fotografia developată și cererea dvs. către acest agent din cloud.</translation>
     </message>
     <message>
         <source>Cancel</source>

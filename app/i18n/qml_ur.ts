@@ -2262,8 +2262,8 @@
         <translation>کیا تصویر کلاؤڈ اے آئی کو بھیجیں؟</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Omarchy کا طے شدہ اے آئی مقامی سے بدل کر %1 ہو گیا ہے۔ جاری رکھنے سے تیار شدہ تصویر اور آپ کی ہدایت اس کلاؤڈ ایجنٹ کو بھیجی جائے گی۔</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Omarchy کا طے شدہ اے آئی بدل کر %1 ہو گیا ہے۔ جاری رکھنے سے تیار شدہ تصویر اور آپ کی ہدایت اس کلاؤڈ ایجنٹ کو بھیجی جائے گی۔</translation>
     </message>
     <message>
         <source>Cancel</source>

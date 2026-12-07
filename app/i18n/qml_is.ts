@@ -2262,8 +2262,8 @@
         <translation>Senda mynd til skýjagervigreindar?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Sjálfgefin gervigreind Omarchy breyttist úr staðbundinni í %1. Ef haldið er áfram verður framkölluð mynd og fyrirmæli þín send til þessa skýjamiðlara.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Sjálfgefin gervigreind Omarchy breyttist í %1. Ef haldið er áfram verður framkölluð mynd og fyrirmæli þín send til þessa skýjamiðlara.</translation>
     </message>
     <message>
         <source>Cancel</source>

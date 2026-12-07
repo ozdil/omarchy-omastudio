@@ -2269,8 +2269,8 @@
         <translation>Seol an grianghraf chuig IS scamall?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>D&apos;athraigh IS réamhshocraithe Omarchy ó áitiúil go %1. Má leanann tú ar aghaidh, seolfar an grianghraf forbartha agus do threoir chuig an ngníomhaire scamall seo.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>D&apos;athraigh IS réamhshocraithe Omarchy go %1. Má leanann tú ar aghaidh, seolfar an grianghraf forbartha agus do threoir chuig an ngníomhaire scamall seo.</translation>
     </message>
     <message>
         <source>Cancel</source>

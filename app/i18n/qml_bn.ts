@@ -2262,8 +2262,8 @@
         <translation>ক্লাউড এআই-এ ছবি পাঠাবেন?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Omarchy-এর ডিফল্ট এআই লোকাল থেকে %1-এ পরিবর্তিত হয়েছে। চালিয়ে গেলে ডেভেলপ করা ছবি এবং আপনার প্রম্পট এই ক্লাউড এজেন্টে পাঠানো হবে।</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Omarchy-এর ডিফল্ট এআই %1-এ পরিবর্তিত হয়েছে। চালিয়ে গেলে ডেভেলপ করা ছবি এবং আপনার প্রম্পট এই ক্লাউড এজেন্টে পাঠানো হবে।</translation>
     </message>
     <message>
         <source>Cancel</source>

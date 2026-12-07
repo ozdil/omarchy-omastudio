@@ -2269,8 +2269,8 @@
         <translation>Nosūtīt fotoattēlu mākoņa MI?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Omarchy noklusējuma MI mainījās no lokālā uz %1. Turpinot, attīstītais fotoattēls un jūsu pieprasījums tiks nosūtīti šim mākoņa aģentam.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Omarchy noklusējuma MI mainījās uz %1. Turpinot, attīstītais fotoattēls un jūsu pieprasījums tiks nosūtīti šim mākoņa aģentam.</translation>
     </message>
     <message>
         <source>Cancel</source>

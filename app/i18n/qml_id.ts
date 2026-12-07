@@ -2255,8 +2255,8 @@
         <translation>Kirim foto ke AI cloud?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>AI bawaan Omarchy berubah dari lokal ke %1. Melanjutkan akan mengirim foto yang telah diproses dan perintah Anda ke agen cloud ini.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>AI bawaan Omarchy berubah ke %1. Melanjutkan akan mengirim foto yang telah diproses dan perintah Anda ke agen cloud ini.</translation>
     </message>
     <message>
         <source>Cancel</source>

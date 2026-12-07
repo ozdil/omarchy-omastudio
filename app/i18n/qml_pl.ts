@@ -2269,8 +2269,8 @@
         <translation>Wysłać zdjęcie do chmurowej SI?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Domyślna SI Omarchy zmieniła się z lokalnej na %1. Kontynuacja spowoduje wysłanie wywołanego zdjęcia i Twojego polecenia do tego agenta w chmurze.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Domyślna SI Omarchy zmieniła się na %1. Kontynuacja spowoduje wysłanie wywołanego zdjęcia i Twojego polecenia do tego agenta w chmurze.</translation>
     </message>
     <message>
         <source>Cancel</source>

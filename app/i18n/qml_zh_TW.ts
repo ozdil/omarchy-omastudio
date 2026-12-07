@@ -2255,8 +2255,8 @@
         <translation>要將相片傳送至雲端 AI 嗎？</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Omarchy 預設 AI 已從本機變更為 %1。繼續操作將把顯影後的相片與你的提示傳送給此雲端代理。</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Omarchy 預設 AI 已變更為 %1。繼續操作將把顯影後的相片與你的提示傳送給此雲端代理。</translation>
     </message>
     <message>
         <source>Cancel</source>

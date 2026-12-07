@@ -2262,8 +2262,8 @@
         <translation>Ipadala ang larawan sa cloud AI?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Nagbago ang pangunahing AI ng Omarchy mula lokal patungong %1. Ang pagpapatuloy ay magpapadala ng na-develop na larawan at iyong utos sa cloud agent na ito.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Nagbago ang pangunahing AI ng Omarchy patungong %1. Ang pagpapatuloy ay magpapadala ng na-develop na larawan at iyong utos sa cloud agent na ito.</translation>
     </message>
     <message>
         <source>Cancel</source>

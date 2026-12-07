@@ -2262,8 +2262,8 @@
         <translation>क्या फ़ोटो क्लाउड AI को भेजें?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Omarchy का डिफ़ॉल्ट AI स्थानीय से बदलकर %1 हो गया है। जारी रखने पर विकसित फ़ोटो और आपका निर्देश इस क्लाउड एजेंट को भेजा जाएगा।</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Omarchy का डिफ़ॉल्ट AI बदलकर %1 हो गया है। जारी रखने पर विकसित फ़ोटो और आपका निर्देश इस क्लाउड एजेंट को भेजा जाएगा।</translation>
     </message>
     <message>
         <source>Cancel</source>

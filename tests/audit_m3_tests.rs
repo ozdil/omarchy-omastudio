@@ -831,6 +831,10 @@ fn ai_followed_omarchy_local_to_cloud_requires_confirmation_before_sending_photo
         &[
             "ai",
             "edit",
+            "--provider",
+            "omarchy",
+            "--model",
+            "claude",
             "--prompt",
             "warmer",
             "--",
@@ -843,6 +847,74 @@ fn ai_followed_omarchy_local_to_cloud_requires_confirmation_before_sending_photo
     let ok_json: Value = serde_json::from_slice(&edit_ok.stdout).expect("ok JSON");
     assert_eq!(ok_json["success"], true, "confirmed ai edit failed: {ok_json}");
     assert!(claude_log.is_file(), "confirmed ai edit should invoke claude");
+
+    // 5. Add a spy codex binary and switch defaults/agent from claude -> codex
+    let codex_log = tmp.path().join("codex_invoked.log");
+    let fake_codex = fake_bin.join("codex");
+    std::fs::write(
+        &fake_codex,
+        format!("#!/bin/sh\necho invoked >> \"{}\"\nexit 1\n", codex_log.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&agent_file, "codex\n").unwrap();
+
+    // 5a. Resuming a claude-confirmed edit (--provider omarchy --model claude) MUST abort and never run codex
+    let edit_stale_bound = engine_cmd(
+        &tmp,
+        &[
+            "ai",
+            "edit",
+            "--provider",
+            "omarchy",
+            "--model",
+            "claude",
+            "--prompt",
+            "warmer",
+            "--",
+            &photo.to_string_lossy(),
+        ],
+    )
+    .env("PATH", &path_env)
+    .output()
+    .expect("spawn stale-bound ai edit");
+    let stale_json: Value = serde_json::from_slice(&edit_stale_bound.stdout).expect("stale JSON");
+    assert_eq!(stale_json["success"], false, "stale bound edit must abort: {stale_json}");
+    assert!(
+        stale_json["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("changed from claude to codex"),
+        "expected claude->codex abort error, got: {stale_json}"
+    );
+    assert!(!codex_log.exists(), "codex must NOT be invoked on stale bound edit");
+
+    // 5b. Even without --model, post-confirmation claude -> codex switch MUST abort without re-confirmation
+    let edit_post_confirm_swap = engine_cmd(
+        &tmp,
+        &[
+            "ai",
+            "edit",
+            "--prompt",
+            "warmer",
+            "--",
+            &photo.to_string_lossy(),
+        ],
+    )
+    .env("PATH", &path_env)
+    .output()
+    .expect("spawn post-confirm swapped ai edit");
+    let swap_json: Value =
+        serde_json::from_slice(&edit_post_confirm_swap.stdout).expect("swap JSON");
+    assert_eq!(swap_json["success"], false, "post-confirm claude->codex must abort: {swap_json}");
+    assert!(
+        swap_json["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("changed from claude to codex"),
+        "expected post-confirm claude->codex error, got: {swap_json}"
+    );
+    assert!(!codex_log.exists(), "codex must NOT be invoked after unconfirmed claude->codex swap");
 }
 
 

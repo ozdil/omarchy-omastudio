@@ -587,10 +587,8 @@ class M4AppQmlAuditTests(unittest.TestCase):
         self.assertNotRegex(notify_fn, r'"omarchy-notification-send"[^;\n]*"--"')
 
         # All positional sites in AiAssistPanel.qml
-        self.assertRegex(
-            ai,
-            r'editProc\.command\s*=\s*\[root\.enginePath,\s*"ai",\s*"edit",\s*"--prompt",\s*promptInput\.text,\s*"--recipe",\s*"-",\s*"--",\s*root\.activePhotoPath\]',
-        )
+        self.assertIn('var cmd = [root.enginePath, "ai", "edit"];', ai)
+        self.assertIn('cmd.push("--prompt", promptInput.text, "--recipe", "-", "--", root.activePhotoPath);', ai)
         self.assertIn('[root.enginePath, "ai", "use", "--", "omarchy", agent]', ai)
         self.assertIn('[root.enginePath, "ai", "use", "--", "omarchy", "local"]', ai)
         self.assertIn('[root.enginePath, "ai", "key", "--", root.setupProvider]', ai)
@@ -989,6 +987,8 @@ class M4AppQmlAuditTests(unittest.TestCase):
             "hasExplicitProvider",
             "isFollowingOmarchy",
             "needsCloudConfirmation",
+            "autoProviderId",
+            "currentEditTarget",
             "startEdit",
             "runEdit",
             "requestChatEdit",
@@ -1015,7 +1015,7 @@ class M4AppQmlAuditTests(unittest.TestCase):
             + "    enginePath: '/usr/bin/omastudio-engine',\n"
             + "    activePhotoPath: '/photos/img.raf',\n"
             + "    recipeProvider: () => ({ exposure: 0 }),\n"
-            + "    providers: [{ id: 'omarchy-local', ready: true, local: true }],\n"
+            + "    providers: [{ id: 'omarchy', ready: true, local: true }, { id: 'omarchy-local', ready: true, local: true }],\n"
             + "    choice: initialChoice,\n"
             + "    choiceLoaded,\n"
             + "    omarchyAgent: initialAgent,\n"
@@ -1035,7 +1035,6 @@ class M4AppQmlAuditTests(unittest.TestCase):
             + "    notify(text, isError) { log.notifications.push({ text: String(text), isError: !!isError }); },\n"
             + "    chatEditConfirmed(p) { log.chatConfirmed.push(p); },\n"
             + "  };\n"
-            + "  const origEdit = editProc;\n"
             + "  Object.defineProperty(editProc, 'running', {\n"
             + "    get() { return this._r || false; },\n"
             + "    set(v) { this._r = v; if (v) log.editCalls.push(this.command.slice()); }\n"
@@ -1062,7 +1061,7 @@ class M4AppQmlAuditTests(unittest.TestCase):
             + "    providerAfter: h.root.choice.provider,\n"
             + "    setupCalls: h.log.setupCalls,\n"
             + "    confirmVisible: h.root.cloudConfirmVisible,\n"
-            + "    editRan: h.log.editCalls.length === 1,\n"
+            + "    editCmd: h.log.editCalls[0],\n"
             + "  };\n"
             + "}\n"
             + "// 2. Followed omarchy default transitioning local -> claude blocks Edit until confirmed\n"
@@ -1076,32 +1075,48 @@ class M4AppQmlAuditTests(unittest.TestCase):
             + "h2.root.runEdit();\n"
             + "h2.root.confirmCloudEdit();\n"
             + "const afterConfirm = { visible: h2.root.cloudConfirmVisible, setupCalls: h2.log.setupCalls, confirmed: h2.root.confirmedCloudAgent };\n"
+            + "// 2b. Switching claude -> codex AFTER first confirmation requires re-confirmation\n"
+            + "h2.root.choice = { provider: 'omarchy', model: 'claude' };\n"
+            + "h2.root.agentChanged('codex');\n"
+            + "h2.root.runEdit();\n"
+            + "const afterCloudSwap = { visible: h2.root.cloudConfirmVisible, agent: h2.root.pendingConfirmAgent, needs: h2.root.needsCloudConfirmation() };\n"
             + "// 3. Chat send is gated before committing chat bubble\n"
             + "const h3 = makeHarness({ provider: 'omarchy', model: 'local' }, 'local');\n"
             + "h3.root.agentChanged('codex');\n"
             + "h3.root.requestChatEdit('lift shadows');\n"
             + "const chatBlocked = { visible: h3.root.cloudConfirmVisible, chatConfirmed: h3.log.chatConfirmed.length, edits: h3.log.editCalls.length };\n"
-            + "// 4. Offline restart local -> codex requires confirmation immediately\n"
+            + "// 4. Offline restart local -> codex and claude -> codex both require confirmation immediately\n"
             + "const h4 = makeHarness({ provider: 'omarchy', model: 'local' }, '');\n"
             + "h4.root.agentChanged('codex');\n"
             + "const coldStartNeeds = h4.root.needsCloudConfirmation();\n"
-            + "// 5. Automatic mode (unset choice) local -> claude does not write config and gates Edit\n"
+            + "const h4b = makeHarness({ provider: 'omarchy', model: 'claude' }, '');\n"
+            + "h4b.root.agentChanged('codex');\n"
+            + "const coldCloudSwapNeeds = h4b.root.needsCloudConfirmation();\n"
+            + "// 5. Automatic mode (unset choice) local -> claude gates Edit and binds --provider omarchy --model claude on confirm\n"
             + "const h5 = makeHarness({}, 'local');\n"
             + "h5.root.agentChanged('claude');\n"
             + "h5.promptInput.text = 'bright';\n"
             + "h5.root.runEdit();\n"
             + "const autoMode = { setupCalls: h5.log.setupCalls.length, visible: h5.root.cloudConfirmVisible, edits: h5.log.editCalls.length };\n"
+            + "h5.root.confirmCloudEdit();\n"
+            + "const autoConfirmEditCmd = h5.log.editCalls[0];\n"
             + "// 6. Reverting to local cancels an open confirmation modal and clears gate\n"
-            + "h5.root.agentChanged('local');\n"
-            + "const afterRevertLocal = { visible: h5.root.cloudConfirmVisible, needs: h5.root.needsCloudConfirmation() };\n"
-            + "console.log(JSON.stringify({ explicitResults, blockedBeforeConfirm, afterCancel, afterConfirm, chatBlocked, coldStartNeeds, autoMode, afterRevertLocal }));\n"
+            + "const h6 = makeHarness({}, 'local');\n"
+            + "h6.root.agentChanged('claude');\n"
+            + "h6.root.runEdit();\n"
+            + "h6.root.agentChanged('local');\n"
+            + "const afterRevertLocal = { visible: h6.root.cloudConfirmVisible, needs: h6.root.needsCloudConfirmation() };\n"
+            + "console.log(JSON.stringify({ explicitResults, blockedBeforeConfirm, afterCancel, afterConfirm, afterCloudSwap, chatBlocked, coldStartNeeds, coldCloudSwapNeeds, autoMode, autoConfirmEditCmd, afterRevertLocal }));\n"
         )
         res = _run_node(node_script)
         for prov in ("omarchy-local", "ollama", "lmstudio"):
             self.assertEqual(res["explicitResults"][prov]["providerAfter"], prov)
             self.assertEqual(res["explicitResults"][prov]["setupCalls"], [])
             self.assertFalse(res["explicitResults"][prov]["confirmVisible"])
-            self.assertTrue(res["explicitResults"][prov]["editRan"])
+            self.assertEqual(
+                res["explicitResults"][prov]["editCmd"],
+                ["/usr/bin/omastudio-engine", "ai", "edit", "--provider", prov, "--prompt", "warmer", "--recipe", "-", "--", "/photos/img.raf"],
+            )
 
         self.assertEqual(res["blockedBeforeConfirm"], {"visible": True, "edits": 0, "agent": "claude"})
         self.assertEqual(res["afterCancel"], {"visible": False, "edits": 0, "stillNeeds": True})
@@ -1111,10 +1126,18 @@ class M4AppQmlAuditTests(unittest.TestCase):
             res["afterConfirm"]["setupCalls"],
             [{"action": "confirm-cloud", "command": ["/usr/bin/omastudio-engine", "ai", "use", "--", "omarchy", "claude"]}],
         )
+        self.assertEqual(res["afterCloudSwap"], {"visible": True, "agent": "codex", "needs": True})
         self.assertEqual(res["chatBlocked"], {"visible": True, "chatConfirmed": 0, "edits": 0})
         self.assertTrue(res["coldStartNeeds"])
+        self.assertTrue(res["coldCloudSwapNeeds"])
         self.assertEqual(res["autoMode"], {"setupCalls": 0, "visible": True, "edits": 0})
+        self.assertEqual(
+            res["autoConfirmEditCmd"],
+            ["/usr/bin/omastudio-engine", "ai", "edit", "--provider", "omarchy", "--model", "claude", "--prompt", "bright", "--recipe", "-", "--", "/photos/img.raf"],
+        )
         self.assertEqual(res["afterRevertLocal"], {"visible": False, "needs": False})
+        self.assertIn('root.startEdit("omarchy", pAgent);', ai)
+        self.assertIn('root.startEdit("omarchy", agent);', ai)
 
 
 if __name__ == "__main__":

@@ -2269,8 +2269,8 @@
         <translation>Надіслати фото хмарному ШІ?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>ШІ Omarchy за замовчуванням змінився з локального на %1. Продовження надішле проявлене фото та ваш запит цьому хмарному агенту.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>ШІ Omarchy за замовчуванням змінився на %1. Продовження надішле проявлене фото та ваш запит цьому хмарному агенту.</translation>
     </message>
     <message>
         <source>Cancel</source>

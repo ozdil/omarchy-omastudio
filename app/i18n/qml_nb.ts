@@ -2262,8 +2262,8 @@
         <translation>Sende bilde til sky-KI?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Omarchys standard-KI endret seg fra lokal til %1. Hvis du fortsetter, sendes det fremkalte bildet og forespørselen din til denne skyagenten.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Omarchys standard-KI endret seg til %1. Hvis du fortsetter, sendes det fremkalte bildet og forespørselen din til denne skyagenten.</translation>
     </message>
     <message>
         <source>Cancel</source>

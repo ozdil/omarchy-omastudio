@@ -2255,8 +2255,8 @@
         <translation>Elküldi a fotót felhős MI-nek?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Az Omarchy alapértelmezett MI-je helyiről %1 szolgáltatásra váltott. A folytatás elküldi az előhívott fotót és a kérést ennek a felhős ügynöknek.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Az Omarchy alapértelmezett MI-je %1 szolgáltatásra váltott. A folytatás elküldi az előhívott fotót és a kérést ennek a felhős ügynöknek.</translation>
     </message>
     <message>
         <source>Cancel</source>

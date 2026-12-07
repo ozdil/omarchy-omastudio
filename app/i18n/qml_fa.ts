@@ -2255,8 +2255,8 @@
         <translation>ارسال عکس به هوش مصنوعی ابری؟</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>هوش مصنوعی پیش‌فرض Omarchy از محلی به %1 تغییر کرده است. با ادامه دادن، عکس پردازش‌شده و درخواست شما به این عامل ابری ارسال می‌شود.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>هوش مصنوعی پیش‌فرض Omarchy به %1 تغییر کرده است. با ادامه دادن، عکس پردازش‌شده و درخواست شما به این عامل ابری ارسال می‌شود.</translation>
     </message>
     <message>
         <source>Cancel</source>

@@ -2262,8 +2262,8 @@
         <translation>Αποστολή φωτογραφίας σε ΤΝ νέφους;</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Η προεπιλεγμένη ΤΝ του Omarchy άλλαξε από τοπική σε %1. Αν συνεχίσετε, η ανεπτυγμένη φωτογραφία και η εντολή σας θα σταλούν σε αυτόν τον πράκτορα νέφους.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Η προεπιλεγμένη ΤΝ του Omarchy άλλαξε σε %1. Αν συνεχίσετε, η ανεπτυγμένη φωτογραφία και η εντολή σας θα σταλούν σε αυτόν τον πράκτορα νέφους.</translation>
     </message>
     <message>
         <source>Cancel</source>

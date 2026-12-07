@@ -2262,8 +2262,8 @@
         <translation>Skicka foto till moln-AI?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Omarchys standard-AI ändrades från lokal till %1. Om du fortsätter skickas det framkallade fotot och din uppmaning till denna molnagent.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Omarchys standard-AI ändrades till %1. Om du fortsätter skickas det framkallade fotot och din uppmaning till denna molnagent.</translation>
     </message>
     <message>
         <source>Cancel</source>

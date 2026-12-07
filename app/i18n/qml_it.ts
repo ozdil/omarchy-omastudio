@@ -2262,8 +2262,8 @@
         <translation>Inviare la foto a un&apos;IA nel cloud?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>L&apos;IA predefinita di Omarchy è passata da locale a %1. Continuando, la foto sviluppata e la tua richiesta verranno inviate a questo agente cloud.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>L&apos;IA predefinita di Omarchy è passata a %1. Continuando, la foto sviluppata e la tua richiesta verranno inviate a questo agente cloud.</translation>
     </message>
     <message>
         <source>Cancel</source>

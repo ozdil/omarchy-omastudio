@@ -2262,8 +2262,8 @@
         <translation>Lähetetäänkö kuva pilvitekoälylle?</translation>
     </message>
     <message>
-        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
-        <translation>Omarchyn oletustekoäly vaihtui paikallisesta kohteeseen %1. Jatkaminen lähettää kehitetyn kuvan ja kehotteesi tälle pilviagentille.</translation>
+        <source>Omarchy&apos;s default AI changed to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Omarchyn oletustekoäly vaihtui kohteeseen %1. Jatkaminen lähettää kehitetyn kuvan ja kehotteesi tälle pilviagentille.</translation>
     </message>
     <message>
         <source>Cancel</source>
