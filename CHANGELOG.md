@@ -13,6 +13,7 @@ Removed, Fixed and Security. Releases up to 3.1.0 group their entries by area.
 ## [Unreleased]
 
 ### Added
+- **GitHub-hosted Arch Linux `pacman` repository (`[omastudio]`, `x86_64` & `aarch64`):** Added `.github/workflows/pacman-repo.yml` (called automatically from `.github/workflows/release.yml` on every `v*` tag and runnable via `workflow_dispatch`) to package native `.pkg.tar.zst` archives and `repo-add` databases (`pacman-repo-x86_64` / `pacman-repo-aarch64`, `--latest=false`) and verify live `pacman -Syyu --noconfirm omastudio` installation on both architectures, enabling zero-AUR native automatic updates via `omarchy update` (`pacman -Syu`).
 - **AUR `omastudio-bin` packaging & `omarchy update` auto-update automation:** Added `packaging/aur/omastudio-bin/{PKGBUILD,.SRCINFO}`, deterministic generator `tools/release/render-aur-bin.py` (syncing runtime `depends`/`optdepends` directly from root `PKGBUILD`), and a hardened `publish-aur` job in `.github/workflows/release.yml` (pinned `aur.archlinux.org` Ed25519 host key, graceful skip when `AUR_SSH_PRIVATE_KEY` is unset) so users who install `omastudio-bin` from the AUR receive automatic SHA-256-verified upgrades whenever `omarchy update` runs `yay -Sua`.
 - **Automatic managed bar plugin sync after upgrades:** `omastudio` now detects when an existing managed `~/.config/omarchy/plugins/ozdil.omastudio` copy is behind the newly upgraded packaged `manifest.json`/`Panel.qml` and refreshes it locally and atomically on launch without touching unmanaged plugin installations.
 

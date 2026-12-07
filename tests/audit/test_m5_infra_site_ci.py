@@ -1993,6 +1993,74 @@ class TestM5CiPackagingAndReleaseHygiene(unittest.TestCase):
             self.assertEqual(p2.returncode, 0, p2.stderr)
             self.assertIn("custom", (managed_dir / "manifest.json").read_text(encoding="utf-8"))
 
+    def test_github_pacman_repo_workflow_and_pkgname_omastudio(self) -> None:
+        wf_path = REPO_ROOT / ".github" / "workflows" / "pacman-repo.yml"
+        self.assertTrue(wf_path.is_file())
+        wf = _load_yaml(wf_path)
+        self.assertEqual(wf.get("permissions"), {})
+
+        sha_uses_re = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+        for job_id, job in wf["jobs"].items():
+            self.assertIn("timeout-minutes", job, f"Missing timeout-minutes on {job_id}")
+            for step in job["steps"]:
+                uses = step.get("uses")
+                if uses:
+                    self.assertRegex(uses, sha_uses_re, f"Unpinned uses in {job_id}: {uses}")
+                    if uses.startswith("actions/checkout@"):
+                        self.assertIs(step.get("with", {}).get("persist-credentials"), False)
+
+        pub_run = next(
+            s["run"]
+            for s in wf["jobs"]["publish"]["steps"]
+            if "gh release" in str(s.get("run", ""))
+        )
+        self.assertIn("--latest=false", pub_run)
+        self.assertIn("pacman-repo-${ARCH}", pub_run)
+
+        verify_run = wf["jobs"]["verify"]["steps"][0]["run"]
+        self.assertIn("pacman -Syyu --noconfirm omastudio", verify_run)
+        self.assertIn("/usr/bin/omastudio-engine --version", verify_run)
+
+        release_wf = _load_yaml(REPO_ROOT / ".github" / "workflows" / "release.yml")
+        pub_pacman = release_wf["jobs"]["publish-pacman-repo"]
+        self.assertEqual(pub_pacman.get("uses"), "./.github/workflows/pacman-repo.yml")
+        self.assertEqual(pub_pacman.get("needs"), ["build", "publish"])
+
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td)
+            p = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(REPO_ROOT / "tools" / "release" / "render-aur-bin.py"),
+                    "--pkgname",
+                    "omastudio",
+                    "--version",
+                    "3.4.1",
+                    "--sha256-x86-64",
+                    "a" * 64,
+                    "--sha256-aarch64",
+                    "b" * 64,
+                    "--out-dir",
+                    str(out_dir),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(p.returncode, 0, p.stderr)
+            pb = (out_dir / "PKGBUILD").read_text(encoding="utf-8")
+            self.assertIn("pkgname=omastudio\n", pb)
+            self.assertIn("replaces=('omastudio-bin')\n", pb)
+            p_sc = subprocess.run(
+                ["shellcheck", "-s", "bash", "-e", "SC2034,SC2154", str(out_dir / "PKGBUILD")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_sc.returncode, 0, p_sc.stdout + p_sc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -126,6 +126,16 @@ jobs:
             dist/*.tar.gz
             dist/checksums.txt
 
+  publish-pacman-repo:
+    name: Publish Pacman Repository
+    needs: [build, publish]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    uses: ./.github/workflows/pacman-repo.yml
+    with:
+      tag: ${{ github.ref_name }}
+
   publish-aur:
     name: Publish AUR (omastudio-bin)
     needs: [build, publish]
