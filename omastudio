@@ -73,6 +73,11 @@ for var in XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_DATA_HOME DBUS_SESSION_BUS_A
         SAN_ENV+=("${var}=${!var}")
     fi
 done
+SAN_OMARCHY_PATH="${OMARCHY_PATH:-}"
+if [[ -z "${SAN_OMARCHY_PATH}" && -d "${HOME}/.local/share/omarchy" ]]; then
+    SAN_OMARCHY_PATH="${HOME}/.local/share/omarchy"
+    SAN_ENV+=("OMARCHY_PATH=${SAN_OMARCHY_PATH}")
+fi
 # Omarchy multi-account pins use set-even-if-empty semantics (`[[ -v VAR ]]`);
 # an explicit empty string pins the implicit Main account.
 for var in OMARCHY_AGENT_CLAUDE_HOME OMARCHY_AGENT_CODEX_HOME OMARCHY_AGENT_GROK_HOME; do
@@ -558,6 +563,18 @@ case "${1:-}" in
             run_sanitized /usr/bin/mv -T "${_tmp}" "${ICONS_STATE_FILE}"
         }
 
+        run_omarchy_icon_refresh() {
+            # `omarchy-theme-set-icons` requires `$OMARCHY_PATH/icons` and an active
+            # theme `colors.toml`; running without `$OMARCHY_PATH` would drop built-in icons.
+            if command -v omarchy-theme-set-icons >/dev/null 2>&1 \
+               && [[ -n "${SAN_OMARCHY_PATH}" && -d "${SAN_OMARCHY_PATH}/icons" ]] \
+               && [[ -r "${SAN_XDG_STATE_HOME}/omarchy/current/theme/colors.toml" || -r "${HOME}/.local/state/omarchy/current/theme/colors.toml" ]]; then
+                run_sanitized omarchy-theme-set-icons >/dev/null 2>&1 || true
+                return 0
+            fi
+            return 1
+        }
+
         ICON_ACTION="${2:-install}"
         ICON_QUIET=0
         if [[ "${3:-}" == "--quiet" || "${3:-}" == "-q" ]]; then
@@ -627,9 +644,8 @@ case "${1:-}" in
                     fi
                 done
                 icon_state_write "${NEW_STATE}"
-                if command -v omarchy-theme-set-icons >/dev/null 2>&1; then
-                    if [[ "${ICON_CHANGED}" == "1" || "${ICON_QUIET}" == "0" || ! -f "${SAN_XDG_STATE_HOME}/omarchy/current/icons/omastudio.svg" ]]; then
-                        run_sanitized omarchy-theme-set-icons >/dev/null 2>&1 || true
+                if [[ "${ICON_CHANGED}" == "1" || "${ICON_QUIET}" == "0" || ! -f "${SAN_XDG_STATE_HOME}/omarchy/current/icons/omastudio.svg" ]]; then
+                    if run_omarchy_icon_refresh; then
                         [[ "${ICON_QUIET}" == "1" ]] || echo "Refreshed Omarchy theme icons"
                     fi
                 fi
@@ -662,9 +678,7 @@ case "${1:-}" in
                     fi
                 done
                 icon_state_write $'disabled=1\n'
-                if command -v omarchy-theme-set-icons >/dev/null 2>&1; then
-                    run_sanitized omarchy-theme-set-icons >/dev/null 2>&1 || true
-                fi
+                run_omarchy_icon_refresh || true
                 ;;
             status)
                 if [[ "$(icon_state_get disabled || true)" == "1" ]]; then
@@ -697,6 +711,10 @@ case "${1:-}" in
                     echo "rendered: ${SAN_XDG_STATE_HOME}/omarchy/current/icons/omastudio.svg"
                 else
                     echo "rendered: none"
+                fi
+                _HICOLOR_USER="${XDG_DATA_HOME:-${HOME}/.local/share}/icons/hicolor/scalable/apps/omastudio.svg"
+                if [[ -f "${_HICOLOR_USER}" && ! -L "${_HICOLOR_USER}" ]]; then
+                    echo "warning: static user icon overrides themed link: ${_HICOLOR_USER}"
                 fi
                 ;;
             *)

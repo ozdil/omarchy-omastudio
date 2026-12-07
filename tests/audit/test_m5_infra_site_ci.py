@@ -2113,13 +2113,22 @@ class TestM5CiPackagingAndReleaseHygiene(unittest.TestCase):
             home = td_path / "home"
             xdg_cfg = home / ".config"
             xdg_state = home / ".local" / "state"
-            omarchy_bin = home / ".local" / "share" / "omarchy" / "bin"
+            omarchy_root = home / ".local" / "share" / "omarchy"
+            omarchy_bin = omarchy_root / "bin"
             omarchy_bin.mkdir(parents=True)
-            (xdg_state / "omarchy" / "current").mkdir(parents=True)
+            (omarchy_root / "icons" / "papercraft").mkdir(parents=True)
+            (xdg_state / "omarchy" / "current" / "theme").mkdir(parents=True)
+            (xdg_state / "omarchy" / "current" / "theme" / "colors.toml").write_text(
+                'background = "#1a1b26"\nforeground = "#c0caf5"\n', encoding="utf-8"
+            )
             shim_log = td_path / "set-icons.log"
             shim = omarchy_bin / "omarchy-theme-set-icons"
             shim.write_text(
                 f"#!/bin/sh\n"
+                f"if [ \"$OMARCHY_PATH\" != \"{omarchy_root}\" ] || [ ! -d \"$OMARCHY_PATH/icons\" ]; then\n"
+                f"  echo \"BAD_OMARCHY_PATH=$OMARCHY_PATH\" >> '{shim_log}'\n"
+                f"  exit 1\n"
+                f"fi\n"
                 f"echo invoked >> '{shim_log}'\n"
                 f"mkdir -p \"$XDG_STATE_HOME/omarchy/current/icons\"\n"
                 f"if [ -f \"$XDG_CONFIG_HOME/omarchy/icons/papercraft/omastudio.svg.tpl\" ]; then\n"
@@ -2143,10 +2152,13 @@ class TestM5CiPackagingAndReleaseHygiene(unittest.TestCase):
                 "XDG_RUNTIME_DIR": str(run_dir),
             }
 
-            def run_omastudio(*args: str) -> subprocess.CompletedProcess[str]:
+            def run_omastudio(*args: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+                run_env = dict(env)
+                if extra_env:
+                    run_env.update(extra_env)
                 return subprocess.run(
                     [str(launcher), *args],
-                    env=env,
+                    env=run_env,
                     capture_output=True,
                     text=True,
                     check=False,
@@ -2154,9 +2166,14 @@ class TestM5CiPackagingAndReleaseHygiene(unittest.TestCase):
                 )
 
             def shim_count() -> int:
-                return len(shim_log.read_text(encoding="utf-8").splitlines()) if shim_log.is_file() else 0
+                if not shim_log.is_file():
+                    return 0
+                lines = shim_log.read_text(encoding="utf-8").splitlines()
+                self.assertTrue(all(line == "invoked" for line in lines), f"Unexpected shim log: {lines}")
+                return len(lines)
 
             # First GUI launch auto-syncs both papercraft & arcade and refreshes icons once
+            # even when caller did not pre-set OMARCHY_PATH
             p1 = run_omastudio()
             self.assertEqual(p1.returncode, 0, p1.stderr)
             dst_paper = xdg_cfg / "omarchy" / "icons" / "papercraft" / "omastudio.svg.tpl"
@@ -2184,6 +2201,15 @@ class TestM5CiPackagingAndReleaseHygiene(unittest.TestCase):
             self.assertEqual(p3.returncode, 0, p3.stderr)
             self.assertIn("<!-- v2 -->", dst_paper.read_text(encoding="utf-8"))
             self.assertEqual(shim_count(), 2)
+
+            # Missing `$OMARCHY_PATH/icons` must safely skip omarchy-theme-set-icons
+            # so built-in Omarchy icons can never be cleared.
+            bogus_omarchy = td_path / "empty-omarchy"
+            bogus_omarchy.mkdir()
+            calls_before_bogus = shim_count()
+            p_bogus = run_omastudio("omarchy-icons", "install", extra_env={"OMARCHY_PATH": str(bogus_omarchy)})
+            self.assertEqual(p_bogus.returncode, 0, p_bogus.stderr)
+            self.assertEqual(shim_count(), calls_before_bogus)
 
             # Custom user edit to papercraft template is preserved across install & remove
             dst_paper.write_text("<svg><!-- user custom --></svg>\n", encoding="utf-8")

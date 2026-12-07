@@ -87,9 +87,9 @@ field and send it with `apply_recipe`, or use `adjust` for exposure and white ba
   o.window("^omastudio$", { opacity = "1.0 override 1.0 override 1.0 override", no_blur = true })
   ```
   Reload and verify with `hyprctl reload && hyprctl configerrors`.
-- **Papercraft themed SVG icon:** Activate the packaged template into Omarchy's user icon directory with:
+- **Theme-adaptive Papercraft & Arcade SVG icons:** Synced automatically on first launch/upgrade via `omastudio omarchy-icons [install|remove|status]` into `~/.config/omarchy/icons/{papercraft,arcade}/omastudio.svg.tpl` and rendered with `omarchy-theme-set-icons`:
   ```bash
-  install -Dm644 /usr/share/omastudio/icons/papercraft/omastudio.svg.tpl ~/.config/omarchy/icons/papercraft/omastudio.svg.tpl && omarchy-theme-set-icons
+  omastudio omarchy-icons install
   ```
 
 ## Rules

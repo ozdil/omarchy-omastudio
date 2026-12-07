@@ -12,8 +12,12 @@ Removed, Fixed and Security. Releases up to 3.1.0 group their entries by area.
 
 ## [Unreleased]
 
+## [3.4.4] - 2026-12-07
+
+Adapts OmaStudio's launcher, dock, and About dialog icons (Papercraft and Arcade) plus every QML control, scrollbar, tooltip, scope, and live theme switch to Omarchy 4.6 themes.
+
 ### Added
-- **Theme-adaptive Omarchy icons (Papercraft & Arcade) with automatic sync:** Added a 16×16 pixel-art `assets/icons/arcade/omastudio.svg.tpl` alongside `assets/icons/papercraft/omastudio.svg.tpl` across `PKGBUILD`, `release.yml`, `render-aur-bin.py`, and `pacman-repo.yml`. Added `omastudio omarchy-icons [install|remove|status]` and safe first-launch / post-upgrade sync in the `omastudio` launcher (skipping `.git` icon repos and preserving user-customized templates via SHA-256 state tracking, then running `omarchy-theme-set-icons` so the launcher, dock, and About dialog automatically follow the active Omarchy theme and icon set).
+- **Theme-adaptive Omarchy icons (Papercraft & Arcade) with automatic sync:** Added a 16×16 pixel-art `assets/icons/arcade/omastudio.svg.tpl` alongside `assets/icons/papercraft/omastudio.svg.tpl` across `PKGBUILD`, `release.yml`, `render-aur-bin.py`, and `pacman-repo.yml`. Added `omastudio omarchy-icons [install|remove|status]` and safe first-launch / post-upgrade sync in the `omastudio` launcher (skipping `.git` icon repos, preserving user-customized templates via SHA-256 state tracking, defaulting `OMARCHY_PATH` to `~/.local/share/omarchy` and verifying `$OMARCHY_PATH/icons` + active theme `colors.toml` before calling `omarchy-theme-set-icons` so the launcher, dock, and About dialog automatically follow the active Omarchy theme and icon set).
 
 ### Fixed
 - **Full Omarchy 4.6 theme adaptation across QML controls & live theme switches:**

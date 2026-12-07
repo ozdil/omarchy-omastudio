@@ -86,7 +86,7 @@ Uygulamayı, Rust motorunu, ICC profillerini, masaüstü girdisini, 50 dilli Oma
 
 ```bash
 ARCH=$(uname -m)   # x86_64 veya aarch64
-VER=3.4.3
+VER=3.4.4
 sha256sum --ignore-missing -c checksums.txt
 tar -xzf "omastudio-${VER}-${ARCH}-linux.tar.gz"
 install -Dm755 "omastudio-${VER}-${ARCH}-linux/bin/"* -t ~/.local/bin/
