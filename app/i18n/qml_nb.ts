@@ -2256,6 +2256,25 @@
     </message>
 </context>
 <context>
+    <name>ModalHost</name>
+    <message>
+        <source>Send photo to cloud AI?</source>
+        <translation>Sende bilde til sky-KI?</translation>
+    </message>
+    <message>
+        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Omarchys standard-KI endret seg fra lokal til %1. Hvis du fortsetter, sendes det fremkalte bildet og forespørselen din til denne skyagenten.</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Avbryt</translation>
+    </message>
+    <message>
+        <source>Send to %1</source>
+        <translation>Send til %1</translation>
+    </message>
+</context>
+<context>
     <name>Navigator</name>
     <message>
         <source>Navigator</source>

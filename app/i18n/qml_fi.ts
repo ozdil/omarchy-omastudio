@@ -2256,6 +2256,25 @@
     </message>
 </context>
 <context>
+    <name>ModalHost</name>
+    <message>
+        <source>Send photo to cloud AI?</source>
+        <translation>Lähetetäänkö kuva pilvitekoälylle?</translation>
+    </message>
+    <message>
+        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Omarchyn oletustekoäly vaihtui paikallisesta kohteeseen %1. Jatkaminen lähettää kehitetyn kuvan ja kehotteesi tälle pilviagentille.</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Peruuta</translation>
+    </message>
+    <message>
+        <source>Send to %1</source>
+        <translation>Lähetä: %1</translation>
+    </message>
+</context>
+<context>
     <name>Navigator</name>
     <message>
         <source>Navigator</source>

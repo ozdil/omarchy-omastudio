@@ -2249,6 +2249,25 @@
     </message>
 </context>
 <context>
+    <name>ModalHost</name>
+    <message>
+        <source>Send photo to cloud AI?</source>
+        <translation>Fotoğraf bulut YZ&apos;ye gönderilsin mi?</translation>
+    </message>
+    <message>
+        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Omarchy&apos;nin varsayılan YZ&apos;si yerelden %1 olarak değişti. Devam ederseniz işlenmiş fotoğraf ve isteminiz bu bulut ajanına gönderilecek.</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>İptal</translation>
+    </message>
+    <message>
+        <source>Send to %1</source>
+        <translation>%1 ile gönder</translation>
+    </message>
+</context>
+<context>
     <name>Navigator</name>
     <message>
         <source>Navigator</source>

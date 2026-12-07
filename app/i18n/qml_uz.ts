@@ -2256,6 +2256,25 @@
     </message>
 </context>
 <context>
+    <name>ModalHost</name>
+    <message>
+        <source>Send photo to cloud AI?</source>
+        <translation>Surat bulutli SI ga yuborilsinmi?</translation>
+    </message>
+    <message>
+        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>Omarchy standart SI mahalliydan %1 ga o‘zgardi. Davom etilsa, ishlangan surat va so‘rovingiz ushbu bulutli agentga yuboriladi.</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Bekor qilish</translation>
+    </message>
+    <message>
+        <source>Send to %1</source>
+        <translation>%1 ga yuborish</translation>
+    </message>
+</context>
+<context>
     <name>Navigator</name>
     <message>
         <source>Navigator</source>

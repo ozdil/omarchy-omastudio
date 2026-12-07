@@ -2284,6 +2284,25 @@
     </message>
 </context>
 <context>
+    <name>ModalHost</name>
+    <message>
+        <source>Send photo to cloud AI?</source>
+        <translation>هل تريد إرسال الصورة إلى ذكاء اصطناعي سحابي؟</translation>
+    </message>
+    <message>
+        <source>Omarchy&apos;s default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.</source>
+        <translation>تغيّر الذكاء الاصطناعي الافتراضي في Omarchy من محلي إلى %1. ستؤدي المتابعة إلى إرسال الصورة المطوَّرة ومطالبتك إلى هذا الوكيل السحابي.</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>إلغاء</translation>
+    </message>
+    <message>
+        <source>Send to %1</source>
+        <translation>إرسال إلى %1</translation>
+    </message>
+</context>
+<context>
     <name>Navigator</name>
     <message>
         <source>Navigator</source>

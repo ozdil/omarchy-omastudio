@@ -810,9 +810,13 @@ def t4_08_arch_arm64_packaging_ci_version_and_glassy_release_workflow() -> None:
     assert job_invokes_engine_subcommand(arm_job, "npu"), (
         "ci.yml build-aarch64 missing omastudio-engine npu check"
     )
-    for wf in (ci_yml, rel_yml):
+    pacman_yml = (REPO_ROOT / ".github" / "workflows" / "pacman-repo.yml").read_text(encoding="utf-8")
+    for wf in (ci_yml, rel_yml, pacman_yml):
         for ref in extract_workflow_uses(wf):
-            assert re.match(r"^[^@\s]+@[0-9a-f]{40}$", ref), f"Unpinned action: {ref}"
+            if ref.startswith("./.github/workflows/"):
+                assert (REPO_ROOT / ref.removeprefix("./")).is_file(), f"Missing local workflow: {ref}"
+            else:
+                assert re.match(r"^[^@\s]+@[0-9a-f]{40}$", ref), f"Unpinned action: {ref}"
 
     # Step 4: Glassy override, ARM64 hardware tables, Local AI, ~/.agents/skills, and Unreleased changelog
     for doc_name in ("README.md", "README.tr.md"):

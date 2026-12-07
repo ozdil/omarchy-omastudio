@@ -737,3 +737,112 @@ exit 1
     );
 }
 
+#[test]
+fn ai_followed_omarchy_local_to_cloud_requires_confirmation_before_sending_photo() {
+    let tmp = TempTestDir::new("ai_local_to_cloud_gate");
+    let defaults_dir = tmp.path().join("xdg_config/omarchy/defaults");
+    std::fs::create_dir_all(&defaults_dir).unwrap();
+    let agent_file = defaults_dir.join("agent");
+    std::fs::write(&agent_file, "local\n").unwrap();
+
+    // Spy claude binary that logs if ever executed and returns a valid Claude JSON envelope
+    let fake_bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&fake_bin).unwrap();
+    let claude_log = tmp.path().join("claude_invoked.log");
+    let fake_claude = fake_bin.join("claude");
+    std::fs::write(
+        &fake_claude,
+        format!(
+            "#!/bin/sh\necho invoked >> \"{}\"\nprintf '{{\"is_error\":false,\"result\":\"{{\\\"exposure\\\":0.1,\\\"explanation\\\":\\\"ok\\\"}}\"}}\\n'\n",
+            claude_log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut path_env = fake_bin.to_string_lossy().into_owned();
+    if let Ok(existing) = std::env::var("PATH") {
+        path_env.push(':');
+        path_env.push_str(&existing);
+    }
+
+    // Create a minimal valid JPEG photo for ai edit
+    let photo = tmp.path().join("sample.jpg");
+    let img = image::RgbImage::from_pixel(4, 4, image::Rgb([128, 128, 128]));
+    img.save(&photo).expect("save sample.jpg");
+
+    // 1. User chooses `omarchy` while default agent is `local` -> baseline "local" is persisted
+    let use_out = engine_cmd(&tmp, &["ai", "use", "--", "omarchy"])
+        .env("PATH", &path_env)
+        .output()
+        .expect("spawn ai use omarchy");
+    assert!(use_out.status.success());
+    let use_json: Value = serde_json::from_slice(&use_out.stdout).expect("ai use JSON");
+    assert_eq!(use_json["success"], true, "ai use omarchy failed: {use_json}");
+    assert_eq!(use_json["data"]["provider"], "omarchy");
+    assert_eq!(use_json["data"]["model"], "local");
+
+    // 2. Omarchy's default agent changes from local -> claude
+    std::fs::write(&agent_file, "claude\n").unwrap();
+
+    // 3. Next `ai edit` MUST fail closed and MUST NOT invoke claude
+    let edit_blocked = engine_cmd(
+        &tmp,
+        &[
+            "ai",
+            "edit",
+            "--prompt",
+            "warmer",
+            "--",
+            &photo.to_string_lossy(),
+        ],
+    )
+    .env("PATH", &path_env)
+    .output()
+    .expect("spawn blocked ai edit");
+    let blocked_json: Value = serde_json::from_slice(&edit_blocked.stdout).expect("blocked JSON");
+    assert_eq!(
+        blocked_json["success"], false,
+        "local-to-cloud switch must not send photo without confirmation: {blocked_json}"
+    );
+    assert!(
+        blocked_json["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("changed from local to claude"),
+        "expected local-to-cloud confirmation error, got: {blocked_json}"
+    );
+    assert!(
+        !claude_log.exists(),
+        "claude binary must NOT be invoked when local-to-cloud switch is unconfirmed"
+    );
+
+    // 4. After explicit confirmation (`ai use -- omarchy claude`), `ai edit` succeeds
+    let confirm_out = engine_cmd(&tmp, &["ai", "use", "--", "omarchy", "claude"])
+        .env("PATH", &path_env)
+        .output()
+        .expect("spawn ai use omarchy claude");
+    let confirm_json: Value = serde_json::from_slice(&confirm_out.stdout).expect("confirm JSON");
+    assert_eq!(confirm_json["success"], true, "confirm failed: {confirm_json}");
+    assert_eq!(confirm_json["data"]["model"], "claude");
+
+    let edit_ok = engine_cmd(
+        &tmp,
+        &[
+            "ai",
+            "edit",
+            "--prompt",
+            "warmer",
+            "--",
+            &photo.to_string_lossy(),
+        ],
+    )
+    .env("PATH", &path_env)
+    .output()
+    .expect("spawn confirmed ai edit");
+    let ok_json: Value = serde_json::from_slice(&edit_ok.stdout).expect("ok JSON");
+    assert_eq!(ok_json["success"], true, "confirmed ai edit failed: {ok_json}");
+    assert!(claude_log.is_file(), "confirmed ai edit should invoke claude");
+}
+
+

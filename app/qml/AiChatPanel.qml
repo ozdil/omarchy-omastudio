@@ -37,16 +37,17 @@ Rectangle {
             root.append("error", qsTr("Open a photo first"));
             return;
         }
-        root.append("user", text);
-        root.assistant.promptText = text;
-        root.assistant.runEdit();
-        input.text = "";
+        root.assistant.requestChatEdit(text);
     }
 
     function focusInput() { input.forceActiveFocus(); }
 
     Connections {
         target: root.assistant
+        function onChatEditConfirmed(prompt) {
+            root.append("user", prompt);
+            input.text = "";
+        }
         function onRecipeSuggested(recipe, explanation) {
             root.append("ai", explanation !== "" ? explanation : qsTr("Edit applied."));
         }

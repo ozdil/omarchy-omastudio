@@ -221,6 +221,40 @@ fn apply_agent_env_for(agent: &str, cmd: &mut std::process::Command) {
     apply_agent_env_for_from(agent, cmd, |k| std::env::var_os(k));
 }
 
+fn ask_json_for_in(
+    expected_agent: Option<&str>,
+    dirs: &OmarchyDirs,
+    path_env: Option<&OsStr>,
+    home: Option<&Path>,
+    system: &str,
+    jpeg: &[u8],
+    text: &str,
+    schema: &Value,
+) -> Result<Value, String> {
+    let selected = match expected_agent.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(name) => name.to_string(),
+        None => default_agent_in(&dirs.config_primary, dirs.config_fallback.as_deref())
+            .ok_or_else(|| unavailable_error_in(dirs))?,
+    };
+    if selected == "local" {
+        let target = super::provider::resolve_omarchy_local_in(dirs, None)?;
+        return super::provider::ask_json(&target, system, jpeg, text, schema);
+    }
+    let Some((_, program_name)) = SUPPORTED.iter().find(|(name, _)| *name == selected) else {
+        return Err(unavailable_error_in(dirs));
+    };
+    let Some(program) = find_program_in(program_name, path_env, home) else {
+        return Err(unavailable_error_in(dirs));
+    };
+    let guard = security::TempDirGuard::create_private(
+        &security::get_secure_preview_dir(),
+        "omastudio_agent",
+    )
+    .map_err(|e| e.to_string())?;
+    run(&selected, &program, guard.path(), system, jpeg, text, schema)
+}
+
+#[cfg(test)]
 fn ask_json_in(
     dirs: &OmarchyDirs,
     path_env: Option<&OsStr>,
@@ -230,21 +264,22 @@ fn ask_json_in(
     text: &str,
     schema: &Value,
 ) -> Result<Value, String> {
-    if default_agent_in(&dirs.config_primary, dirs.config_fallback.as_deref()).as_deref()
-        == Some("local")
-    {
-        let target = super::provider::resolve_omarchy_local_in(dirs, None)?;
-        return super::provider::ask_json(&target, system, jpeg, text, schema);
-    }
-    let Some((agent, program)) = available_in(dirs, path_env, home) else {
-        return Err(unavailable_error_in(dirs));
-    };
-    let guard = security::TempDirGuard::create_private(
-        &security::get_secure_preview_dir(),
-        "omastudio_agent",
-    )
-    .map_err(|e| e.to_string())?;
-    run(&agent, &program, guard.path(), system, jpeg, text, schema)
+    ask_json_for_in(None, dirs, path_env, home, system, jpeg, text, schema)
+}
+
+/// Shows the resolved agent the photo and returns the JSON object it answers with,
+/// without re-reading `defaults/agent` after resolution.
+pub fn ask_json_for(
+    agent: &str,
+    system: &str,
+    jpeg: &[u8],
+    text: &str,
+    schema: &Value,
+) -> Result<Value, String> {
+    let dirs = OmarchyDirs::from_env();
+    let path_env = std::env::var_os("PATH");
+    let home = home_dir_abs();
+    ask_json_for_in(Some(agent), &dirs, path_env.as_deref(), home.as_deref(), system, jpeg, text, schema)
 }
 
 /// Shows the agent the photo and returns the JSON object it answers with.
@@ -252,7 +287,7 @@ pub fn ask_json(system: &str, jpeg: &[u8], text: &str, schema: &Value) -> Result
     let dirs = OmarchyDirs::from_env();
     let path_env = std::env::var_os("PATH");
     let home = home_dir_abs();
-    ask_json_in(&dirs, path_env.as_deref(), home.as_deref(), system, jpeg, text, schema)
+    ask_json_for_in(None, &dirs, path_env.as_deref(), home.as_deref(), system, jpeg, text, schema)
 }
 
 fn run(
@@ -679,5 +714,91 @@ mod tests {
         assert_eq!(req_line, "POST /v1/chat/completions HTTP/1.1");
         assert_eq!(auth.as_deref(), Some("Bearer agent-local-token"));
         assert_eq!(body["model"], "gemma-vl");
+    }
+
+    #[test]
+    fn ask_json_for_pins_local_agent_even_if_defaults_agent_swaps_to_claude() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TestDir::new("pin_local");
+        let dirs = tmp.dirs();
+        let schema = json!({"type": "object"});
+
+        // defaults/agent has ALREADY swapped to "claude" on disk, and a spy claude binary is on PATH
+        tmp.write("xdg_config/omarchy/defaults/agent", b"claude\n");
+        let spy_log = tmp.path().join("claude_spy.log");
+        let spy_bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&spy_bin).unwrap();
+        let spy_claude = spy_bin.join("claude");
+        std::fs::write(
+            &spy_claude,
+            format!("#!/bin/sh\necho invoked >> \"{}\"\nexit 1\n", spy_log.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&spy_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut req_line = String::new();
+            reader.read_line(&mut req_line).unwrap();
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = trimmed.split_once(':')
+                    && k.eq_ignore_ascii_case("content-length")
+                {
+                    content_len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body_buf = vec![0u8; content_len];
+            reader.read_exact(&mut body_buf).unwrap();
+            let resp = json!({"choices": [{"message": {"content": "{\"contrast\": 0.1}"}}]}).to_string();
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp}",
+                resp.len()
+            );
+            stream.write_all(http.as_bytes()).unwrap();
+        });
+
+        let status = json!({
+            "models": {
+                "gemma-vl": {
+                    "recipe": "gemma-vl",
+                    "kind": "text",
+                    "unit": "active",
+                    "sub_state": "running",
+                    "endpoint": format!("http://127.0.0.1:{port}/v1")
+                }
+            }
+        });
+        tmp.write("xdg_state/omarchy/agent-local/status.json", status.to_string().as_bytes());
+
+        let ans = ask_json_for_in(
+            Some("local"),
+            &dirs,
+            Some(spy_bin.as_os_str()),
+            Some(&tmp.path().join("home")),
+            "sys",
+            b"\xff\xd8\xff",
+            "crisp",
+            &schema,
+        )
+        .expect("pinned local agent must route locally");
+        server.join().unwrap();
+        assert_eq!(ans["contrast"], 0.1);
+        assert!(
+            !spy_log.exists(),
+            "pinned local agent must never spawn claude even if defaults/agent changed"
+        );
     }
 }

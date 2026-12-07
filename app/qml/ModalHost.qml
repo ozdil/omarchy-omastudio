@@ -1,6 +1,7 @@
 import QtQuick
+import QtQuick.Layouts
 
-// Scrim overlays hosting Export, Cloud Accounts, and About modals.
+// Scrim overlays hosting Export, Cloud Accounts, About, and AI Cloud Confirmation modals.
 Item {
     id: modals
     anchors.fill: parent
@@ -11,6 +12,10 @@ Item {
 
     readonly property alias exportDialog: exportDialog
     readonly property alias cloudDialog: cloudDialog
+    readonly property bool showCloudAiConfirm: !!(modals.host && modals.host.aiAssist && modals.host.aiAssist.cloudConfirmVisible)
+    readonly property string cloudAiAgentLabel: (modals.host && modals.host.aiAssist)
+        ? modals.host.aiAssist.agentLabel(modals.host.aiAssist.pendingConfirmAgent || modals.host.aiAssist.omarchyAgent)
+        : ""
 
     // EXPORT MODAL OVERLAY
     Rectangle {
@@ -92,6 +97,82 @@ Item {
             id: aboutDialog
             anchors.centerIn: parent
             onCloseRequested: if (modals.host) modals.host.showAboutModal = false
+        }
+    }
+
+    // AI LOCAL-TO-CLOUD CONFIRMATION OVERLAY
+    Rectangle {
+        visible: modals.showCloudAiConfirm
+        anchors.fill: parent
+        color: Theme.scrim
+        z: 102
+
+        MouseArea {
+            anchors.fill: parent
+            onClicked: if (modals.host && modals.host.aiAssist) modals.host.aiAssist.cancelCloudEdit()
+        }
+
+        Rectangle {
+            id: cloudAiConfirmCard
+            anchors.centerIn: parent
+            width: Math.min(Theme.px(420), parent.width - Theme.px(32))
+            implicitHeight: cloudAiConfirmBody.implicitHeight + Theme.px(36)
+            radius: Theme.radiusLg
+            color: Theme.bgSurface
+            border.color: Theme.dialogBorder
+            border.width: 1
+
+            focus: visible
+            onVisibleChanged: if (visible) cloudAiConfirmCard.forceActiveFocus()
+            Keys.onEscapePressed: if (modals.host && modals.host.aiAssist) modals.host.aiAssist.cancelCloudEdit()
+
+            MouseArea {
+                anchors.fill: parent
+                z: -1
+            }
+
+            ColumnLayout {
+                id: cloudAiConfirmBody
+                anchors.fill: parent
+                anchors.margins: Theme.px(18)
+                spacing: Theme.px(12)
+
+                Text {
+                    Layout.fillWidth: true
+                    text: qsTr("Send photo to cloud AI?")
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.px(13)
+                    font.weight: Font.Bold
+                    color: Theme.textMain
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: qsTr("Omarchy's default AI changed from local to %1. Continuing will send the developed photo and your prompt to this cloud agent.").arg(modals.cloudAiAgentLabel)
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.px(10)
+                    color: Theme.textMuted
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.px(8)
+                    Item { Layout.fillWidth: true }
+                    OmaButton {
+                        text: qsTr("Cancel")
+                        onClicked: if (modals.host && modals.host.aiAssist) modals.host.aiAssist.cancelCloudEdit()
+                    }
+                    OmaButton {
+                        primary: true
+                        text: qsTr("Send to %1").arg(modals.cloudAiAgentLabel)
+                        onClicked: if (modals.host && modals.host.aiAssist) modals.host.aiAssist.confirmCloudEdit()
+                    }
+                }
+            }
         }
     }
 }
