@@ -1586,11 +1586,20 @@ class TestM5CiPackagingAndReleaseHygiene(unittest.TestCase):
         self.assertEqual(langs, {"actions", "rust", "python", "javascript-typescript"})
         self.assertEqual(analyze_init["with"]["build-mode"], "none")
 
+        # No workflow may use the `runner` context inside job-level `env:` (disallowed by GitHub Actions)
+        for wf_file in sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml")):
+            other_wf = _load_yaml(wf_file)
+            for other_job_id, other_job in (other_wf.get("jobs") or {}).items():
+                for env_key, env_val in (other_job.get("env") or {}).items():
+                    self.assertNotIn(
+                        "runner.",
+                        str(env_val),
+                        f"{wf_file.name}:{other_job_id}.env.{env_key} must not reference runner context",
+                    )
+
         # analyze-c job scans all 6 C/C++ units inside pinned Arch container
         analyze_c = wf["jobs"]["analyze-c"]
         self.assertEqual(analyze_c.get("container"), PINNED_ARCH_IMAGE)
-        target_dir = (analyze_c.get("env") or {}).get("CARGO_TARGET_DIR", "")
-        self.assertIn("runner.temp", target_dir)
 
         c_steps = analyze_c["steps"]
         init_idx = next(
@@ -1601,6 +1610,9 @@ class TestM5CiPackagingAndReleaseHygiene(unittest.TestCase):
         prewarm_blob = "\n".join(prewarm_steps)
         traced_blob = "\n".join(traced_steps)
 
+        self.assertIn('CARGO_TARGET_DIR=%s/cargo-target', prewarm_blob)
+        self.assertIn('GITHUB_ENV', prewarm_blob)
+        self.assertIn('RUNNER_TEMP', prewarm_blob)
         self.assertIn("cargo build --locked --workspace", prewarm_blob)
         self.assertIn("cargo clean -p omastudio-engine -p omastudio-app", prewarm_blob)
         self.assertIn('"$CARGO_TARGET_DIR"/debug/build/omastudio-{engine,app} ', prewarm_blob)

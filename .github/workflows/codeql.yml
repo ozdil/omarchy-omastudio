@@ -49,9 +49,6 @@ jobs:
       security-events: write
     # Digest-pinned Arch Linux base-devel image matching CI/Release (Qt 6.12+ private RHI headers & LibRaw >= 0.22)
     container: archlinux:base-devel@sha256:25f10772416c8021a1a6bbdc2598c76b71645cc405335b52c02d13bdf37059a3
-    env:
-      # Keep generated cxx-qt/Cargo artifacts outside $GITHUB_WORKSPACE so CodeQL focuses on repository sources
-      CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
     steps:
       - name: Install build and Qt6 dependencies
         run: >
@@ -67,6 +64,11 @@ jobs:
 
       - name: Install pinned Rust toolchain
         run: rustup toolchain install
+
+      - name: Configure Cargo target directory
+        # Keep generated cxx-qt/Cargo artifacts outside $GITHUB_WORKSPACE so CodeQL focuses on repository sources.
+        # GitHub Actions disallows the `runner` context inside job-level `env:`, so export via GITHUB_ENV.
+        run: printf 'CARGO_TARGET_DIR=%s/cargo-target\n' "${RUNNER_TEMP:?}" >> "$GITHUB_ENV"
 
       - name: Pre-warm Cargo dependencies
         run: |
