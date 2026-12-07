@@ -1820,16 +1820,19 @@ class TestM5CiPackagingAndReleaseHygiene(unittest.TestCase):
         cl = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         m_unrel = re.search(r"^## \[Unreleased\]\n(.*?)(?=^## \[)", cl, re.MULTILINE | re.DOTALL)
         self.assertIsNotNone(m_unrel)
-        assert m_unrel is not None
-        unrel = m_unrel.group(1)
+        m_341 = re.search(r"^## \[3\.4\.1\] - \d{4}-\d{2}-\d{2}\n(.*?)(?=^## \[)", cl, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(m_341)
+        assert m_unrel is not None and m_341 is not None
+        recent = m_unrel.group(1) + "\n" + m_341.group(1)
 
-        self.assertIn("### Changed", unrel)
-        self.assertIn("### Fixed", unrel)
-        self.assertIn("### Security", unrel)
-        self.assertIn("mobile responsiveness", unrel)
-        self.assertIn("ExportableSlot", unrel)
-        self.assertIn("omastudio-status", unrel)
-        self.assertIn("site/theme-init.js", unrel)
+        self.assertIn("### Changed", recent)
+        self.assertIn("### Fixed", recent)
+        self.assertIn("### Security", recent)
+        self.assertIn("mobile responsiveness", recent)
+        self.assertIn("ExportableSlot", recent)
+        self.assertIn("omastudio-status", recent)
+        self.assertIn("site/theme-init.js", recent)
+        self.assertIn("src/cloud/github.rs", recent)
         self.assertIn("## [3.4.0] - 2026-12-02", cl)
 
 

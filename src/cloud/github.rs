@@ -47,8 +47,73 @@ fn device_url(line: &str) -> Option<String> {
     Some(line[start..].chars().take_while(|c| !c.is_whitespace()).collect())
 }
 
-/// Signs in (unless `gh` already is), makes sure the upload repository exists and
-/// returns the user's login.
+#[derive(Deserialize)]
+struct RepoVisibility {
+    private: bool,
+    #[serde(default)]
+    visibility: Option<String>,
+    #[serde(default)]
+    full_name: Option<String>,
+}
+
+/// Parses GitHub's `GET /repos/{owner}/{repo}` payload and confirms the repository is
+/// strictly private (and, when `full_name` is returned, matches the expected `owner/repo`
+/// rather than following a transfer redirect elsewhere).
+fn parse_repo_is_private(json: &str, expected_owner: &str, expected_repo: &str) -> Result<bool, String> {
+    let info: RepoVisibility = serde_json::from_str(json)
+        .map_err(|_| "Cannot verify GitHub repository visibility".to_string())?;
+    let expected_full = format!("{expected_owner}/{expected_repo}");
+    let same_repo = info
+        .full_name
+        .as_deref()
+        .is_none_or(|full| full.eq_ignore_ascii_case(&expected_full));
+    let private_vis = info
+        .visibility
+        .as_deref()
+        .is_none_or(|v| v.eq_ignore_ascii_case("private"));
+    Ok(info.private && private_vis && same_repo)
+}
+
+fn repo_from_target(target: &str) -> Result<(&str, &str), String> {
+    let mut parts = target.split('/');
+    match (parts.next().filter(|s| !s.is_empty()), parts.next().filter(|s| !s.is_empty())) {
+        (Some(owner), Some(repo)) => Ok((owner, repo)),
+        _ => Err(format!("Not a repository path: {target}")),
+    }
+}
+
+/// Returns true when `path` targets the account's default `<user>/OmaStudio` export repository.
+pub fn is_default_repo_path(user: &str, path: &str) -> bool {
+    let mut parts = path.split('/');
+    match (parts.next(), parts.next()) {
+        (Some(owner), Some(repo)) => {
+            !user.is_empty()
+                && owner.eq_ignore_ascii_case(user)
+                && repo.eq_ignore_ascii_case(UPLOAD_FOLDER)
+        }
+        _ => false,
+    }
+}
+
+fn verify_repo_private(owner: &str, repo: &str) -> Result<(), String> {
+    let endpoint = format!("repos/{}/{}", encode(owner), encode(repo));
+    let (code, out, err) = run(gh(&["api", &endpoint]), QUICK_TIMEOUT)?;
+    if code != 0 {
+        return Err(format!(
+            "Cannot verify that GitHub repository {owner}/{repo} is private: {}",
+            last_error(&err, "gh failed")
+        ));
+    }
+    if !parse_repo_is_private(&out, owner, repo)? {
+        return Err(format!(
+            "Refusing to use GitHub repository {owner}/{repo} as the default upload destination because it is not private"
+        ));
+    }
+    Ok(())
+}
+
+/// Signs in (unless `gh` already is), makes sure the upload repository exists and is
+/// private, and returns the user's login.
 pub fn connect(progress: &mut dyn FnMut(ConnectEvent)) -> Result<String, String> {
     require_gh()?;
     let (code, _, _) = run(gh(&["auth", "status", "--hostname", HOST]), QUICK_TIMEOUT)?;
@@ -74,16 +139,28 @@ pub fn connect(progress: &mut dyn FnMut(ConnectEvent)) -> Result<String, String>
         return Err(format!("Cannot read the GitHub user: {}", last_error(&err, "gh failed")));
     }
     let repo = format!("{login}/{UPLOAD_FOLDER}");
-    let (exists, _, _) = run(gh(&["api", &format!("repos/{repo}"), "--silent"]), QUICK_TIMEOUT)?;
-    if exists != 0 {
+    let endpoint = format!("repos/{}/{}", encode(&login), encode(UPLOAD_FOLDER));
+    let (exists_code, exists_out, exists_err) = run(gh(&["api", &endpoint]), QUICK_TIMEOUT)?;
+    if exists_code == 0 {
+        if !parse_repo_is_private(&exists_out, &login, UPLOAD_FOLDER)? {
+            return Err(format!(
+                "Signed in, but the default export repository {repo} is not private; make it private on GitHub before using it as the default upload destination"
+            ));
+        }
+    } else {
         let create = gh(&[
             "repo", "create", UPLOAD_FOLDER, "--private", "--add-readme",
             "--description", "Photos exported from OmaStudio",
         ]);
         let (code, _, err) = run(create, QUICK_TIMEOUT)?;
         if code != 0 {
-            return Err(format!("Signed in, but the private repository {repo} could not be created: {}", last_error(&err, "gh failed")));
+            return Err(format!(
+                "Signed in, but the private repository {repo} could not be created (lookup: {}; create: {})",
+                last_error(&exists_err, "gh failed"),
+                last_error(&err, "gh failed"),
+            ));
         }
+        verify_repo_private(&login, UPLOAD_FOLDER)?;
     }
     Ok(login)
 }
@@ -226,10 +303,14 @@ pub fn fetch(path: &str, local: &Path) -> Result<(), String> {
     }
 }
 
-pub fn upload(file: &Path, target: &str) -> Result<(), String> {
+pub fn upload(file: &Path, target: &str, require_private: bool) -> Result<(), String> {
     require_gh()?;
     if target.split('/').count() < 3 {
         return Err(format!("Not a file path inside a repository: {target}"));
+    }
+    if require_private {
+        let (owner, repo) = repo_from_target(target)?;
+        verify_repo_private(owner, repo)?;
     }
     let size = std::fs::metadata(file).map_err(|e| e.to_string())?.len();
     if size > MAX_FILE_BYTES {
@@ -296,5 +377,59 @@ mod tests {
         assert_eq!(base64(b"fo"), "Zm8=");
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn verifies_default_repo_privacy_fail_closed() {
+        assert_eq!(
+            parse_repo_is_private(
+                r#"{"private": true, "visibility": "private", "full_name": "ozdil/OmaStudio"}"#,
+                "ozdil",
+                "OmaStudio",
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            parse_repo_is_private(r#"{"private": true}"#, "ozdil", "OmaStudio"),
+            Ok(true)
+        );
+        assert_eq!(
+            parse_repo_is_private(
+                r#"{"private": false, "visibility": "public", "full_name": "ozdil/OmaStudio"}"#,
+                "ozdil",
+                "OmaStudio",
+            ),
+            Ok(false)
+        );
+        assert_eq!(
+            parse_repo_is_private(
+                r#"{"private": true, "visibility": "internal", "full_name": "ozdil/OmaStudio"}"#,
+                "ozdil",
+                "OmaStudio",
+            ),
+            Ok(false)
+        );
+        assert_eq!(
+            parse_repo_is_private(
+                r#"{"private": true, "visibility": "private", "full_name": "other-org/OmaStudio"}"#,
+                "ozdil",
+                "OmaStudio",
+            ),
+            Ok(false)
+        );
+        assert!(parse_repo_is_private("{}", "ozdil", "OmaStudio").is_err());
+        assert!(parse_repo_is_private("not json", "ozdil", "OmaStudio").is_err());
+    }
+
+    #[test]
+    fn detects_default_github_export_repo_paths() {
+        assert!(is_default_repo_path("ozdil", "ozdil/OmaStudio"));
+        assert!(is_default_repo_path("ozdil", "Ozdil/omastudio/2026"));
+        assert!(!is_default_repo_path("ozdil", "ozdil/other-repo/2026"));
+        assert!(!is_default_repo_path("ozdil", "someone-else/OmaStudio"));
+        assert!(!is_default_repo_path("", "ozdil/OmaStudio"));
+        assert!(!is_default_repo_path("ozdil", "ozdil"));
+        assert_eq!(repo_from_target("ozdil/OmaStudio/a.jpg").unwrap(), ("ozdil", "OmaStudio"));
+        assert!(repo_from_target("ozdil").is_err());
     }
 }

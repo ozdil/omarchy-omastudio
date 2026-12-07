@@ -86,7 +86,7 @@ Download `omastudio-<version>-x86_64-linux.tar.gz` or `omastudio-<version>-aarch
 
 ```bash
 ARCH=$(uname -m)   # x86_64 or aarch64
-VER=3.4.0
+VER=3.4.1
 sha256sum --ignore-missing -c checksums.txt
 tar -xzf "omastudio-${VER}-${ARCH}-linux.tar.gz"
 install -Dm755 "omastudio-${VER}-${ARCH}-linux/bin/"* -t ~/.local/bin/

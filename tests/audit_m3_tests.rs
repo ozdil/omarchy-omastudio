@@ -576,3 +576,164 @@ printf 'MOCK_ULTRAHDR_OK' > "$out_stage"
         );
     }
 }
+
+#[test]
+fn github_default_export_repo_must_be_private_at_connect_and_upload() {
+    let tmp = TempTestDir::new("gh_private_upload");
+    let fake_bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&fake_bin).unwrap();
+    let put_log = tmp.path().join("put.log");
+    let state_file = tmp.path().join("repo_state.json");
+
+    let fake_gh = fake_bin.join("gh");
+    let script = format!(
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
+  exit 0
+fi
+if [ "$1" = "api" ] && [ "$2" = "user" ]; then
+  printf 'alice\n'
+  exit 0
+fi
+if [ "$1" = "api" ] && [ "$2" = "repos/alice/OmaStudio" ]; then
+  cat "{state}"
+  exit 0
+fi
+if [ "$1" = "api" ] && [ "$2" = "-X" ] && [ "$3" = "PUT" ]; then
+  printf '%s\n' "$4" >> "{put_log}"
+  exit 0
+fi
+if [ "$1" = "api" ]; then
+  # Contents SHA lookup -> not found yet
+  exit 1
+fi
+exit 1
+"#,
+        state = state_file.display(),
+        put_log = put_log.display(),
+    );
+    std::fs::write(&fake_gh, script).unwrap();
+    std::fs::set_permissions(&fake_gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut path_env = fake_bin.to_string_lossy().into_owned();
+    if let Ok(existing) = std::env::var("PATH") {
+        path_env.push(':');
+        path_env.push_str(&existing);
+    }
+
+    // 1. Existing public default repo must be rejected during connect.
+    std::fs::write(
+        &state_file,
+        r#"{"private": false, "visibility": "public", "full_name": "alice/OmaStudio"}"#,
+    )
+    .unwrap();
+    let connect_pub = engine_cmd(&tmp, &["cloud", "connect", "github"])
+        .env("PATH", &path_env)
+        .output()
+        .expect("spawn cloud connect github (public)");
+    assert!(
+        !connect_pub.status.success(),
+        "connect must fail when existing default repo is public: stdout={} stderr={}",
+        String::from_utf8_lossy(&connect_pub.stdout),
+        String::from_utf8_lossy(&connect_pub.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&connect_pub.stdout).contains("not private"),
+        "expected 'not private' error on public connect, got: {}",
+        String::from_utf8_lossy(&connect_pub.stdout)
+    );
+
+    // 2. Existing private default repo succeeds during connect.
+    std::fs::write(
+        &state_file,
+        r#"{"private": true, "visibility": "private", "full_name": "alice/OmaStudio"}"#,
+    )
+    .unwrap();
+    let connect_priv = engine_cmd(&tmp, &["cloud", "connect", "github"])
+        .env("PATH", &path_env)
+        .output()
+        .expect("spawn cloud connect github (private)");
+    assert!(
+        connect_priv.status.success(),
+        "connect should succeed on private default repo: stdout={} stderr={}",
+        String::from_utf8_lossy(&connect_priv.stdout),
+        String::from_utf8_lossy(&connect_priv.stderr)
+    );
+
+    let photo = tmp.path().join("shot.jpg");
+    std::fs::write(&photo, b"fake-jpeg-bytes").unwrap();
+
+    // 3. If the default repo later becomes public, upload MUST fail closed before any PUT.
+    std::fs::write(
+        &state_file,
+        r#"{"private": false, "visibility": "public", "full_name": "alice/OmaStudio"}"#,
+    )
+    .unwrap();
+    let upload_pub = engine_cmd(
+        &tmp,
+        &["cloud", "upload", "--", "github-1", &photo.to_string_lossy()],
+    )
+    .env("PATH", &path_env)
+    .output()
+    .expect("spawn cloud upload (public)");
+    assert!(
+        !upload_pub.status.success(),
+        "upload must fail when default repo turned public: stdout={}",
+        String::from_utf8_lossy(&upload_pub.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&upload_pub.stdout).contains("not private"),
+        "expected 'not private' upload error, got: {}",
+        String::from_utf8_lossy(&upload_pub.stdout)
+    );
+    assert!(
+        !put_log.exists(),
+        "must never issue PUT when default repo is public"
+    );
+
+    // 4. Explicit --dir targeting the default repo is also checked and blocked when public.
+    let upload_explicit_default = engine_cmd(
+        &tmp,
+        &[
+            "cloud",
+            "upload",
+            "--dir",
+            "Alice/omastudio/2026",
+            "--",
+            "github-1",
+            &photo.to_string_lossy(),
+        ],
+    )
+    .env("PATH", &path_env)
+    .output()
+    .expect("spawn cloud upload explicit default (public)");
+    assert!(!upload_explicit_default.status.success());
+    assert!(!put_log.exists());
+
+    // 5. Once private again, upload verifies visibility and performs PUT.
+    std::fs::write(
+        &state_file,
+        r#"{"private": true, "visibility": "private", "full_name": "alice/OmaStudio"}"#,
+    )
+    .unwrap();
+    let upload_priv = engine_cmd(
+        &tmp,
+        &["cloud", "upload", "--", "github-1", &photo.to_string_lossy()],
+    )
+    .env("PATH", &path_env)
+    .output()
+    .expect("spawn cloud upload (private)");
+    assert!(
+        upload_priv.status.success(),
+        "upload should succeed when default repo is private: stdout={} stderr={}",
+        String::from_utf8_lossy(&upload_priv.stdout),
+        String::from_utf8_lossy(&upload_priv.stderr)
+    );
+    let logged = std::fs::read_to_string(&put_log).expect("PUT should have been recorded");
+    assert!(
+        logged.contains("repos/alice/OmaStudio/contents/shot.jpg"),
+        "unexpected PUT target: {logged}"
+    );
+}
+

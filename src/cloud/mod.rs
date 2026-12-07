@@ -221,15 +221,19 @@ pub fn upload(account_id: &str, file: &Path, dir: Option<&str>) -> Result<String
     }
     let name = file.file_name().and_then(|n| n.to_str()).ok_or("Invalid file name")?;
     let backend = backend(&account)?;
-    let dir = match dir {
-        Some(d) => clean_path(d)?,
-        None if backend == Backend::Github => format!("{}/{UPLOAD_FOLDER}", account.user),
-        None => UPLOAD_FOLDER.to_string(),
+    let (dir, require_private_github) = match dir {
+        Some(d) => {
+            let cleaned = clean_path(d)?;
+            let is_default = backend == Backend::Github && github::is_default_repo_path(&account.user, &cleaned);
+            (cleaned, is_default)
+        }
+        None if backend == Backend::Github => (format!("{}/{UPLOAD_FOLDER}", account.user), true),
+        None => (UPLOAD_FOLDER.to_string(), false),
     };
     let target = clean_path(&format!("{dir}/{name}"))?;
     match backend {
         Backend::Rclone(..) => rclone::upload(&account.id, file, &target)?,
-        Backend::Github => github::upload(file, &target)?,
+        Backend::Github => github::upload(file, &target, require_private_github)?,
     }
     Ok(target)
 }
