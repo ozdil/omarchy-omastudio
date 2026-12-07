@@ -1282,7 +1282,7 @@ def t1_d03_urdu_rtl_end_to_end_contract() -> None:
         re.search(active_loc_ref, rtl_expr)
         and any(
             all(re.search(rf"\b{c}\b", m.group(1)) for c in ("ar", "fa", "he", "ur"))
-            for m in re.finditer(r"/((?:\\.|[^/\n])+)/[a-zA-Z]*\s*\.\s*test\(", rtl_expr)
+            for m in re.finditer(r"/((?:\\.|[^/\\\n])+)/[a-zA-Z]*\s*\.\s*test\(", rtl_expr)
         )
     )
     uses_explicit_rtl = uses_quoted_rtl or uses_regex_rtl
