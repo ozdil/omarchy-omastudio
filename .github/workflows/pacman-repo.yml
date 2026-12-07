@@ -232,4 +232,5 @@ jobs:
           test -x /usr/bin/omastudio-app
           test -f /usr/share/omastudio/omarchy-plugin/manifest.json
           test -f /usr/share/omastudio/icons/papercraft/omastudio.svg.tpl
+          test -f /usr/share/omastudio/icons/arcade/omastudio.svg.tpl
           test -f /usr/lib/udev/rules.d/70-omastudio-cameras.rules

@@ -14,7 +14,7 @@ Item {
     property string accessibleName: ""
     property color activeColor: Theme.accent
     property color inactiveColor: Theme.border
-    property color thumbColor: "#ffffff"
+    property color thumbColor: root.checked ? Theme.onColor(root.activeColor) : Theme.textMuted
 
     signal toggled(bool isChecked)
 

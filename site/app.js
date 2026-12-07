@@ -653,9 +653,9 @@
       oma_1_t: "Symlink-free 50-language Bar Plugin",
       oma_1_p:
         "Installs as an atomic managed directory validated by `omarchy-plugin-validate` with live `Commons.Translations` across all 50 Omarchy languages and hot-reload.",
-      oma_2_t: "Themed Papercraft SVG Icon",
+      oma_2_t: "Theme-Adaptive Papercraft & Arcade Icons",
       oma_2_p:
-        "A 512×512 Papercraft template wired to Omarchy 4.6's `{{ icon_* }}` palette tokens so launcher, dock, and titlebar icons follow your active theme.",
+        "Papercraft and 16×16 Arcade SVG templates wired to Omarchy 4.6's `{{ icon_* }}` palette tokens sync automatically on launch so launcher, dock, and About icons follow your active theme.",
       oma_3_t: "Omarchy Local Models, Tailscale & Shared Skill",
       oma_3_p:
         "Discovers running `omarchy models` locally or across paired Tailscale nodes, honors multi-account Claude/Codex/Grok wrappers, and installs a single canonical skill into `~/.agents/skills/omastudio`.",
@@ -800,9 +800,9 @@
       oma_1_t: "Sembolik Bağlantısız 50 Dilli Çubuk Eklentisi",
       oma_1_p:
         "`omarchy-plugin-validate` ile doğrulanan atomik yönetilen dizin olarak kurulur; 50 Omarchy dilinde canlı `Commons.Translations` ve anında yeniden yükleme sunar.",
-      oma_2_t: "Temalı Papercraft SVG İkon",
+      oma_2_t: "Tema Uyumlu Papercraft ve Arcade İkonlar",
       oma_2_p:
-        "Omarchy 4.6'nın `{{ icon_* }}` palet belirteçlerine bağlı 512×512 Papercraft şablonu sayesinde başlatıcı, dock ve başlık çubuğu ikonları aktif temanızı izler.",
+        "Omarchy 4.6'nın `{{ icon_* }}` palet belirteçlerine bağlı Papercraft ve 16×16 Arcade SVG şablonları açılışta otomatik eşitlenir; başlatıcı, dock ve Hakkında ikonları aktif temanızı izler.",
       oma_3_t: "Omarchy Yerel Modelleri, Tailscale ve Ortak Beceri",
       oma_3_p:
         "Yerel veya eşleşmiş Tailscale cihazlardaki `omarchy models` servislerini algılar, çoklu hesap Claude/Codex/Grok sarmalayıcılarını destekler ve tek kanonik beceriyi `~/.agents/skills/omastudio` altına kurar.",

@@ -12,6 +12,19 @@ Removed, Fixed and Security. Releases up to 3.1.0 group their entries by area.
 
 ## [Unreleased]
 
+## [3.4.4] - 2026-12-07
+
+Adapts OmaStudio's launcher, dock, and About dialog icons (Papercraft and Arcade) plus every QML control, scrollbar, tooltip, scope, and live theme switch to Omarchy 4.6 themes.
+
+### Added
+- **Theme-adaptive Omarchy icons (Papercraft & Arcade) with automatic sync:** Added a 16×16 pixel-art `assets/icons/arcade/omastudio.svg.tpl` alongside `assets/icons/papercraft/omastudio.svg.tpl` across `PKGBUILD`, `release.yml`, `render-aur-bin.py`, and `pacman-repo.yml`. Added `omastudio omarchy-icons [install|remove|status]` and safe first-launch / post-upgrade sync in the `omastudio` launcher (skipping `.git` icon repos, preserving user-customized templates via SHA-256 state tracking, defaulting `OMARCHY_PATH` to `~/.local/share/omarchy` and verifying `$OMARCHY_PATH/icons` + active theme `colors.toml` before calling `omarchy-theme-set-icons` so the launcher, dock, and About dialog automatically follow the active Omarchy theme and icon set).
+
+### Fixed
+- **Full Omarchy 4.6 theme adaptation across QML controls & live theme switches:**
+  - `Theme.qml` now watches `~/.local/state/omarchy/current/icons.revision`, reloads `shell.toml`, `icons.revision`, and Hyprland corner/motion settings on live theme switches, supports Omarchy 4.6 short/legacy `colors.toml` aliases (`dark_bg`, `darker_bg`, `lighter_bg`, `bright_fg`, `light_fg`, `dark_fg`), auto-infers dark/light mode from background luminance when `mode` is omitted, and derives `accentHover` from the theme's accent rather than jumping to `bright_cyan`.
+  - `AboutDialog.qml` displays the live rendered Omarchy app icon (reloading automatically on theme or icon-set switches) with a theme-reactive camera emblem fallback instead of the hardcoded teal `icon.svg`.
+  - Styled the shared global `ToolTip` in `MainWindow.qml` with `Theme.tooltipBg`, `Theme.tooltipBorder`, `Theme.radiusSm`, and `Theme.fontFamily` while keeping `Text.PlainText` locking intact; introduced `OmaScrollBar.qml` across all 7 scroll views/lists (`LeftInspector`, `RightInspector`, `LanguageMenu`, `FilmSimulationPanel`, `CloudDialog`, `ExportDialog`, `AiChatPanel`); added theme-aware text selection highlights (`BoundedTextInput`, `AiAssistPanel`, `CloudDialog`) and input focus borders (`AiAssistPanel`); and fixed light/dark WCAG contrast & live canvas repaints across `CustomSwitch`, `ColorWheel`, `CurveEditor`, `ScopesView`, `LayersPanel`, `TopBar`, `RightInspector`, `Filmstrip`, `ToastBanner`, `ExportDialog`, `FujiPanel`, and `Viewport`.
+
 ## [3.4.3] - 2026-12-07
 
 Binds the confirmed AI destination directly to each edit request and aborts fail-closed if Omarchy's default agent changes between confirmation and edit or switches to a different cloud agent after an earlier confirmation.

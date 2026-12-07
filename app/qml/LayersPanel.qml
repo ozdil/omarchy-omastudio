@@ -273,7 +273,7 @@ Rectangle {
             font.family: Theme.monoFont
             font.pixelSize: Theme.px(8)
             font.weight: Font.Bold
-            color: it.on ? "#ffffff" : Theme.textDim
+            color: it.on ? Theme.onColor(Theme.accentCyan) : Theme.textDim
         }
         MouseArea {
             anchors.fill: parent

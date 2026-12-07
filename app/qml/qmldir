@@ -35,6 +35,7 @@ MasksTab 1.0 MasksTab.qml
 ModalHost 1.0 ModalHost.qml
 Navigator 1.0 Navigator.qml
 OmaButton 1.0 OmaButton.qml
+OmaScrollBar 1.0 OmaScrollBar.qml
 PanelSection 1.0 PanelSection.qml
 PresetSelector 1.0 PresetSelector.qml
 RetouchOverlay 1.0 RetouchOverlay.qml

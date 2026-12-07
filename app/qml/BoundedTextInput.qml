@@ -18,6 +18,8 @@ TextEdit {
     wrapMode: multiline ? TextEdit.Wrap : TextEdit.NoWrap
     textFormat: TextEdit.PlainText
     selectByMouse: true
+    selectionColor: Theme.withAlpha(Theme.accent, Theme.selectionAlpha)
+    selectedTextColor: Theme.textMain
     clip: true
 
     function insertCleanText(raw) {

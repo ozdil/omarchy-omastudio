@@ -2586,12 +2586,39 @@ Rectangle {
         filmstrip: filmstripBar
     }
 
+    Rectangle {
+        id: themedTooltipBg
+        visible: false
+        radius: Theme.radiusSm
+        color: Theme.tooltipBg
+        border.color: Theme.tooltipBorder
+        border.width: Theme.borderWidth
+    }
+
+    function syncTooltipFont() {
+        var tt = ToolTip.toolTip;
+        if (!tt) return;
+        tt.font.family = Theme.fontFamily;
+        tt.font.pixelSize = Theme.px(10);
+    }
+
+    Connections {
+        target: Theme
+        function onSystemFontChanged() { root.syncTooltipFont(); }
+        function onFontBaseChanged() { root.syncTooltipFont(); }
+    }
+
     Component.onCompleted: {
         var tt = ToolTip.toolTip;
         var ci = tt ? tt.contentItem : null;
         if (ci && ci.textFormat !== undefined) {
             ci.textFormat = Text.PlainText;
             Theme.plainTextTooltips = (ci.textFormat === Text.PlainText);
+        }
+        if (tt) {
+            themedTooltipBg.visible = true;
+            tt.background = themedTooltipBg;
+            root.syncTooltipFont();
         }
         loadUiState();
         root.sendDaemonCommand({ cmd: "icc_profiles" });

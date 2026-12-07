@@ -120,7 +120,7 @@ Rectangle {
             clip: true
             spacing: Theme.px(6)
             model: root.messages
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: OmaScrollBar { policy: ScrollBar.AsNeeded }
 
             delegate: Rectangle {
                 required property var modelData

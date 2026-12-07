@@ -162,7 +162,7 @@ Rectangle {
             font.family: (btn.isIcon && !btn.busy) ? Theme.iconFont : Theme.fontFamily
             font.pixelSize: Theme.px(btn.isIcon ? 11 : 9)
             font.weight: btn.isIcon ? Font.Normal : Font.Bold
-            color: btn.filled ? Theme.accentText : (btn.enabled ? Theme.textMain : Theme.textDim)
+            color: btn.filled ? Theme.onColor(btnMouse.containsMouse ? Theme.accentHover : Theme.accent) : (btn.enabled ? Theme.textMain : Theme.textDim)
         }
 
         MouseArea {

@@ -1434,7 +1434,7 @@ Rectangle {
                     textFormat: Text.PlainText
                     font.pixelSize: Theme.px(9)
                     font.weight: Font.Bold
-                    color: resetMouse.containsMouse ? Theme.accentText : Theme.accent
+                    color: resetMouse.containsMouse ? Theme.onColor(Theme.accentHover) : Theme.accent
                 }
 
                 MouseArea {
@@ -1846,7 +1846,7 @@ Rectangle {
             text: Theme.iconCamera
             font.family: Theme.iconFont
             font.pixelSize: Theme.px(34)
-            color: Theme.textDim
+            color: Theme.withAlpha(Theme.onColor(root.surroundColor), 0.55)
         }
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
@@ -1854,7 +1854,7 @@ Rectangle {
             textFormat: Text.PlainText
             font.family: Theme.monoFont
             font.pixelSize: Theme.px(12)
-            color: Theme.textDim
+            color: Theme.withAlpha(Theme.onColor(root.surroundColor), 0.72)
         }
     }
 

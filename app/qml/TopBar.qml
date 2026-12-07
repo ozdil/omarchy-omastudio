@@ -257,7 +257,7 @@ Rectangle {
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.px(9)
                             font.weight: Font.Bold
-                            color: Theme.contrast(root.aiBadgeColor, "#ffffff") >= Theme.contrast(root.aiBadgeColor, "#0b0c10") ? "#ffffff" : "#0b0c10"
+                            color: Theme.onColor(root.aiBadgeColor)
                         }
                     }
                 }

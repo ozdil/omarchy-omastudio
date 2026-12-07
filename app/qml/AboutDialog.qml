@@ -158,27 +158,37 @@ Rectangle {
             spacing: Theme.px(16)
 
             Item {
+                id: iconFrame
                 Layout.alignment: Qt.AlignTop
                 implicitWidth: Theme.px(56)
                 implicitHeight: Theme.px(56)
 
+                readonly property string themedIconUrl: {
+                    var rev = Theme.iconRevision + "|" + Theme.themeName;
+                    var u = Host.localFileUrl(Theme.themedAppIconPath);
+                    var out = u !== "" ? (u + "?r=" + encodeURIComponent(rev)) : "";
+                    return out;
+                }
+
                 Image {
                     id: appIcon
                     anchors.fill: parent
-                    // Built into the binary, so it shows for package and local installs alike
-                    source: "icon.svg"
+                    // Live Omarchy themed icon (Papercraft, Arcade, or user icon set);
+                    // falls back to the theme-reactive camera badge below when none is rendered.
+                    source: iconFrame.themedIconUrl
+                    cache: false
                     sourceSize.width: width * 2
                     sourceSize.height: height * 2
                     fillMode: Image.PreserveAspectFit
                     smooth: true
                 }
 
-                // Without an installed icon: the camera glyph in an accent frame
+                // Theme-reactive camera emblem when no Omarchy rendered icon is present
                 Rectangle {
                     anchors.fill: parent
                     visible: appIcon.status !== Image.Ready
                     radius: Theme.radiusMd
-                    color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.12)
+                    color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.14)
                     border.color: Theme.accent
                     border.width: 1
                     Text {
@@ -475,7 +485,7 @@ Rectangle {
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.px(10)
                     font.weight: Font.Bold
-                    color: Theme.accentText
+                    color: Theme.onColor(okMouse.containsMouse ? Theme.accentHover : Theme.accent)
                 }
 
                 MouseArea {

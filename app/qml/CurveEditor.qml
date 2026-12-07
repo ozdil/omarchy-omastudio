@@ -20,8 +20,13 @@ ColumnLayout {
 
     signal pointsEdited(string channel, var points)
 
-    // Channel colours mean the channel, so they stay the same in every theme
-    readonly property var channelColors: ({ "rgb": Theme.textMain, "red": "#ff5c5c", "green": "#5cd65c", "blue": "#5c9dff" })
+    // Channel colours keep their R/G/B meaning while staying crisp on both dark and light surfaces
+    readonly property var channelColors: ({
+        "rgb": Theme.textMain,
+        "red": Theme.isDarkTheme ? "#ff5c5c" : "#d20f39",
+        "green": Theme.isDarkTheme ? "#5cd65c" : "#2f9e44",
+        "blue": Theme.isDarkTheme ? "#5c9dff" : "#1e66f5"
+    })
 
     function pointsFor(ch) {
         var p = ch === "red" ? pointsRed : ch === "green" ? pointsGreen : ch === "blue" ? pointsBlue : pointsRgb;
@@ -311,4 +316,13 @@ ColumnLayout {
     onPointsGreenChanged: canvas.requestPaint()
     onPointsBlueChanged: canvas.requestPaint()
     onHistDataChanged: canvas.requestPaint()
+
+    Connections {
+        target: Theme
+        function onIsDarkThemeChanged() { canvas.requestPaint(); }
+        function onBgCardChanged() { canvas.requestPaint(); }
+        function onBorderChanged() { canvas.requestPaint(); }
+        function onTextMainChanged() { canvas.requestPaint(); }
+        function onTextDimChanged() { canvas.requestPaint(); }
+    }
 }

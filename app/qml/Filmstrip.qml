@@ -147,7 +147,7 @@ Rectangle {
                         RotationAnimator on rotation {
                             from: 0
                             to: 360
-                            duration: 1000
+                            duration: Theme.duration(1000)
                             loops: Animation.Infinite
                             running: root.isListingFolder && !Theme.reduceMotion
                         }
@@ -186,7 +186,7 @@ Rectangle {
                         RotationAnimator on rotation {
                             from: 0
                             to: 360
-                            duration: 1000
+                            duration: Theme.duration(1000)
                             loops: Animation.Infinite
                             running: root.isDownloadingRemote && !Theme.reduceMotion
                         }
@@ -478,7 +478,7 @@ Rectangle {
                                     implicitWidth: 14
                                     implicitHeight: 14
                                     radius: Theme.r(2)
-                                    color: Theme.highlightClip
+                                    color: Theme.urgent
                                     Text {
                                         font.family: Theme.fontFamily
                                         anchors.centerIn: parent
@@ -486,7 +486,7 @@ Rectangle {
                                         textFormat: Text.PlainText
                                         font.pixelSize: Theme.px(8)
                                         font.weight: Font.Bold
-                                        color: "#ffffff"
+                                        color: Theme.onColor(Theme.urgent)
                                     }
                                 }
 

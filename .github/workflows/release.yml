@@ -79,6 +79,7 @@ jobs:
           install -Dm644 assets/icon.svg "dist/$package/share/icons/hicolor/scalable/apps/omastudio.svg"
           install -Dm644 assets/icon-mono.svg "dist/$package/share/icons/hicolor/scalable/apps/omastudio-mono.svg"
           install -Dm644 assets/icons/papercraft/omastudio.svg.tpl "dist/$package/share/omastudio/icons/papercraft/omastudio.svg.tpl"
+          install -Dm644 assets/icons/arcade/omastudio.svg.tpl "dist/$package/share/omastudio/icons/arcade/omastudio.svg.tpl"
           install -Dm644 packaging/udev/70-omastudio-cameras.rules "dist/$package/lib/udev/rules.d/70-omastudio-cameras.rules"
           cp LICENSE README.md README.tr.md CHANGELOG.md "dist/$package/"
           cp -r docs "dist/$package/"

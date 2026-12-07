@@ -308,7 +308,7 @@ Rectangle {
             contentHeight: content.implicitHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar { policy: flick.contentHeight > flick.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+            ScrollBar.vertical: OmaScrollBar { policy: flick.contentHeight > flick.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
 
             RowLayout {
                 id: content
@@ -793,7 +793,7 @@ Rectangle {
                 implicitWidth: exportText.implicitWidth + Theme.px(36)
                 implicitHeight: Theme.px(34)
                 radius: Theme.radiusSm
-                color: root.isExporting ? Theme.bgCard : (exportMouse.containsMouse ? Qt.lighter(Theme.accent, 1.1) : Theme.accent)
+                color: root.isExporting ? Theme.bgCard : (exportMouse.containsMouse ? Theme.accentHover : Theme.accent)
                 border.color: Theme.accent
                 Text {
                     id: exportText
@@ -803,7 +803,7 @@ Rectangle {
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.px(12)
                     font.weight: Font.DemiBold
-                    color: root.isExporting ? Theme.textMuted : Theme.accentText
+                    color: root.isExporting ? Theme.textMuted : Theme.onColor(exportMouse.containsMouse ? Theme.accentHover : Theme.accent)
                 }
                 MouseArea {
                     id: exportMouse

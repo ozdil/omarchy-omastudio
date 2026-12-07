@@ -1,6 +1,6 @@
 # Maintainer: Ozan Özdil
 pkgname=omastudio
-pkgver=3.4.3
+pkgver=3.4.4
 pkgrel=1
 pkgdesc="The Complete Medium Format RAW Editor for Omarchy"
 arch=('x86_64' 'aarch64')
@@ -78,6 +78,7 @@ package() {
     install -Dm644 assets/icon.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/omastudio.svg"
     install -Dm644 assets/icon-mono.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/omastudio-mono.svg"
     install -Dm644 assets/icons/papercraft/omastudio.svg.tpl "$pkgdir/usr/share/omastudio/icons/papercraft/omastudio.svg.tpl"
+    install -Dm644 assets/icons/arcade/omastudio.svg.tpl "$pkgdir/usr/share/omastudio/icons/arcade/omastudio.svg.tpl"
     # Omarchy bar widget; `omastudio omarchy-plugin install` copies it into ~/.config/omarchy/plugins
     install -Dm644 -t "$pkgdir/usr/share/omastudio/omarchy-plugin" omarchy-plugin/Panel.qml omarchy-plugin/manifest.json
     install -Dm644 -t "$pkgdir/usr/share/omastudio/omarchy-plugin/i18n" omarchy-plugin/i18n/*.json

@@ -65,7 +65,7 @@ OmaButton {
                 highlightMoveDuration: Theme.duration(80)
                 Keys.onReturnPressed: { I18n.setLanguage(I18n.languages[list.currentIndex].code); menu.close(); }
                 Keys.onEnterPressed: { I18n.setLanguage(I18n.languages[list.currentIndex].code); menu.close(); }
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                ScrollBar.vertical: OmaScrollBar { policy: ScrollBar.AsNeeded }
                 Accessible.role: Accessible.List
                 Accessible.name: qsTr("Language")
 
