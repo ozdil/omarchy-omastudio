@@ -20,6 +20,7 @@ import unittest
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PINNED_ARCH_IMAGE = (
@@ -998,11 +999,11 @@ else:
         ]
         self.assertEqual(ref_metas, ["strict-origin-when-cross-origin"])
 
+        font_hosts = {"fonts.googleapis.com", "fonts.gstatic.com"}
         font_links = [
             lnk
             for lnk in inspector.links
-            if "fonts.googleapis.com" in (lnk.get("href") or "")
-            or "fonts.gstatic.com" in (lnk.get("href") or "")
+            if urlparse(lnk.get("href") or "").hostname in font_hosts
         ]
         self.assertEqual(len(font_links), 3)
         for lnk in font_links:
