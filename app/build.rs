@@ -90,6 +90,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/viewport_rhi_common.cpp");
     println!("cargo:rerun-if-changed=cpp/viewport_rhi_item.h");
     println!("cargo:rerun-if-changed=cpp/viewport_rhi_item.cpp");
+    println!("cargo:rerun-if-changed=cpp/viewport_rhi_logic.h");
     println!("cargo:rerun-if-changed=cpp/viewport_rhi_stub.h");
     println!("cargo:rerun-if-changed=cpp/viewport_rhi_stub.cpp");
     println!("cargo:rerun-if-changed=shaders/viewport_rhi.vert");

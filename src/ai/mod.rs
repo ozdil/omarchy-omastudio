@@ -41,6 +41,49 @@ pub fn is_skin_tone_pixel(r: f32, g: f32, b: f32) -> bool {
     r > g && g > b && (r - g) >= 12.0 && (r - b) >= 18.0 && (r - b) <= 170.0
 }
 
+/// Computes `(p5, p50, p95, p99)` luminance percentiles from a 256-bin histogram
+/// without sentinel collisions at 0, 128, or 240.
+fn luma_percentiles(luma_hist: &[u64; 256], total_pixels: u64) -> (u8, u8, u8, u8) {
+    if total_pixels == 0 {
+        return (0, 128, 240, 255);
+    }
+    let total_f = total_pixels as f64;
+    let p5_idx = ((total_f * 0.05) as u64).max(1);
+    let p50_idx = ((total_f * 0.50) as u64).max(1);
+    let p95_idx = ((total_f * 0.95) as u64).max(1);
+    let p99_idx = ((total_f * 0.99) as u64).max(1);
+
+    let mut accum = 0u64;
+    let mut p5: Option<u8> = None;
+    let mut p50: Option<u8> = None;
+    let mut p95: Option<u8> = None;
+    let mut p99: Option<u8> = None;
+
+    for (val, &count) in luma_hist.iter().enumerate() {
+        accum += count;
+        if p5.is_none() && accum >= p5_idx {
+            p5 = Some(val as u8);
+        }
+        if p50.is_none() && accum >= p50_idx {
+            p50 = Some(val as u8);
+        }
+        if p95.is_none() && accum >= p95_idx {
+            p95 = Some(val as u8);
+        }
+        if p99.is_none() && accum >= p99_idx {
+            p99 = Some(val as u8);
+            break;
+        }
+    }
+
+    (
+        p5.unwrap_or(0),
+        p50.unwrap_or(128),
+        p95.unwrap_or(240),
+        p99.unwrap_or(255),
+    )
+}
+
 /// AI Auto Tone & Auto Enhance: Evaluates scene histogram and dynamic range
 /// to produce optimal tone, exposure, dynamic range, and white balance settings
 pub fn ai_auto_enhance(
@@ -52,20 +95,23 @@ pub fn ai_auto_enhance(
 ) -> Recipe {
     let mut recipe = Recipe::default();
     let ch = channels as usize;
+    if ch < 3 {
+        return recipe;
+    }
     let total_pixels = buffer.len() / ch;
     if total_pixels == 0 {
         return recipe;
     }
 
     // 1. Calculate linear luminance histogram and multi-norm color distributions
-    let mut luma_hist = [0u32; 256];
-    let mut skin_pixels = 0u32;
+    let mut luma_hist = [0u64; 256];
+    let mut skin_pixels = 0usize;
 
     // Minkowski Lp norm accumulators (p = 5 for Shades of Gray color constancy)
     let mut lp_r = 0.0f64;
     let mut lp_g = 0.0f64;
     let mut lp_b = 0.0f64;
-    let mut lp_count = 0u32;
+    let mut lp_count = 0u64;
 
     // Overall non-skin averages
     let mut sum_r = 0.0f64;
@@ -86,7 +132,7 @@ pub fn ai_auto_enhance(
         }
 
         // Downweight or skip skin pixels from auto white balance to prevent neutralizing human warmth
-        if !is_skin || skin_pixels < (total_pixels as u32 / 20) {
+        if !is_skin || skin_pixels < (total_pixels / 20) {
             let r_norm = (r / 255.0) as f64;
             let g_norm = (g / 255.0) as f64;
             let b_norm = (b / 255.0) as f64;
@@ -103,33 +149,7 @@ pub fn ai_auto_enhance(
     }
 
     // 2. Linear Zone System Percentiles (p5, p50, p95, p99)
-    let p5_idx = (total_pixels as f64 * 0.05) as u32;
-    let p50_idx = (total_pixels as f64 * 0.50) as u32;
-    let p95_idx = (total_pixels as f64 * 0.95) as u32;
-    let p99_idx = (total_pixels as f64 * 0.99) as u32;
-
-    let mut accum = 0u32;
-    let mut p5 = 0u8;
-    let mut p50 = 128u8;
-    let mut p95 = 240u8;
-    let mut p99 = 255u8;
-
-    for (val, &count) in luma_hist.iter().enumerate() {
-        accum += count;
-        if accum >= p5_idx && p5 == 0 {
-            p5 = val as u8;
-        }
-        if accum >= p50_idx && p50 == 128 {
-            p50 = val as u8;
-        }
-        if accum >= p95_idx && p95 == 240 {
-            p95 = val as u8;
-        }
-        if accum >= p99_idx {
-            p99 = val as u8;
-            break;
-        }
-    }
+    let (p5, p50, p95, p99) = luma_percentiles(&luma_hist, total_pixels as u64);
 
     // 3. Photographic Ansel Adams Zone System Exposure Calculation
     // Decode sRGB midtone to true linear photometric energy
@@ -242,7 +262,7 @@ pub fn ai_classify_scene(
     meta: &RawMetadata,
 ) -> SceneAnalysis {
     let ch = channels as usize;
-    let total_pixels = buffer.len() / ch;
+    let total_pixels = if ch >= 3 { buffer.len() / ch } else { 0 };
     if total_pixels == 0 {
         return SceneAnalysis {
             scene_type: "Standard".to_string(),
@@ -255,12 +275,12 @@ pub fn ai_classify_scene(
     let w = width.max(1) as usize;
     let h = height.max(1) as usize;
 
-    let mut green_count = 0u32;
-    let mut blue_count = 0u32;
-    let mut warm_count = 0u32;
-    let mut skin_count = 0u32;
-    let mut dark_count = 0u32;
-    let mut top_blue_count = 0u32;
+    let mut green_count = 0u64;
+    let mut blue_count = 0u64;
+    let mut warm_count = 0u64;
+    let mut skin_count = 0u64;
+    let mut dark_count = 0u64;
+    let mut top_blue_count = 0u64;
 
     for (idx, chunk) in buffer.chunks_exact(ch).enumerate() {
         let r = chunk[0] as f32;
@@ -434,19 +454,28 @@ pub fn ai_optimize_for_social(
     let mut center_x = 0.5f32;
     let mut center_y = 0.5f32;
 
-    if width > 10 && height > 10 && buffer.len() >= (width * height * channels) as usize {
-        let step = ((width * height) / 1200).max(1) as usize;
+    let expected_pixels = (width as usize).checked_mul(height as usize);
+    let expected_len = expected_pixels.and_then(|px| px.checked_mul(ch));
+
+    if ch >= 3
+        && width > 10
+        && height > 10
+        && let (Some(px_count), Some(needed)) = (expected_pixels, expected_len)
+        && buffer.len() >= needed
+    {
+        let step = (px_count / 1200).max(1);
         let mut sum_weight = 0.0f32;
         let mut weighted_x = 0.0f32;
         let mut weighted_y = 0.0f32;
 
+        let w_usize = width as usize;
         let w_f = width as f32;
         let h_f = height as f32;
 
-        for (i, chunk) in buffer.chunks_exact(ch).step_by(step).enumerate() {
-            let px_idx = (i * step) as u32;
-            let x_coord = (px_idx % width) as f32;
-            let y_coord = (px_idx / width) as f32;
+        for (i, chunk) in buffer[..needed].chunks_exact(ch).step_by(step).enumerate() {
+            let px_idx = i * step;
+            let x_coord = (px_idx % w_usize) as f32;
+            let y_coord = (px_idx / w_usize) as f32;
 
             let x = x_coord / w_f;
             let y = y_coord / h_f;
@@ -486,11 +515,15 @@ pub fn ai_optimize_for_social(
     // the aspect the crop needs.
     let quarter_turns = (base_recipe.rotation / 90.0).round() as i32;
     let target_aspect = if quarter_turns.rem_euclid(2) == 1 { 1.0 / target_aspect } else { target_aspect };
-    let img_aspect = (width as f32) / (height as f32);
-    let (crop_w, crop_h) = if target_aspect > img_aspect {
-        (1.0, (img_aspect / target_aspect).clamp(0.1, 1.0))
+    let (crop_w, crop_h) = if width == 0 || height == 0 {
+        (1.0, 1.0)
     } else {
-        ((target_aspect / img_aspect).clamp(0.1, 1.0), 1.0)
+        let img_aspect = (width as f32) / (height as f32);
+        if target_aspect > img_aspect {
+            (1.0, (img_aspect / target_aspect).clamp(0.1, 1.0))
+        } else {
+            ((target_aspect / img_aspect).clamp(0.1, 1.0), 1.0)
+        }
     };
 
     let crop_x = (center_x - crop_w / 2.0).clamp(0.0, 1.0 - crop_w);
@@ -552,5 +585,132 @@ mod social_tests {
         assert!((shown_aspect - 0.8).abs() < 0.01, "{shown_aspect}");
         assert_eq!(res.aspect_ratio_str, "4:5");
         assert_eq!(r.crop_aspect, "4:5");
+    }
+
+    fn dummy_meta() -> RawMetadata {
+        RawMetadata {
+            width: 10,
+            height: 10,
+            raw_width: 10,
+            raw_height: 10,
+            make: String::new(),
+            model: String::new(),
+            lens: String::new(),
+            iso: 100.0,
+            shutter: 0.01,
+            aperture: 4.0,
+            focal_length: 50.0,
+            timestamp: 0,
+            cam_mul: [1.0; 4],
+        }
+    }
+
+    #[test]
+    fn luma_percentiles_preserves_exact_sentinel_values_and_small_buffers() {
+        assert_eq!(luma_percentiles(&[0; 256], 0), (0, 128, 240, 255));
+
+        let mut h0 = [0u64; 256];
+        h0[0] = 10;
+        h0[1] = 90;
+        assert_eq!(luma_percentiles(&h0, 100).0, 0);
+
+        let mut h128 = [0u64; 256];
+        h128[128] = 50;
+        h128[129] = 50;
+        assert_eq!(luma_percentiles(&h128, 100).1, 128);
+
+        let mut h240 = [0u64; 256];
+        h240[240] = 95;
+        h240[241] = 5;
+        assert_eq!(luma_percentiles(&h240, 100).2, 240);
+
+        // Small buffers (< 20 pixels and 1-pixel) must not report bin 0 falsely.
+        let mut h1 = [0u64; 256];
+        h1[255] = 1;
+        assert_eq!(luma_percentiles(&h1, 1), (255, 255, 255, 255));
+
+        let mut h16 = [0u64; 256];
+        h16[128] = 16;
+        assert_eq!(luma_percentiles(&h16, 16), (128, 128, 128, 128));
+    }
+
+    #[test]
+    fn ai_auto_enhance_exact_sentinel_recipes() {
+        let meta = dummy_meta();
+
+        // p5 == 0 (10 black + 90 mid-grey) -> exact shadows == 30.0 (old sentinel bug gave 28.33)
+        let mut buf_p5 = Vec::with_capacity(100 * 3);
+        for _ in 0..10 {
+            buf_p5.extend_from_slice(&[0, 0, 0]);
+        }
+        for _ in 0..90 {
+            buf_p5.extend_from_slice(&[100, 100, 100]);
+        }
+        let r_p5 = ai_auto_enhance(&buf_p5, 10, 10, 3, &meta);
+        assert!((r_p5.shadows - 30.0).abs() < 1e-4, "expected shadows=30.0 for p5=0, got {}", r_p5.shadows);
+
+        // p50 == 128 (50 @ 128 + 50 @ 129) -> exact exposure == -0.26 (old sentinel bug gave -0.29)
+        let mut buf_p50 = Vec::with_capacity(100 * 3);
+        for _ in 0..50 {
+            buf_p50.extend_from_slice(&[128, 128, 128]);
+        }
+        for _ in 0..50 {
+            buf_p50.extend_from_slice(&[129, 129, 129]);
+        }
+        let r_p50 = ai_auto_enhance(&buf_p50, 10, 10, 3, &meta);
+        assert!((r_p50.exposure - (-0.26)).abs() < 1e-4, "expected exposure=-0.26 for p50=128, got {}", r_p50.exposure);
+
+        // p95 == 240 (95 @ 240 + 5 @ 241) -> exact highlights == -6.25 (old sentinel bug gave -7.5)
+        let mut buf_p95 = Vec::with_capacity(100 * 3);
+        for _ in 0..95 {
+            buf_p95.extend_from_slice(&[240, 240, 240]);
+        }
+        for _ in 0..5 {
+            buf_p95.extend_from_slice(&[241, 241, 241]);
+        }
+        let r_p95 = ai_auto_enhance(&buf_p95, 10, 10, 3, &meta);
+        assert!((r_p95.highlights - (-6.25)).abs() < 1e-4, "expected highlights=-6.25 for p95=240, got {}", r_p95.highlights);
+    }
+
+    #[test]
+    fn ai_public_apis_guard_invalid_channels_zero_dims_short_and_overflow() {
+        let meta = dummy_meta();
+        let base = Recipe::default();
+
+        for ch in [0u32, 1, 2] {
+            let enh = ai_auto_enhance(&[128; 16], 4, 4, ch, &meta);
+            assert!(enh.preset_name.is_none());
+
+            let scene = ai_classify_scene(&[128; 16], 4, 4, ch, &meta);
+            assert_eq!(scene.scene_type, "Standard");
+
+            let social = ai_optimize_for_social(&[128; 400], 20, 20, ch, "ig", &base);
+            assert!(social.recipe.crop_x.is_finite() && social.recipe.crop_w.is_finite());
+        }
+
+        // Short buffers
+        for short in [&[][..], &[128, 128][..]] {
+            assert!(ai_auto_enhance(short, 4, 4, 3, &meta).preset_name.is_none());
+            assert_eq!(ai_classify_scene(short, 4, 4, 3, &meta).scene_type, "Standard");
+            let social = ai_optimize_for_social(short, 20, 20, 3, "ig", &base);
+            assert!(social.recipe.crop_w.is_finite() && social.recipe.crop_h.is_finite());
+        }
+
+        // Zero dimensions (including 0x0 which previously triggered NaN f32::clamp panic)
+        for (w, h) in [(0u32, 0u32), (0, 20), (20, 0)] {
+            let _ = ai_auto_enhance(&[128; 12], w, h, 3, &meta);
+            let _ = ai_classify_scene(&[128; 12], w, h, 3, &meta);
+            let social = ai_optimize_for_social(&[128; 12], w, h, 3, "ig", &base);
+            assert_eq!(
+                (social.recipe.crop_x, social.recipe.crop_y, social.recipe.crop_w, social.recipe.crop_h),
+                (0.0, 0.0, 1.0, 1.0)
+            );
+        }
+
+        // u32 multiplication overflow dimensions must not panic
+        for (w, h) in [(65536u32, 65536u32), (u32::MAX, u32::MAX)] {
+            let social = ai_optimize_for_social(&[0; 16], w, h, 3, "ig", &base);
+            assert!(social.recipe.crop_x.is_finite() && social.recipe.crop_w.is_finite());
+        }
     }
 }

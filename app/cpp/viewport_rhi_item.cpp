@@ -1,9 +1,15 @@
 #include "viewport_rhi_item.h"
+#include "viewport_rhi_logic.h"
 #include "omastudio-app/src/viewport_rhi.cxx.h"
 
 #include <QtCore/QFile>
+#include <QtCore/QIODevice>
 #include <QtCore/QMetaObject>
-#include <QtCore/QPointer>
+#include <QtCore/QSize>
+#include <QtCore/QString>
+#include <QtCore/Qt>
+#include <QtGui/QColor>
+#include <QtGui/QImage>
 #include <QtGui/QVulkanInstance>
 #include <QtQuick/QQuickWindow>
 #include <rhi/qrhi.h>
@@ -11,18 +17,23 @@
 
 #include <vulkan/vulkan.h>
 
-#include <poll.h>
 #include <unistd.h>
 
 #include <algorithm>
-#include <cerrno>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <utility>
 
 namespace {
 
 constexpr std::uint64_t kDrmFormatModInvalid = 0x00ffffffffffffffULL;
+
+static_assert(
+    static_cast<std::uint32_t>(VK_FORMAT_R16G16B16A16_SFLOAT)
+        == omastudio_rhi::kVkFormatR16G16B16A16Sfloat,
+    "VK_FORMAT_R16G16B16A16_SFLOAT must match omastudio_rhi::kVkFormatR16G16B16A16Sfloat (97)"
+);
 
 QShader load_qsb_shader(const QString &resource_path) {
     QFile f(resource_path);
@@ -30,23 +41,6 @@ QShader load_qsb_shader(const QString &resource_path) {
         return QShader();
     }
     return QShader::fromSerialized(f.readAll());
-}
-
-void wait_and_close_sync_fd(int sync_fd) {
-    if (sync_fd < 0) {
-        return;
-    }
-    struct pollfd pfd {};
-    pfd.fd = sync_fd;
-    pfd.events = POLLIN;
-    for (;;) {
-        const int rc = ::poll(&pfd, 1, 2000);
-        if (rc < 0 && errno == EINTR) {
-            continue;
-        }
-        break;
-    }
-    ::close(sync_fd);
 }
 
 struct VulkanFns {
@@ -107,12 +101,15 @@ struct ImportedVkTexture {
     int height = 0;
     int colorSpace = 0;
 
-    void reset() {
+    ImportedVkTexture() = default;
+    ImportedVkTexture(const ImportedVkTexture &) = delete;
+    ImportedVkTexture &operator=(const ImportedVkTexture &) = delete;
+    ImportedVkTexture(ImportedVkTexture &&) = delete;
+    ImportedVkTexture &operator=(ImportedVkTexture &&) = delete;
+
+    void destroyWithoutWait() noexcept {
         rhiTexture.reset();
         if (dev != VK_NULL_HANDLE) {
-            if (fns.deviceWaitIdle) {
-                fns.deviceWaitIdle(dev);
-            }
             if (image != VK_NULL_HANDLE && fns.destroyImage) {
                 fns.destroyImage(dev, image, nullptr);
             }
@@ -124,20 +121,23 @@ struct ImportedVkTexture {
         memory = VK_NULL_HANDLE;
         width = 0;
         height = 0;
+        colorSpace = 0;
     }
 
     ~ImportedVkTexture() {
-        reset();
+        destroyWithoutWait();
     }
 };
 
 class OmaRhiViewportRenderer final : public QQuickRhiItemRenderer {
 public:
-    explicit OmaRhiViewportRenderer(OmaRhiViewport *item)
-        : m_item(item) {}
+    using Relay = omastudio_rhi::ResultRelay<OmaRhiViewport>;
+
+    explicit OmaRhiViewportRenderer(const std::shared_ptr<Relay> &relay)
+        : m_relay(relay) {}
 
     ~OmaRhiViewportRenderer() override {
-        m_imported.reset();
+        flushAllWithWait();
         m_pipeline.reset();
         m_srb.reset();
         m_sampler.reset();
@@ -152,13 +152,16 @@ public:
             return;
         }
         if (m_rhi != r) {
-            m_imported.reset();
+            flushAllWithWait();
             m_pipeline.reset();
             m_srb.reset();
             m_sampler.reset();
             m_ubo.reset();
             m_fallbackTex.reset();
             m_vkReady = false;
+            m_vkDev = VK_NULL_HANDLE;
+            m_vkPhys = VK_NULL_HANDLE;
+            m_vk = {};
             m_rhi = r;
         }
 
@@ -166,7 +169,7 @@ public:
             const auto *handles = static_cast<const QRhiVulkanNativeHandles *>(m_rhi->nativeHandles());
             QVulkanInstance *qvInst = (handles && handles->inst)
                 ? handles->inst
-                : (m_window ? m_window->vulkanInstance() : nullptr);
+                : m_qvInst;
             if (handles && handles->dev != VK_NULL_HANDLE && handles->physDev != VK_NULL_HANDLE
                 && m_vk.resolve(qvInst, handles->dev)) {
                 m_vkDev = handles->dev;
@@ -247,21 +250,35 @@ public:
 
     void synchronize(QQuickRhiItem *item) override {
         auto *vp = static_cast<OmaRhiViewport *>(item);
-        m_item = vp;
-        m_window = vp ? vp->window() : nullptr;
+        m_qvInst = (vp && vp->window()) ? vp->window()->vulkanInstance() : nullptr;
         const qint64 req = vp ? vp->requestedGeneration() : 0;
-        if (req == 0) {
+        if (req <= 0) {
             m_clearRequested = true;
+            m_resyncGen = 0;
             return;
         }
+        m_clearRequested = false;
         if (req != m_lastConsumedGen) {
             m_pendingGen = req;
+            m_resyncGen = 0;
+        } else if (req != m_reportedToReqGen) {
+            m_resyncGen = req;
+            m_reportedToReqGen = req;
         }
     }
 
     void render(QRhiCommandBuffer *cb) override {
+        ++m_frameCounter;
+        m_retired.collect(m_frameCounter, [](std::unique_ptr<ImportedVkTexture> &tex) {
+            if (tex) {
+                tex->destroyWithoutWait();
+            }
+        });
+
         if (!m_rhi || !m_pipeline || !m_srb || !m_ubo) {
             if (m_pendingGen > 0) {
+                const qint64 requestedGen = m_pendingGen;
+                qint64 failedGen = requestedGen;
                 const PendingDmaBufFrame pending = take_pending_dmabuf_frame();
                 if (pending.ok) {
                     if (pending.sync_fd >= 0) {
@@ -270,21 +287,17 @@ public:
                     if (pending.dmabuf_fd >= 0) {
                         ::close(pending.dmabuf_fd);
                     }
-                    m_lastConsumedGen = static_cast<qint64>(pending.generation);
+                    failedGen = static_cast<qint64>(pending.generation);
+                    m_lastConsumedGen = failedGen;
+                    m_lastImportOk = false;
+                    m_reportedToReqGen = requestedGen;
                 }
                 m_pendingGen = 0;
-                if (m_item) {
-                    const QPointer<OmaRhiViewport> target = m_item;
-                    QMetaObject::invokeMethod(
-                        target,
-                        [target]() {
-                            if (target) {
-                                target->reportImportResult(false, 0, 0, 0);
-                            }
-                        },
-                        Qt::QueuedConnection
-                    );
-                }
+                postImportResult(failedGen, false, 0, 0, 0);
+            } else if (m_resyncGen > 0) {
+                const qint64 resyncGen = m_resyncGen;
+                m_resyncGen = 0;
+                postImportResult(resyncGen, false, 0, 0, 0);
             }
             return;
         }
@@ -293,41 +306,56 @@ public:
             m_clearRequested = false;
             m_pendingGen = 0;
             m_lastConsumedGen = 0;
+            m_reportedToReqGen = 0;
+            m_resyncGen = 0;
+            m_lastImportOk = false;
             if (m_imported) {
-                m_imported.reset();
                 rebindTexture(m_fallbackTex.get());
+                auto old = std::move(m_imported);
+                m_imported.reset();
+                retireTexture(std::move(old));
             }
         }
 
         if (m_pendingGen > 0 && m_pendingGen != m_lastConsumedGen) {
+            const qint64 requestedGen = m_pendingGen;
             const PendingDmaBufFrame pending = take_pending_dmabuf_frame();
             if (pending.ok) {
-                m_lastConsumedGen = static_cast<qint64>(pending.generation);
+                const qint64 consumedGen = static_cast<qint64>(pending.generation);
+                m_lastConsumedGen = consumedGen;
                 m_pendingGen = 0;
                 const bool imported_ok = importDmaBuf(pending);
-                if (m_item) {
-                    const QPointer<OmaRhiViewport> target = m_item;
-                    const int w = imported_ok ? static_cast<int>(pending.width) : 0;
-                    const int h = imported_ok ? static_cast<int>(pending.height) : 0;
-                    const int cs = imported_ok ? static_cast<int>(pending.color_space) : 0;
-                    QMetaObject::invokeMethod(
-                        target,
-                        [target, imported_ok, w, h, cs]() {
-                            if (target) {
-                                target->reportImportResult(imported_ok, w, h, cs);
-                            }
-                        },
-                        Qt::QueuedConnection
-                    );
-                }
+                m_lastImportOk = imported_ok;
+                m_reportedToReqGen = requestedGen;
+                const int w = imported_ok ? static_cast<int>(pending.width) : 0;
+                const int h = imported_ok ? static_cast<int>(pending.height) : 0;
+                const int cs = imported_ok ? static_cast<int>(pending.color_space) : 0;
+                postImportResult(consumedGen, imported_ok, w, h, cs);
+            }
+        } else if (m_resyncGen > 0) {
+            const qint64 resyncGen = m_resyncGen;
+            m_resyncGen = 0;
+            if (m_lastImportOk && m_imported) {
+                postImportResult(
+                    resyncGen,
+                    true,
+                    m_imported->width,
+                    m_imported->height,
+                    m_imported->colorSpace
+                );
+            } else {
+                postImportResult(resyncGen, false, 0, 0, 0);
             }
         }
 
         QRhiResourceUpdateBatch *updates = m_rhi->nextResourceUpdateBatch();
         if (m_needClearFallback && m_fallbackTex) {
             m_needClearFallback = false;
-            const std::uint8_t zero_px[4] = { 0, 0, 0, 0 };
-            updates->uploadTexture(m_fallbackTex.get(), QImage(zero_px, 1, 1, QImage::Format_RGBA8888));
+            QImage clearImg(1, 1, QImage::Format_RGBA8888);
+            if (!clearImg.isNull()) {
+                clearImg.fill(Qt::transparent);
+                updates->uploadTexture(m_fallbackTex.get(), clearImg);
+            }
         }
 
         const QSize outSize = renderTarget()->pixelSize();
@@ -369,29 +397,95 @@ private:
         m_srb->create();
     }
 
+    void postImportResult(qint64 generation, bool ok, int w, int h, int cs) const {
+        if (!m_relay) {
+            return;
+        }
+        const auto relay = m_relay;
+        relay->postIfAlive([relay, generation, ok, w, h, cs](OmaRhiViewport *vp) {
+            QMetaObject::invokeMethod(
+                vp,
+                [relay, generation, ok, w, h, cs]() {
+                    if (OmaRhiViewport *live = relay->peekOnOwnerThread()) {
+                        live->reportImportResult(generation, ok, w, h, cs);
+                    }
+                },
+                Qt::QueuedConnection
+            );
+        });
+    }
+
+    void retireTexture(std::unique_ptr<ImportedVkTexture> tex) {
+        if (!tex) {
+            return;
+        }
+        m_retired.retire(std::move(tex), m_frameCounter);
+        if (m_retired.exceedsCap()) {
+            flushRetiredWithWait();
+        }
+    }
+
+    void flushRetiredWithWait() {
+        if (m_retired.empty()) {
+            return;
+        }
+        if (m_vkDev != VK_NULL_HANDLE && m_vk.deviceWaitIdle) {
+            m_vk.deviceWaitIdle(m_vkDev);
+        }
+        m_retired.drainAll([](std::unique_ptr<ImportedVkTexture> &tex) {
+            if (tex) {
+                tex->destroyWithoutWait();
+            }
+        });
+    }
+
+    void flushAllWithWait() {
+        if (!m_imported && m_retired.empty()) {
+            return;
+        }
+        if (m_vkDev != VK_NULL_HANDLE && m_vk.deviceWaitIdle) {
+            m_vk.deviceWaitIdle(m_vkDev);
+        }
+        if (m_imported) {
+            m_imported->destroyWithoutWait();
+            m_imported.reset();
+        }
+        m_retired.drainAll([](std::unique_ptr<ImportedVkTexture> &tex) {
+            if (tex) {
+                tex->destroyWithoutWait();
+            }
+        });
+    }
+
     bool importDmaBuf(const PendingDmaBufFrame &frame) {
         const int dmabuf_fd = frame.dmabuf_fd;
         const int sync_fd = frame.sync_fd;
-
-        // Complete explicit synchronization before closing sync_fd and importing the image.
-        wait_and_close_sync_fd(sync_fd);
 
         auto close_dmabuf = [dmabuf_fd]() {
             if (dmabuf_fd >= 0) {
                 ::close(dmabuf_fd);
             }
         };
+        auto close_sync = [sync_fd]() {
+            if (sync_fd >= 0) {
+                ::close(sync_fd);
+            }
+        };
 
         if (!m_vkReady || dmabuf_fd < 0
+            || !omastudio_rhi::is_supported_dmabuf_vk_format(frame.vk_format)
             || frame.width == 0 || frame.height == 0
             || frame.width > 16384 || frame.height > 16384
-            || frame.device_uuid.size() != 16) {
+            || frame.device_uuid.size() != 16
+            || std::memcmp(m_deviceUuid, frame.device_uuid.data(), 16) != 0) {
+            close_sync();
             close_dmabuf();
             return false;
         }
 
-        // Reject cross-GPU DMA-BUF import when producer and consumer use different physical devices.
-        if (std::memcmp(m_deviceUuid, frame.device_uuid.data(), 16) != 0) {
+        // Complete explicit synchronization before importing the image.
+        // Always closes sync_fd; fail the import if the fence timed out or errored.
+        if (!omastudio_rhi::wait_and_close_sync_fd(sync_fd)) {
             close_dmabuf();
             return false;
         }
@@ -420,7 +514,7 @@ private:
         imgInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         imgInfo.pNext = &extInfo;
         imgInfo.imageType = VK_IMAGE_TYPE_2D;
-        imgInfo.format = static_cast<VkFormat>(frame.vk_format);
+        imgInfo.format = VK_FORMAT_R16G16B16A16_SFLOAT;
         imgInfo.extent = { frame.width, frame.height, 1 };
         imgInfo.mipLevels = 1;
         imgInfo.arrayLayers = 1;
@@ -526,12 +620,16 @@ private:
         next->colorSpace = static_cast<int>(frame.color_space);
 
         rebindTexture(next->rhiTexture.get());
+        auto old = std::move(m_imported);
         m_imported = std::move(next);
+        if (old) {
+            retireTexture(std::move(old));
+        }
         return true;
     }
 
-    QPointer<OmaRhiViewport> m_item;
-    QPointer<QQuickWindow> m_window;
+    const std::shared_ptr<Relay> m_relay;
+    QVulkanInstance *m_qvInst = nullptr;
     QRhi *m_rhi = nullptr;
     bool m_vkReady = false;
     VkDevice m_vkDev = VK_NULL_HANDLE;
@@ -545,11 +643,16 @@ private:
     std::unique_ptr<QRhiShaderResourceBindings> m_srb;
     std::unique_ptr<QRhiGraphicsPipeline> m_pipeline;
     std::unique_ptr<ImportedVkTexture> m_imported;
+    omastudio_rhi::DeferredRetireQueue<std::unique_ptr<ImportedVkTexture>> m_retired;
 
+    std::uint64_t m_frameCounter = 0;
     bool m_needClearFallback = false;
     bool m_clearRequested = false;
     qint64 m_pendingGen = 0;
     qint64 m_lastConsumedGen = 0;
+    qint64 m_reportedToReqGen = 0;
+    qint64 m_resyncGen = 0;
+    bool m_lastImportOk = false;
 };
 
 } // namespace
@@ -560,8 +663,27 @@ OmaRhiViewport::OmaRhiViewport(QQuickItem *parent)
     setAlphaBlending(true);
 }
 
+OmaRhiViewport::~OmaRhiViewport() {
+    if (m_relay) {
+        m_relay->detach();
+        m_relay.reset();
+    }
+}
+
+void OmaRhiViewport::releaseResources() {
+    if (m_relay) {
+        m_relay->detach();
+        m_relay.reset();
+    }
+    QQuickRhiItem::releaseResources();
+}
+
 QQuickRhiItemRenderer *OmaRhiViewport::createRenderer() {
-    return new OmaRhiViewportRenderer(this);
+    if (m_relay) {
+        m_relay->detach();
+    }
+    m_relay = std::make_shared<omastudio_rhi::ResultRelay<OmaRhiViewport>>(this);
+    return new OmaRhiViewportRenderer(m_relay);
 }
 
 void OmaRhiViewport::presentFrame(qint64 generation, int width, int height, int colorSpace) {
@@ -589,7 +711,18 @@ void OmaRhiViewport::clearFrame() {
     update();
 }
 
-void OmaRhiViewport::reportImportResult(bool ok, int width, int height, int colorSpace) {
+void OmaRhiViewport::reportImportResult(
+    qint64 generation,
+    bool ok,
+    int width,
+    int height,
+    int colorSpace
+) {
+    if (!omastudio_rhi::should_accept_import_result(
+            static_cast<std::int64_t>(m_requestedGen),
+            static_cast<std::int64_t>(generation))) {
+        return;
+    }
     if (ok) {
         if (m_frameWidth != width || m_frameHeight != height || m_colorSpace != colorSpace) {
             m_frameWidth = width;

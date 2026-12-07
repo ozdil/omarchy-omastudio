@@ -402,6 +402,7 @@ impl<T: Transport> Session<T> {
             self.transport.send(&data_pkt, remaining()?)?;
         }
         let mut data = Vec::new();
+        let mut received_data = false;
         let mut skipped = 0usize;
         loop {
             let mut raw = self.transport.receive(remaining()?)?;
@@ -412,6 +413,10 @@ impl<T: Transport> Session<T> {
             };
             match kind {
                 DATA if rtid == tid => {
+                    if received_data {
+                        return Err(Error::Protocol("duplicate DATA container".into()));
+                    }
+                    received_data = true;
                     // Strip the 12-byte header in place to avoid doubling peak RAM on large RAWs
                     raw.drain(..HEADER);
                     data = raw;
@@ -611,5 +616,59 @@ pub(crate) mod tests {
         assert!(parse_device_info(&[1, 2, 3]).is_err());
         assert!(Reader::new(&[0xff, 0xff, 0xff, 0x7f]).u16_array().is_err());
         assert!(parse_object_info(&[0; 10]).is_err());
+    }
+
+    #[test]
+    fn duplicate_data_container_for_same_tid_is_rejected() {
+        let mut m = Mock::default();
+        m.reply(op::OPEN_SESSION, 0, None, &[]);
+        m.replies.push_back(container(DATA, op::GET_DEVICE_PROP_VALUE, 1, &[], &[1, 2]));
+        m.replies.push_back(container(DATA, op::GET_DEVICE_PROP_VALUE, 1, &[], &[3, 4]));
+        m.replies.push_back(container(RESPONSE, rc::OK, 1, &[], &[]));
+
+        let mut s = Session::open(m).unwrap();
+        match s.prop_value(0xD185) {
+            Err(Error::Protocol(msg)) => assert!(msg.contains("duplicate DATA"), "unexpected error: {msg}"),
+            other => panic!("expected duplicate DATA protocol error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn duplicate_empty_data_container_for_same_tid_is_rejected() {
+        let mut m = Mock::default();
+        m.reply(op::OPEN_SESSION, 0, None, &[]);
+        m.replies.push_back(container(DATA, op::GET_DEVICE_PROP_VALUE, 1, &[], &[]));
+        m.replies.push_back(container(DATA, op::GET_DEVICE_PROP_VALUE, 1, &[], &[9]));
+        m.replies.push_back(container(RESPONSE, rc::OK, 1, &[], &[]));
+
+        let mut s = Session::open(m).unwrap();
+        match s.prop_value(0xD185) {
+            Err(Error::Protocol(msg)) => assert!(msg.contains("duplicate DATA"), "unexpected error: {msg}"),
+            other => panic!("expected duplicate DATA protocol error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stale_mismatched_tid_data_containers_do_not_trip_duplicate_guard() {
+        let mut m = Mock::default();
+        m.reply(op::OPEN_SESSION, 0, None, &[]);
+
+        // Tx 1: stale tid=99 DATA before matching tid=1 DATA
+        m.replies.push_back(container(DATA, op::GET_DEVICE_PROP_VALUE, 99, &[], &[0xAA]));
+        m.replies.push_back(container(DATA, op::GET_DEVICE_PROP_VALUE, 1, &[], &[0x11, 0x22]));
+        m.replies.push_back(container(RESPONSE, rc::OK, 1, &[], &[]));
+
+        // Tx 2: matching tid=2 DATA followed by stale tid=99 DATA
+        m.replies.push_back(container(DATA, op::GET_DEVICE_PROP_VALUE, 2, &[], &[0x33, 0x44]));
+        m.replies.push_back(container(DATA, op::GET_DEVICE_PROP_VALUE, 99, &[], &[0xBB]));
+        m.replies.push_back(container(RESPONSE, rc::OK, 2, &[], &[]));
+
+        // Tx 3: 0-DATA transaction
+        m.replies.push_back(container(RESPONSE, rc::OK, 3, &[], &[]));
+
+        let mut s = Session::open(m).unwrap();
+        assert_eq!(s.prop_value(0xD185).unwrap(), vec![0x11, 0x22]);
+        assert_eq!(s.prop_value(0xD185).unwrap(), vec![0x33, 0x44]);
+        assert!(s.prop_value(0xD185).unwrap().is_empty());
     }
 }

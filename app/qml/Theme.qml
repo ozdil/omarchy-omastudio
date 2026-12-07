@@ -239,6 +239,23 @@ QtObject {
         return (base === "/" ? "" : base) + rel;
     }
 
+    // Set to true by MainWindow once the shared ToolTip contentItem is locked to Text.PlainText.
+    // When false (e.g. standalone/fallback contexts), safeToolTip() HTML-escapes dynamic strings.
+    property bool plainTextTooltips: false
+    function escapeHtml(s) {
+        var out = String(s === undefined || s === null ? "" : s);
+        out = out.replace(/&/g, "&amp;");
+        out = out.replace(/</g, "&lt;");
+        out = out.replace(/>/g, "&gt;");
+        out = out.replace(/"/g, "&quot;");
+        out = out.replace(/'/g, "&#39;");
+        return out;
+    }
+    function safeToolTip(s) {
+        var raw = String(s === undefined || s === null ? "" : s);
+        return root.plainTextTooltips ? raw : root.escapeHtml(raw);
+    }
+
     // Filesystem Paths for Omarchy System Theme
     readonly property string homeDir: Host.homeDir
     readonly property string omarchyStateDir: root.joinPath(Host.xdgStateDir, "/omarchy/current")

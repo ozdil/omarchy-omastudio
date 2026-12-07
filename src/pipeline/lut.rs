@@ -40,11 +40,36 @@ impl Lut3D {
     #[inline(always)]
     pub fn sample(&self, r: f32, g: f32, b: f32) -> (f32, f32, f32) {
         let n = self.size;
+        let expected = n.checked_mul(n).and_then(|v| v.checked_mul(n));
+        if n < 2 || expected.is_none_or(|e| self.table.len() < e) {
+            return (
+                if r.is_finite() { r } else { 0.0 },
+                if g.is_finite() { g } else { 0.0 },
+                if b.is_finite() { b } else { 0.0 },
+            );
+        }
         let n_sub_1 = (n - 1) as f32;
+        let norm = |v: f32, lo: f32, hi: f32| -> f32 {
+            if !v.is_finite() {
+                return if v.is_infinite() && v.is_sign_positive() { 1.0 } else { 0.0 };
+            }
+            let span = hi - lo;
+            if !lo.is_finite() || !hi.is_finite() || !span.is_finite() || span <= 0.0 {
+                return v.clamp(0.0, 1.0);
+            }
+            let t = (v - lo) / span;
+            if t.is_finite() {
+                t.clamp(0.0, 1.0)
+            } else if v > hi {
+                1.0
+            } else {
+                0.0
+            }
+        };
 
-        let r_norm = ((r - self.domain_min[0]) / (self.domain_max[0] - self.domain_min[0])).clamp(0.0, 1.0);
-        let g_norm = ((g - self.domain_min[1]) / (self.domain_max[1] - self.domain_min[1])).clamp(0.0, 1.0);
-        let b_norm = ((b - self.domain_min[2]) / (self.domain_max[2] - self.domain_min[2])).clamp(0.0, 1.0);
+        let r_norm = norm(r, self.domain_min[0], self.domain_max[0]);
+        let g_norm = norm(g, self.domain_min[1], self.domain_max[1]);
+        let b_norm = norm(b, self.domain_min[2], self.domain_max[2]);
 
         let rx = r_norm * n_sub_1;
         let gy = g_norm * n_sub_1;
@@ -236,18 +261,39 @@ pub fn read_cube_file<P: AsRef<Path>>(path: P) -> Result<Lut3D, String> {
             }
             size = Some(s);
             table.reserve(s * s * s);
-        } else if parts[0] == "DOMAIN_MIN" && parts.len() >= 4 {
-            domain_min[0] = parts[1].parse().unwrap_or(0.0);
-            domain_min[1] = parts[2].parse().unwrap_or(0.0);
-            domain_min[2] = parts[3].parse().unwrap_or(0.0);
-        } else if parts[0] == "DOMAIN_MAX" && parts.len() >= 4 {
-            domain_max[0] = parts[1].parse().unwrap_or(1.0);
-            domain_max[1] = parts[2].parse().unwrap_or(1.0);
-            domain_max[2] = parts[3].parse().unwrap_or(1.0);
+        } else if parts[0] == "DOMAIN_MIN" {
+            if parts.len() < 4 {
+                return Err("Invalid DOMAIN_MIN header in .cube file".to_string());
+            }
+            for (slot, tok) in domain_min.iter_mut().zip(&parts[1..4]) {
+                let v: f32 = tok
+                    .parse()
+                    .map_err(|_| "Invalid float in DOMAIN_MIN header".to_string())?;
+                if !v.is_finite() {
+                    return Err("Non-finite float detected in DOMAIN_MIN header".to_string());
+                }
+                *slot = v;
+            }
+        } else if parts[0] == "DOMAIN_MAX" {
+            if parts.len() < 4 {
+                return Err("Invalid DOMAIN_MAX header in .cube file".to_string());
+            }
+            for (slot, tok) in domain_max.iter_mut().zip(&parts[1..4]) {
+                let v: f32 = tok
+                    .parse()
+                    .map_err(|_| "Invalid float in DOMAIN_MAX header".to_string())?;
+                if !v.is_finite() {
+                    return Err("Non-finite float detected in DOMAIN_MAX header".to_string());
+                }
+                *slot = v;
+            }
         } else if parts.len() >= 3
             && let (Ok(r), Ok(g), Ok(b)) = (parts[0].parse::<f32>(), parts[1].parse::<f32>(), parts[2].parse::<f32>())
         {
             if r.is_finite() && g.is_finite() && b.is_finite() {
+                if table.len() >= 65 * 65 * 65 {
+                    return Err("LUT table exceeds maximum 65^3 entries".to_string());
+                }
                 table.push([r, g, b]);
             } else {
                 return Err("Non-finite float detected in LUT file".to_string());
@@ -265,10 +311,13 @@ pub fn read_cube_file<P: AsRef<Path>>(path: P) -> Result<Lut3D, String> {
         ));
     }
 
-    // Mathematical stability: ensure non-degenerate domain intervals
-    for i in 0..3 {
-        if domain_max[i] <= domain_min[i] {
-            return Err(format!("Invalid LUT domain range: max ({}) must be greater than min ({})", domain_max[i], domain_min[i]));
+    // Mathematical stability: ensure finite non-degenerate domain intervals
+    for (&lo, &hi) in domain_min.iter().zip(domain_max.iter()) {
+        let span = hi - lo;
+        if !(lo.is_finite() && hi.is_finite() && span.is_finite() && span > 0.0) {
+            return Err(format!(
+                "Invalid LUT domain range: max ({hi}) must be finite and greater than min ({lo})"
+            ));
         }
     }
 
@@ -289,9 +338,10 @@ pub fn apply_lut_pixel(
     lut: &Lut3D,
     intensity: f32,
 ) -> (f32, f32, f32) {
-    if intensity <= 0.001 {
+    if !intensity.is_finite() || intensity <= 0.001 {
         return (r, g, b);
     }
+    let intensity = intensity.clamp(0.0, 1.0);
 
     let (lut_r, lut_g, lut_b) = lut.sample(r, g, b);
     if intensity >= 0.999 {
@@ -338,5 +388,62 @@ LUT_3D_SIZE 2
         assert!(err.contains("symlink"), "unexpected error: {err}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_cube_file_rejects_nan_inf_and_overflowing_domains() {
+        let dir = std::env::temp_dir().join(format!("omastudio_lut_nan_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let body = "\
+0.0 0.0 0.0
+1.0 0.0 0.0
+0.0 1.0 0.0
+1.0 1.0 0.0
+0.0 0.0 1.0
+1.0 0.0 1.0
+0.0 1.0 1.0
+1.0 1.0 1.0
+";
+        let cases = [
+            ("nan_min.cube", format!("LUT_3D_SIZE 2\nDOMAIN_MIN NaN 0.0 0.0\n{body}")),
+            ("inf_max.cube", format!("LUT_3D_SIZE 2\nDOMAIN_MAX 1.0 inf 1.0\n{body}")),
+            ("short_min.cube", format!("LUT_3D_SIZE 2\nDOMAIN_MIN 0.0\n{body}")),
+            ("bad_min.cube", format!("LUT_3D_SIZE 2\nDOMAIN_MIN bad 0.0 0.0\n{body}")),
+            ("equal_domain.cube", format!("LUT_3D_SIZE 2\nDOMAIN_MIN 0.5 0.0 0.0\nDOMAIN_MAX 0.5 1.0 1.0\n{body}")),
+            ("overflow_span.cube", format!("LUT_3D_SIZE 2\nDOMAIN_MIN -3.4e38 0.0 0.0\nDOMAIN_MAX 3.4e38 1.0 1.0\n{body}")),
+            ("nan_row.cube", "LUT_3D_SIZE 2\nNaN 0.0 0.0\n1.0 0.0 0.0\n0.0 1.0 0.0\n1.0 1.0 0.0\n0.0 0.0 1.0\n1.0 0.0 1.0\n0.0 1.0 1.0\n1.0 1.0 1.0\n".to_string()),
+        ];
+
+        for (name, content) in cases {
+            let p = dir.join(name);
+            std::fs::write(&p, content).unwrap();
+            assert!(read_cube_file(&p).is_err(), "{name} must be rejected");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sample_and_apply_lut_pixel_handle_non_finite_inputs() {
+        let lut = Lut3D::identity(2);
+        let (r, g, b) = lut.sample(f32::NAN, f32::INFINITY, f32::NEG_INFINITY);
+        assert_eq!((r, g, b), (0.0, 1.0, 0.0));
+
+        let bad_domain = Lut3D {
+            size: 2,
+            domain_min: [f32::NAN; 3],
+            domain_max: [1.0; 3],
+            table: lut.table.clone(),
+        };
+        let (r2, g2, b2) = bad_domain.sample(0.25, 0.5, 0.75);
+        assert!(r2.is_finite() && g2.is_finite() && b2.is_finite());
+
+        let empty_lut = Lut3D { size: 0, domain_min: [0.0; 3], domain_max: [1.0; 3], table: vec![] };
+        assert_eq!(empty_lut.sample(0.5, f32::NAN, 0.25), (0.5, 0.0, 0.25));
+
+        assert_eq!(apply_lut_pixel(0.5, 0.5, 0.5, &lut, f32::NAN), (0.5, 0.5, 0.5));
+        assert_eq!(apply_lut_pixel(0.5, 0.5, 0.5, &lut, f32::INFINITY), (0.5, 0.5, 0.5));
     }
 }

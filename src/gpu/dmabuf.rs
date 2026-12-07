@@ -90,9 +90,13 @@ fn pack_rgba16f(@builtin(global_invocation_id) id: vec3<u32>) {
 
 /// One exportable `Rgba16Float` Vulkan image + dedicated DMA-BUF memory + `SYNC_FD` semaphore.
 struct ExportableSlot {
-    /// Wrapped `wgpu::Texture` (`TextureMemory::External` — wgpu does not destroy `raw_image`).
+    /// Wrapped `wgpu::Texture` (`TextureMemory::External` + `Some(drop_callback)`:
+    /// wgpu skips both `vkDestroyImage` and `vkFreeMemory`).
     texture: ManuallyDrop<wgpu::Texture>,
     view: ManuallyDrop<wgpu::TextureView>,
+    /// Strong handle keeping `wgpu_core::Device` / `VkDevice` alive until AFTER raw
+    /// Vulkan handles (`raw_semaphore`, `raw_image`, `raw_memory`) are destroyed (`K-01`).
+    wgpu_device: ManuallyDrop<wgpu::Device>,
     raw_device: ash::Device,
     raw_image: vk::Image,
     raw_memory: vk::DeviceMemory,
@@ -107,15 +111,24 @@ struct ExportableSlot {
 
 impl Drop for ExportableSlot {
     fn drop(&mut self) {
-        // SAFETY: Drop wgpu view & texture wrapper first (External memory: does not destroy raw_image),
-        // then wait for idle and destroy the underlying Vulkan semaphore, image, and memory.
+        // SAFETY:
+        // (i) Wait for all Vulkan device work to finish BEFORE destroying any view/image/semaphore.
+        // (ii-iii) Drop wgpu TextureView and Texture wrappers (`drop_callback` is `Some` and
+        //          `TextureMemory::External` is set, so wgpu-hal skips `vkDestroyImage`/`vkFreeMemory`).
+        // (iv) Poll `wgpu_device` to drain wgpu-core's `life_tracker` and `deferred_destroy`
+        //      so `vkDestroyImageView` and `destroy_texture` run BEFORE `vkDestroyImage`.
+        // (v-vii) Destroy raw Vulkan semaphore, image, and memory while `wgpu_device` keeps
+        //         `VkDevice` alive.
+        // (viii) Finally drop `wgpu_device`.
         unsafe {
+            let _ = self.raw_device.device_wait_idle();
             ManuallyDrop::drop(&mut self.view);
             ManuallyDrop::drop(&mut self.texture);
-            let _ = self.raw_device.device_wait_idle();
+            let _ = self.wgpu_device.poll(wgpu::PollType::Poll);
             self.raw_device.destroy_semaphore(self.raw_semaphore, None);
             self.raw_device.destroy_image(self.raw_image, None);
             self.raw_device.free_memory(self.raw_memory, None);
+            ManuallyDrop::drop(&mut self.wgpu_device);
         }
     }
 }
@@ -332,6 +345,41 @@ impl ExportableSlot {
         })?;
         guard.semaphore = Some(raw_semaphore);
 
+        let slot = Self::wrap_raw_handles(
+            gpu,
+            hal_dev,
+            raw_device.clone(),
+            raw_image,
+            raw_memory,
+            raw_semaphore,
+            width,
+            height,
+            stride,
+            offset,
+            drm_modifier,
+            mem_reqs.size,
+            Box::new(|| {}),
+        )?;
+        guard.disarm();
+        Ok(slot)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn wrap_raw_handles(
+        gpu: &Gpu,
+        hal_dev: &wgpu::hal::vulkan::Device,
+        raw_device: ash::Device,
+        raw_image: vk::Image,
+        raw_memory: vk::DeviceMemory,
+        raw_semaphore: vk::Semaphore,
+        width: u32,
+        height: u32,
+        stride: u32,
+        offset: u32,
+        drm_modifier: u64,
+        alloc_size: u64,
+        drop_callback: wgpu::hal::DropCallback,
+    ) -> Result<Self, SlotCreateError> {
         let size = wgpu::Extent3d {
             width,
             height,
@@ -365,10 +413,19 @@ impl ExportableSlot {
             view_formats: &[],
         };
 
-        // SAFETY: `raw_image` matches `hal_desc` and `TextureMemory::External` leaves destruction
-        // to `ExportableSlot::drop` after `ManuallyDrop::drop(&mut self.texture)`.
+        let val_scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let oom_scope = gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        // SAFETY: `raw_image` matches `hal_desc`. Passing `Some(drop_callback)` makes
+        // wgpu-hal's `destroy_texture` skip `vkDestroyImage` (`drop_guard.is_some()`),
+        // and `TextureMemory::External` skips `vkFreeMemory`, leaving raw handle destruction
+        // exclusively to `ExportableSlot::drop` (or `RawSlotGuard::drop` on error) (`K-01`).
         let hal_tex = unsafe {
-            hal_dev.texture_from_raw(raw_image, &hal_desc, None, wgpu::hal::vulkan::TextureMemory::External)
+            hal_dev.texture_from_raw(
+                raw_image,
+                &hal_desc,
+                Some(drop_callback),
+                wgpu::hal::vulkan::TextureMemory::External,
+            )
         };
         // SAFETY: `hal_tex` was created on this exact Vulkan device and starts in UNINITIALIZED state;
         // `pack_rgba16f` overwrites every pixel before export.
@@ -380,11 +437,17 @@ impl ExportableSlot {
             )
         };
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        if let Err(e) = super::drain_scopes(oom_scope, val_scope) {
+            drop(view);
+            drop(texture);
+            let _ = gpu.device.poll(wgpu::PollType::Poll);
+            return Err(SlotCreateError::Transient(format!("wgpu wrap DMA-BUF slot: {e}")));
+        }
 
-        guard.disarm();
         Ok(Self {
             texture: ManuallyDrop::new(texture),
             view: ManuallyDrop::new(view),
+            wgpu_device: ManuallyDrop::new(gpu.device.clone()),
             raw_device,
             raw_image,
             raw_memory,
@@ -394,7 +457,7 @@ impl ExportableSlot {
             stride,
             offset,
             drm_modifier,
-            alloc_size: mem_reqs.size,
+            alloc_size,
         })
     }
 
@@ -413,19 +476,36 @@ impl ExportableSlot {
         Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
 
-    fn export_sync_fd(&self, instance: &ash::Instance) -> Result<OwnedFd, String> {
+    fn export_sync_fd(&self, instance: &ash::Instance) -> Result<Option<OwnedFd>, String> {
         let ext_sem_fd = ash::khr::external_semaphore_fd::Device::new(instance, &self.raw_device);
         let info = vk::SemaphoreGetFdInfoKHR::default()
             .semaphore(self.raw_semaphore)
             .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
         // SAFETY: `self.raw_semaphore` was created with `SYNC_FD` export enabled and just signaled.
-        let fd = unsafe { ext_sem_fd.get_semaphore_fd(&info) }
-            .map_err(|e| format!("vkGetSemaphoreFdKHR: {e:?}"))?;
-        if fd < 0 {
-            return Err("vkGetSemaphoreFdKHR returned negative fd".to_string());
+        match classify_sync_fd_result(unsafe { ext_sem_fd.get_semaphore_fd(&info) })? {
+            // SAFETY: `fd >= 0` is a newly exported Linux sync_file descriptor owned by the caller.
+            SyncFdRaw::Fd(fd) => Ok(Some(unsafe { OwnedFd::from_raw_fd(fd) })),
+            SyncFdRaw::AlreadySignaled => Ok(None),
         }
-        // SAFETY: `fd >= 0` is a newly exported Linux sync_file descriptor owned by the caller.
-        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SyncFdRaw {
+    Fd(i32),
+    AlreadySignaled,
+}
+
+/// Classifies raw `vkGetSemaphoreFdKHR(SYNC_FD)` outcomes per `VK_KHR_external_semaphore_fd`:
+/// - `Ok(fd >= 0)`: valid `sync_file` descriptor (binary semaphore reset to unsignaled).
+/// - `Ok(-1)`: already signaled (binary semaphore reset to unsignaled; no sync_fd wait needed).
+/// - `Ok(neg < -1)` or `Err(e)`: fatal export error (binary semaphore state cannot be assumed reset).
+fn classify_sync_fd_result(res: ash::prelude::VkResult<i32>) -> Result<SyncFdRaw, String> {
+    match res {
+        Ok(fd) if fd >= 0 => Ok(SyncFdRaw::Fd(fd)),
+        Ok(-1) => Ok(SyncFdRaw::AlreadySignaled),
+        Ok(neg) => Err(format!("vkGetSemaphoreFdKHR returned unexpected fd {neg}")),
+        Err(e) => Err(format!("vkGetSemaphoreFdKHR: {e:?}")),
     }
 }
 
@@ -523,16 +603,66 @@ fn select_dmabuf_memory_type(
         .find_map(|&required| find_memory_type_in(mem_props, type_bits, required))
 }
 
+/// RAII guard for a Vulkan binary signal semaphore staged on `wgpu::hal::vulkan::Queue`.
+/// Prevents dangling `VkSemaphore` handles in `hal_queue.signal_semaphores` when
+/// `wgpu::Queue::submit` fails pre-HAL (validation/OOM) or unwinds before Vulkan submit (`Y-02`).
+struct PendingSignalGuard<'a> {
+    queue: &'a wgpu::Queue,
+    semaphore: vk::Semaphore,
+    armed: bool,
+}
+
+impl<'a> PendingSignalGuard<'a> {
+    fn register(queue: &'a wgpu::Queue, semaphore: vk::Semaphore) -> Result<Self, String> {
+        // SAFETY: `semaphore` is a live binary VkSemaphore created on `queue`'s Vulkan device.
+        let hal_queue = unsafe { queue.as_hal::<wgpu::hal::api::Vulkan>() }
+            .ok_or_else(|| "Vulkan HAL queue unavailable for SYNC_FD export".to_string())?;
+        hal_queue.add_signal_semaphore(semaphore, None);
+        Ok(Self {
+            queue,
+            semaphore,
+            armed: true,
+        })
+    }
+
+    /// Disarms the guard and removes `self.semaphore` if still pending in `hal_queue`.
+    /// Returns `Ok(true)` if `queue.submit` rejected pre-HAL (semaphore was removed, NOT signaled),
+    /// or `Ok(false)` if HAL submit already consumed it.
+    fn take_still_queued(mut self) -> Result<bool, String> {
+        self.armed = false;
+        // SAFETY: `self.queue` is live on Vulkan; `remove_signal_semaphore` is internally
+        // synchronized and returns `false` if HAL submit already drained it.
+        let hal_queue = unsafe { self.queue.as_hal::<wgpu::hal::api::Vulkan>() }
+            .ok_or_else(|| "Vulkan HAL queue unavailable after submit".to_string())?;
+        Ok(hal_queue.remove_signal_semaphore(self.semaphore))
+    }
+}
+
+impl Drop for PendingSignalGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        // SAFETY: Best-effort cleanup on early return/unwind so `self.semaphore` cannot dangle.
+        if let Some(hal_queue) = unsafe { self.queue.as_hal::<wgpu::hal::api::Vulkan>() } {
+            let _ = hal_queue.remove_signal_semaphore(self.semaphore);
+        }
+    }
+}
+
 /// Double-buffered `Rgba16Float` DMA-BUF swap pool + `pack_rgba16f` compute pipeline
 /// with cached 33³ GPU soft-proof 3D LUT texture (`WP-16`).
 pub(super) struct DmaBufPool {
+    // SAFETY (Drop order): `slots` MUST be declared first so `ExportableSlot::drop`
+    // (which waits for device idle and frees raw Vulkan handles) runs before pool pipelines/buffers.
+    slots: Option<[ExportableSlot; 2]>,
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
     proof_sampler: wgpu::Sampler,
     dummy_proof_view: wgpu::TextureView,
-    proof_tex: Option<(u64, wgpu::Texture, wgpu::TextureView)>,
-    slots: Option<[ExportableSlot; 2]>,
+    proof_tex: Option<super::CachedProofLut>,
     permanent_error: Option<String>,
     next_slot: usize,
     generation: u64,
@@ -640,54 +770,68 @@ impl DmaBufPool {
             return Err(format!("dmabuf pack_rgba16f shader: {err}"));
         }
         Ok(Self {
+            slots: None,
             pipeline,
             layout,
             params,
             proof_sampler,
             dummy_proof_view,
             proof_tex: None,
-            slots: None,
             permanent_error: None,
             next_slot: 0,
             generation: 0,
         })
     }
 
-    fn ensure_proof_lut(&mut self, gpu: &Gpu, lut: &crate::icc::SoftProofLut) {
-        if self.proof_tex.as_ref().is_some_and(|(k, _, _)| *k == lut.key) {
-            return;
+    /// Drops the cached 3D soft-proof LUT texture so error recovery never leaves
+    /// an error-state `TextureView` cached (`O-15`).
+    pub(super) fn clear_proof_lut(&mut self) {
+        self.proof_tex = None;
+    }
+
+    /// Drops cached exportable slots (destroying their `VkSemaphore`, `VkImage`, `VkDeviceMemory`
+    /// after `device_wait_idle`), while preserving `permanent_error` (`Y-02`).
+    pub(super) fn clear_slots(&mut self) {
+        self.slots = None;
+        self.next_slot = 0;
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_proof_lut(&self) -> bool {
+        self.proof_tex.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_slots(&self) -> bool {
+        self.slots.is_some()
+    }
+
+    pub(super) fn ensure_proof_lut(&mut self, gpu: &Gpu, lut: &crate::icc::SoftProofLut) -> Result<(), String> {
+        let bytes_per_row = match super::validate_proof_lut(gpu, lut) {
+            Ok(bpr) => bpr,
+            Err(e) => {
+                self.proof_tex = None;
+                return Err(e);
+            }
+        };
+        if self
+            .proof_tex
+            .as_ref()
+            .is_some_and(|c| c.key == lut.key && c.size == lut.size)
+        {
+            return Ok(());
         }
-        let n = lut.size;
-        let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("dmabuf proof 33^3 3d"),
-            size: wgpu::Extent3d {
-                width: n,
-                height: n,
-                depth_or_array_layers: n,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D3,
-            format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        gpu.queue.write_texture(
-            tex.as_image_copy(),
-            super::as_bytes(&lut.rgba_f16),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(n * 8),
-                rows_per_image: Some(n),
-            },
-            wgpu::Extent3d {
-                width: n,
-                height: n,
-                depth_or_array_layers: n,
-            },
-        );
-        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-        self.proof_tex = Some((lut.key, tex, view));
+        self.proof_tex = None;
+        let uploaded = super::upload_proof_lut_unchecked(
+            gpu,
+            "dmabuf proof 33^3 3d",
+            lut.key,
+            lut.size,
+            bytes_per_row,
+            &lut.rgba_f16,
+        )?;
+        self.proof_tex = Some(uploaded);
+        Ok(())
     }
 
     fn ensure_slots(&mut self, gpu: &Gpu, width: u32, height: u32) -> Result<usize, String> {
@@ -720,6 +864,71 @@ impl DmaBufPool {
         Ok(idx)
     }
 
+    fn export_slot_fds(
+        gpu: &Gpu,
+        slot: &ExportableSlot,
+    ) -> Result<(OwnedFd, Option<OwnedFd>), String> {
+        // SAFETY: `gpu.device` is live and `slot` belongs to it; export `sync_fd` FIRST
+        // (resetting the binary semaphore even on `Ok(-1)`), then export `dmabuf_fd` (`Y-02`).
+        let hal_dev = unsafe { gpu.device.as_hal::<wgpu::hal::api::Vulkan>() }
+            .ok_or_else(|| "Vulkan HAL device unavailable".to_string())?;
+        let inst = hal_dev.shared_instance().raw_instance();
+        let sync_fd = slot.export_sync_fd(inst)?;
+        let dmabuf_fd = slot.export_dmabuf_fd(inst)?;
+        Ok((dmabuf_fd, sync_fd))
+    }
+
+    fn submit_and_export_with<F>(
+        &mut self,
+        gpu: &Gpu,
+        slot_idx: usize,
+        cmd_buf: wgpu::CommandBuffer,
+        export_fn: F,
+    ) -> Result<(wgpu::SubmissionIndex, OwnedFd, Option<OwnedFd>), String>
+    where
+        F: FnOnce(&Gpu, &ExportableSlot) -> Result<(OwnedFd, Option<OwnedFd>), String>,
+    {
+        let raw_semaphore = self
+            .slots
+            .as_ref()
+            .ok_or_else(|| "DMA-BUF slots uninitialized".to_string())?[slot_idx]
+            .raw_semaphore;
+        let sem_guard = PendingSignalGuard::register(&gpu.queue, raw_semaphore)?;
+        let submission_index = gpu.queue.submit([cmd_buf]);
+        let still_queued = match sem_guard.take_still_queued() {
+            Ok(still) => still,
+            Err(e) => {
+                let _ = gpu.wait_submission(Some(submission_index), gpu.poll_timeout(true));
+                self.clear_slots();
+                return Err(e);
+            }
+        };
+        if still_queued {
+            // Pre-HAL rejection: `remove_signal_semaphore` cleanly removed `raw_semaphore`,
+            // so it was NOT signaled. Do NOT call `wait_submission(Some(submission_index), ...)`
+            // because wgpu-core did not advance `last_successful_submission_index` (calling
+            // `wait_submission` would hit `WrongSubmissionIndex` and falsely mark `Gpu` lost).
+            // Clear `self.slots` so no potentially poisoned slot remains cached (`Y-02`).
+            self.clear_slots();
+            return Err("DMA-BUF submission rejected before Vulkan submit".to_string());
+        }
+
+        let export_res = {
+            let slot = &self.slots.as_ref().expect("just initialized")[slot_idx];
+            export_fn(gpu, slot)
+        };
+        match export_res {
+            Ok((dmabuf_fd, sync_fd)) => Ok((submission_index, dmabuf_fd, sync_fd)),
+            Err(e) => {
+                // HAL submit consumed `raw_semaphore`; wait for submitted GPU work and drop
+                // `self.slots` so a signaled/failed binary semaphore is never reused (`Y-02`).
+                let _ = gpu.wait_submission(Some(submission_index), gpu.poll_timeout(true));
+                self.clear_slots();
+                Err(e)
+            }
+        }
+    }
+
     /// Encodes `pack_rgba16f` from unquantized float `rgb` (applying an optional 33³ GPU
     /// soft-proof 3D LUT) into the next double-buffered exportable `VkImage`, attaches its
     /// `SYNC_FD` export semaphore to `gpu.queue`, submits `enc`, and exports
@@ -740,91 +949,84 @@ impl DmaBufPool {
             .filter(|c| c.is_supported())
             .ok_or_else(|| "GPU lacks Vulkan DMA-BUF / SYNC_FD export support".to_string())?;
 
+        if let Some(lut) = proof_lut {
+            self.ensure_proof_lut(gpu, lut)?;
+        }
         self.generation = self.generation.wrapping_add(1).max(1);
         let generation = self.generation;
         let slot_idx = self.ensure_slots(gpu, width, height)?;
-        if let Some(lut) = proof_lut {
-            self.ensure_proof_lut(gpu, lut);
-        }
-        let slot = &self.slots.as_ref().expect("just initialized")[slot_idx];
-        let (proof_size, proof_view) = match (proof_lut, self.proof_tex.as_ref()) {
-            (Some(lut), Some((_, _, view))) => (lut.size, view),
-            _ => (0u32, &self.dummy_proof_view),
-        };
 
-        let uniform_words = [width, height, proof_size, 0u32];
-        gpu.queue.write_buffer(&self.params, 0, super::as_bytes(&uniform_words));
+        let (slot_width, slot_height, slot_stride, slot_offset, slot_drm_modifier, slot_alloc_size) = {
+            let slot = &self.slots.as_ref().expect("just initialized")[slot_idx];
+            let (proof_size, proof_view) = match (proof_lut, self.proof_tex.as_ref()) {
+                (Some(lut), Some(cached)) => (lut.size, &cached.view),
+                _ => (0u32, &self.dummy_proof_view),
+            };
 
-        let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("dmabuf pack_rgba16f bg"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.params.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: rgb.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&slot.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(proof_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::Sampler(&self.proof_sampler),
-                },
-            ],
-        });
+            let uniform_words = [width, height, proof_size, 0u32];
+            gpu.queue.write_buffer(&self.params, 0, super::as_bytes(&uniform_words));
 
-        {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("dmabuf pack_rgba16f"),
-                timestamp_writes: None,
+            let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("dmabuf pack_rgba16f bg"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.params.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: rgb.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&slot.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(proof_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Sampler(&self.proof_sampler),
+                    },
+                ],
             });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
-        }
 
-        // Register the exportable binary semaphore on wgpu-hal's Vulkan queue immediately
-        // before `queue.submit(...)` so the submitted batch signals it atomically.
-        {
-            // SAFETY: `slot.raw_semaphore` is a valid binary semaphore created on `gpu.device` with
-            // `VkExportSemaphoreCreateInfo { handle_types: SYNC_FD }`.
-            let hal_queue = unsafe { gpu.queue.as_hal::<wgpu::hal::api::Vulkan>() }
-                .ok_or_else(|| "Vulkan HAL queue unavailable for SYNC_FD export".to_string())?;
-            hal_queue.add_signal_semaphore(slot.raw_semaphore, None);
-        }
+            {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("dmabuf pack_rgba16f"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, &bind_group, &[]);
+                pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
+            }
+
+            (
+                slot.width,
+                slot.height,
+                slot.stride,
+                slot.offset,
+                slot.drm_modifier,
+                slot.alloc_size,
+            )
+        };
 
         let cmd_buf = enc.finish();
-        let submission_index = gpu.queue.submit([cmd_buf]);
-
-        let (dmabuf_fd, sync_fd) = {
-            // SAFETY: `gpu.device` is live and `slot` belongs to it; export both descriptors after submit.
-            let hal_dev = unsafe { gpu.device.as_hal::<wgpu::hal::api::Vulkan>() }
-                .ok_or_else(|| "Vulkan HAL device unavailable".to_string())?;
-            let inst = hal_dev.shared_instance().raw_instance();
-            let dmabuf_fd = slot.export_dmabuf_fd(inst)?;
-            let sync_fd = slot.export_sync_fd(inst).ok();
-            (dmabuf_fd, sync_fd)
-        };
+        let (submission_index, dmabuf_fd, sync_fd) =
+            self.submit_and_export_with(gpu, slot_idx, cmd_buf, Self::export_slot_fds)?;
 
         let desc = DmaBufFrameDesc {
             generation,
-            width: slot.width,
-            height: slot.height,
-            stride: slot.stride,
-            offset: slot.offset,
+            width: slot_width,
+            height: slot_height,
+            stride: slot_stride,
+            offset: slot_offset,
             vk_format: VK_FORMAT_R16G16B16A16_SFLOAT,
             drm_format: DRM_FORMAT_ABGR16161616F,
-            drm_modifier: slot.drm_modifier,
-            alloc_size: slot.alloc_size,
+            drm_modifier: slot_drm_modifier,
+            alloc_size: slot_alloc_size,
             color_space,
             has_sync_fd: sync_fd.is_some(),
             device_uuid: caps.device_uuid,
@@ -979,5 +1181,481 @@ mod tests {
         // Tiled-only list (no LINEAR) is accepted in driver order.
         let tiled_only = [mod_prop(0x500, 1, all), mod_prop(0x600, 1, all)];
         assert_eq!(select_usable_drm_modifiers(&tiled_only, needed), vec![0x500, 0x600]);
+    }
+
+    /// Creates a real Vulkan 1.0 `Rgba16Float` image + device memory + binary semaphore wrapped via
+    /// the exact production `ExportableSlot::wrap_raw_handles` path (works on Lavapipe & HW Vulkan).
+    fn create_non_exportable_slot_for_test(
+        gpu: &Gpu,
+        width: u32,
+        height: u32,
+        drop_callback: wgpu::hal::DropCallback,
+    ) -> Result<ExportableSlot, String> {
+        // SAFETY: `gpu.device` is a live Vulkan device.
+        let hal_dev = unsafe { gpu.device.as_hal::<wgpu::hal::api::Vulkan>() }
+            .ok_or_else(|| "GPU backend is not Vulkan".to_string())?;
+        let raw_device = hal_dev.raw_device().clone();
+        let instance = hal_dev.shared_instance().raw_instance();
+        let phys = hal_dev.raw_physical_device();
+
+        let image_info = vk::ImageCreateInfo::default()
+            .image_type(vk::ImageType::TYPE_2D)
+            .format(vk::Format::R16G16B16A16_SFLOAT)
+            .extent(vk::Extent3D { width, height, depth: 1 })
+            .mip_levels(1)
+            .array_layers(1)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .tiling(vk::ImageTiling::OPTIMAL)
+            .usage(
+                vk::ImageUsageFlags::STORAGE
+                    | vk::ImageUsageFlags::SAMPLED
+                    | vk::ImageUsageFlags::TRANSFER_SRC
+                    | vk::ImageUsageFlags::TRANSFER_DST,
+            )
+            .sharing_mode(vk::SharingMode::EXCLUSIVE)
+            .initial_layout(vk::ImageLayout::UNDEFINED);
+        let raw_image = unsafe { raw_device.create_image(&image_info, None) }
+            .map_err(|e| format!("vkCreateImage (test): {e:?}"))?;
+        let mut guard = RawSlotGuard {
+            device: &raw_device,
+            image: raw_image,
+            memory: None,
+            semaphore: None,
+            armed: true,
+        };
+
+        let mem_reqs = unsafe { raw_device.get_image_memory_requirements(raw_image) };
+        let mem_props = unsafe { instance.get_physical_device_memory_properties(phys) };
+        let memory_type_index = select_dmabuf_memory_type(
+            &mem_props,
+            mem_reqs.memory_type_bits,
+            gpu.is_unified_memory(),
+        )
+        .ok_or_else(|| "no compatible Vulkan memory type".to_string())?;
+        let alloc_info = vk::MemoryAllocateInfo::default()
+            .allocation_size(mem_reqs.size)
+            .memory_type_index(memory_type_index);
+        let raw_memory = unsafe { raw_device.allocate_memory(&alloc_info, None) }
+            .map_err(|e| format!("vkAllocateMemory (test): {e:?}"))?;
+        guard.memory = Some(raw_memory);
+        unsafe { raw_device.bind_image_memory(raw_image, raw_memory, 0) }
+            .map_err(|e| format!("vkBindImageMemory (test): {e:?}"))?;
+
+        let raw_semaphore = unsafe { raw_device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) }
+            .map_err(|e| format!("vkCreateSemaphore (test): {e:?}"))?;
+        guard.semaphore = Some(raw_semaphore);
+
+        let slot = ExportableSlot::wrap_raw_handles(
+            gpu,
+            &hal_dev,
+            raw_device.clone(),
+            raw_image,
+            raw_memory,
+            raw_semaphore,
+            width,
+            height,
+            width.saturating_mul(8),
+            0,
+            0,
+            mem_reqs.size,
+            drop_callback,
+        )
+        .map_err(|e| match e {
+            SlotCreateError::Permanent(s) | SlotCreateError::Transient(s) => s,
+        })?;
+        guard.disarm();
+        Ok(slot)
+    }
+
+    fn encode_pack_into_slot(
+        pool: &DmaBufPool,
+        gpu: &Gpu,
+        slot: &ExportableSlot,
+        rgb: &wgpu::Buffer,
+    ) -> wgpu::CommandBuffer {
+        let uniform_words = [slot.width, slot.height, 0u32, 0u32];
+        gpu.queue.write_buffer(&pool.params, 0, super::super::as_bytes(&uniform_words));
+        let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("dmabuf test pack bg"),
+            layout: &pool.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: pool.params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: rgb.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&slot.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&pool.dummy_proof_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&pool.proof_sampler),
+                },
+            ],
+        });
+        let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("dmabuf test pack"),
+        });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("dmabuf test pack"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&pool.pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups(slot.width.div_ceil(16), slot.height.div_ceil(16), 1);
+        }
+        enc.finish()
+    }
+
+    fn test_rgb_buffer(gpu: &Gpu, width: u32, height: u32) -> wgpu::Buffer {
+        let bytes = (width as u64) * (height as u64) * 12;
+        gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("dmabuf test rgb"),
+            size: bytes.max(16),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    #[test]
+    fn y02_classify_sync_fd_maps_minus_one_and_rejects_invalid() {
+        assert_eq!(classify_sync_fd_result(Ok(0)), Ok(SyncFdRaw::Fd(0)));
+        assert_eq!(classify_sync_fd_result(Ok(42)), Ok(SyncFdRaw::Fd(42)));
+        assert_eq!(classify_sync_fd_result(Ok(-1)), Ok(SyncFdRaw::AlreadySignaled));
+        assert!(classify_sync_fd_result(Ok(-2)).is_err());
+        assert!(classify_sync_fd_result(Ok(i32::MIN)).is_err());
+        assert!(classify_sync_fd_result(Err(vk::Result::ERROR_TOO_MANY_OBJECTS)).is_err());
+        assert!(classify_sync_fd_result(Err(vk::Result::ERROR_DEVICE_LOST)).is_err());
+    }
+
+    #[test]
+    fn k01_exportable_slot_drop_callback_resize_and_owned_gpu_drop() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let _test_lock = super::super::TEST_GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(gpu) = super::super::init_owned_for_test() else {
+            eprintln!("no GPU, skipped");
+            return;
+        };
+        if gpu.info.backend != wgpu::Backend::Vulkan {
+            eprintln!("non-Vulkan backend, skipped");
+            return;
+        }
+
+        let mut pool = DmaBufPool::new(&gpu).expect("DmaBufPool::new works on Vulkan/Lavapipe");
+
+        let make_slot = |w: u32, h: u32| -> (ExportableSlot, Arc<AtomicBool>) {
+            let fired = Arc::new(AtomicBool::new(false));
+            let f_cb = Arc::clone(&fired);
+            let slot = create_non_exportable_slot_for_test(
+                &gpu,
+                w,
+                h,
+                Box::new(move || {
+                    f_cb.store(true, Ordering::Release);
+                }),
+            )
+            .expect("create_non_exportable_slot_for_test");
+            (slot, fired)
+        };
+
+        let (s0, cb0) = make_slot(64, 48);
+        let (s1, cb1) = make_slot(64, 48);
+        pool.slots = Some([s0, s1]);
+
+        let rgb64 = test_rgb_buffer(&gpu, 64, 48);
+        let cmd = encode_pack_into_slot(&pool, &gpu, &pool.slots.as_ref().unwrap()[0], &rgb64);
+        let idx = gpu.queue.submit([cmd]);
+        gpu.wait_submission(Some(idx), gpu.poll_timeout(true))
+            .expect("wait 64x48 pack");
+        drop(rgb64);
+
+        // Simulate slot resize (`self.slots = None` followed by new 96x64 slots).
+        let (n0, ncb0) = make_slot(96, 64);
+        let (n1, ncb1) = make_slot(96, 64);
+        pool.slots = Some([n0, n1]);
+        assert!(
+            cb0.load(Ordering::Acquire) && cb1.load(Ordering::Acquire),
+            "64x48 drop_callbacks must fire immediately during ExportableSlot::drop (proves drop_guard skipped vkDestroyImage and poll drained wgpu-core)"
+        );
+
+        let rgb96 = test_rgb_buffer(&gpu, 96, 64);
+        let cmd2 = encode_pack_into_slot(&pool, &gpu, &pool.slots.as_ref().unwrap()[0], &rgb96);
+        let idx2 = gpu.queue.submit([cmd2]);
+        gpu.wait_submission(Some(idx2), gpu.poll_timeout(true))
+            .expect("wait 96x64 pack");
+        drop(rgb96);
+
+        // Install pool into owned Gpu, upload & clear preview_src (`preview_src == None`),
+        // then drop owned Gpu to exercise Gpu field drop order (`dmabuf_pool` before `queue`/`device`).
+        assert!(gpu.dmabuf_pool.set(Ok(std::sync::Mutex::new(pool))).is_ok());
+        let src = vec![1024u16; 32 * 32 * 3];
+        let _ = gpu.get_or_upload_preview_source(42, &src, 32, 32, 3, 1 << 20);
+        gpu.clear_preview_source();
+        drop(gpu);
+
+        assert!(
+            ncb0.load(Ordering::Acquire) && ncb1.load(Ordering::Acquire),
+            "96x64 drop_callbacks must fire cleanly when owned Gpu drops with preview_src == None"
+        );
+    }
+
+    #[test]
+    fn k01_exportable_slot_outliving_gpu_keeps_vk_device_alive() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let _test_lock = super::super::TEST_GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(gpu) = super::super::init_owned_for_test() else {
+            eprintln!("no GPU, skipped");
+            return;
+        };
+        if gpu.info.backend != wgpu::Backend::Vulkan {
+            eprintln!("non-Vulkan backend, skipped");
+            return;
+        }
+
+        let pool = DmaBufPool::new(&gpu).expect("DmaBufPool::new");
+        let fired = Arc::new(AtomicBool::new(false));
+        let f_cb = Arc::clone(&fired);
+        let slot = create_non_exportable_slot_for_test(
+            &gpu,
+            64,
+            48,
+            Box::new(move || {
+                f_cb.store(true, Ordering::Release);
+            }),
+        )
+        .expect("create_non_exportable_slot_for_test");
+
+        let rgb = test_rgb_buffer(&gpu, 64, 48);
+        let cmd = encode_pack_into_slot(&pool, &gpu, &slot, &rgb);
+        let idx = gpu.queue.submit([cmd]);
+        gpu.wait_submission(Some(idx), gpu.poll_timeout(true))
+            .expect("wait pack");
+        drop(rgb);
+        drop(pool);
+        gpu.clear_preview_source();
+
+        // Drop `gpu` BEFORE `slot`: `slot.wgpu_device` must keep VkDevice alive until `slot` finishes Drop.
+        drop(gpu);
+        assert!(!fired.load(Ordering::Acquire));
+        drop(slot);
+        assert!(
+            fired.load(Ordering::Acquire),
+            "slot outliving Gpu must still run drop_callback and destroy raw handles while VkDevice is alive"
+        );
+    }
+
+    #[test]
+    fn y02_pending_signal_guard_cleans_up_on_drop_and_pre_hal_rejection() {
+        let _test_lock = super::super::TEST_GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(gpu) = super::super::init_owned_for_test() else {
+            eprintln!("no GPU, skipped");
+            return;
+        };
+        if gpu.info.backend != wgpu::Backend::Vulkan {
+            eprintln!("non-Vulkan backend, skipped");
+            return;
+        }
+
+        // Part A: PendingSignalGuard::drop removes semaphore on early return without submit.
+        {
+            let raw_device = unsafe { gpu.device.as_hal::<wgpu::hal::api::Vulkan>() }
+                .expect("Vulkan HAL device")
+                .raw_device()
+                .clone();
+            let sem = unsafe { raw_device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) }
+                .expect("create semaphore");
+            {
+                let _guard = PendingSignalGuard::register(&gpu.queue, sem)
+                    .expect("register pending signal guard");
+            }
+            // Guard dropped -> semaphore must no longer be queued.
+            let still = unsafe { gpu.queue.as_hal::<wgpu::hal::api::Vulkan>() }
+                .expect("Vulkan HAL queue")
+                .remove_signal_semaphore(sem);
+            assert!(!still, "PendingSignalGuard::drop must remove unsubmitted semaphore");
+            unsafe { raw_device.destroy_semaphore(sem, None) };
+
+            let idx = gpu.queue.submit(std::iter::empty());
+            gpu.wait_submission(Some(idx), gpu.poll_timeout(true))
+                .expect("subsequent empty submit after guard drop");
+        }
+
+        // Part B: Pre-HAL validation rejection on submit removes semaphore, clears slots,
+        // does NOT mark Gpu lost (no WrongSubmissionIndex), and leaves queue usable.
+        let mut pool = DmaBufPool::new(&gpu).expect("DmaBufPool::new");
+        let s0 = create_non_exportable_slot_for_test(&gpu, 32, 32, Box::new(|| {})).expect("slot 0");
+        let s1 = create_non_exportable_slot_for_test(&gpu, 32, 32, Box::new(|| {})).expect("slot 1");
+        let sem0 = s0.raw_semaphore;
+        pool.slots = Some([s0, s1]);
+
+        let val_scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let bad_buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("y02 destroyed buffer"),
+            size: 64,
+            usage: wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("y02 invalid cmd"),
+        });
+        enc.clear_buffer(&bad_buf, 0, Some(16));
+        let bad_cmd = enc.finish();
+        bad_buf.destroy();
+
+        let err = pool
+            .submit_and_export_with(&gpu, 0, bad_cmd, |_, _| {
+                panic!("export callback must not run after pre-HAL submit rejection");
+            })
+            .expect_err("destroyed-buffer command buffer must be rejected pre-HAL");
+        let captured_val = pollster::block_on(val_scope.pop());
+        assert!(
+            err.contains("rejected before Vulkan submit"),
+            "unexpected error: {err}"
+        );
+        assert!(captured_val.is_some(), "Validation scope must capture destroyed-buffer error");
+        assert!(pool.slots.is_none(), "pre-HAL rejection must clear pool.slots");
+        let dangling = unsafe { gpu.queue.as_hal::<wgpu::hal::api::Vulkan>() }
+            .expect("Vulkan HAL queue")
+            .remove_signal_semaphore(sem0);
+        assert!(!dangling, "rejected semaphore must not remain queued in hal_queue");
+        assert!(!gpu.is_lost(), "pre-HAL rejection must NOT falsely mark Gpu lost");
+
+        // Subsequent valid submit must succeed cleanly with zero dangling semaphores.
+        let idx = gpu.queue.submit(std::iter::empty());
+        gpu.wait_submission(Some(idx), gpu.poll_timeout(true))
+            .expect("subsequent submit after pre-HAL rejection");
+    }
+
+    #[test]
+    fn y02_post_submit_export_failure_waits_and_clears_slots() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let _test_lock = super::super::TEST_GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(gpu) = super::super::init_owned_for_test() else {
+            eprintln!("no GPU, skipped");
+            return;
+        };
+        if gpu.info.backend != wgpu::Backend::Vulkan {
+            eprintln!("non-Vulkan backend, skipped");
+            return;
+        }
+
+        let mut pool = DmaBufPool::new(&gpu).expect("DmaBufPool::new");
+        let cb0 = Arc::new(AtomicBool::new(false));
+        let cb1 = Arc::new(AtomicBool::new(false));
+        let c0 = Arc::clone(&cb0);
+        let c1 = Arc::clone(&cb1);
+        let s0 = create_non_exportable_slot_for_test(&gpu, 64, 48, Box::new(move || c0.store(true, Ordering::Release)))
+            .expect("slot 0");
+        let s1 = create_non_exportable_slot_for_test(&gpu, 64, 48, Box::new(move || c1.store(true, Ordering::Release)))
+            .expect("slot 1");
+        let sem0 = s0.raw_semaphore;
+        pool.slots = Some([s0, s1]);
+
+        let rgb = test_rgb_buffer(&gpu, 64, 48);
+        let cmd = encode_pack_into_slot(&pool, &gpu, &pool.slots.as_ref().unwrap()[0], &rgb);
+        let err = pool
+            .submit_and_export_with(&gpu, 0, cmd, |_gpu, _slot| {
+                Err("simulated export failure".to_string())
+            })
+            .expect_err("simulated export error must propagate");
+        assert_eq!(err, "simulated export failure");
+        assert!(pool.slots.is_none(), "post-submit export failure must clear pool.slots");
+        assert!(
+            cb0.load(Ordering::Acquire) && cb1.load(Ordering::Acquire),
+            "both slot drop_callbacks must fire when post-submit error clears slots"
+        );
+        let still = unsafe { gpu.queue.as_hal::<wgpu::hal::api::Vulkan>() }
+            .expect("Vulkan HAL queue")
+            .remove_signal_semaphore(sem0);
+        assert!(!still, "semaphore was consumed by real Vulkan submit");
+        assert!(!gpu.is_lost(), "export failure must not mark Gpu lost");
+
+        let idx = gpu.queue.submit(std::iter::empty());
+        gpu.wait_submission(Some(idx), gpu.poll_timeout(true))
+            .expect("subsequent submit after export failure");
+    }
+
+    #[test]
+    fn dmabuf_pool_proof_lut_validation_error_clear_and_recovery() {
+        let _test_lock = super::super::TEST_GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(gpu) = super::super::acquire() else {
+            eprintln!("no GPU, skipped");
+            return;
+        };
+        let mut pool = DmaBufPool::new(&gpu).expect("DmaBufPool::new works on Lavapipe");
+
+        let max_dim = gpu.limits.max_texture_dimension_3d;
+        let bad_cases = [
+            crate::icc::SoftProofLut { size: 0, key: 1, rgba_f16: Vec::new(), rgb_f32: Vec::new() },
+            crate::icc::SoftProofLut { size: 1, key: 2, rgba_f16: vec![0; 4], rgb_f32: Vec::new() },
+            crate::icc::SoftProofLut {
+                size: max_dim.saturating_add(1),
+                key: 3,
+                rgba_f16: Vec::new(),
+                rgb_f32: Vec::new(),
+            },
+            crate::icc::SoftProofLut { size: u32::MAX, key: 4, rgba_f16: Vec::new(), rgb_f32: Vec::new() },
+            crate::icc::SoftProofLut { size: 2, key: 5, rgba_f16: vec![0; 31], rgb_f32: Vec::new() },
+            crate::icc::SoftProofLut { size: 2, key: 6, rgba_f16: vec![0; 33], rgb_f32: Vec::new() },
+        ];
+        for bad in &bad_cases {
+            assert!(
+                pool.ensure_proof_lut(&gpu, bad).is_err(),
+                "invalid proof LUT (size={}, len={}) must be rejected",
+                bad.size,
+                bad.rgba_f16.len()
+            );
+            assert!(pool.proof_tex.is_none(), "rejected LUT must leave proof_tex empty");
+        }
+
+        // Valid minimum 2^3 LUT succeeds and caches `(key, size)`.
+        let valid_lut = crate::icc::SoftProofLut {
+            size: 2,
+            key: 0xDEAD_BEEF,
+            rgba_f16: vec![0x3c00u16; 2 * 2 * 2 * 4],
+            rgb_f32: vec![[1.0, 1.0, 1.0]; 8],
+        };
+        pool.ensure_proof_lut(&gpu, &valid_lut)
+            .expect("valid 2^3 proof LUT must upload");
+        assert!(
+            pool.proof_tex
+                .as_ref()
+                .is_some_and(|c| c.key == valid_lut.key && c.size == valid_lut.size)
+        );
+
+        // Colliding key with invalid size must fail validation AND clear cache.
+        let colliding_bad = crate::icc::SoftProofLut {
+            size: 0,
+            key: valid_lut.key,
+            rgba_f16: Vec::new(),
+            rgb_f32: Vec::new(),
+        };
+        assert!(pool.ensure_proof_lut(&gpu, &colliding_bad).is_err());
+        assert!(pool.proof_tex.is_none(), "colliding-key invalid LUT must clear cached proof_tex");
+
+        // Re-populate, clear_proof_lut, and recover cleanly with the same key.
+        pool.ensure_proof_lut(&gpu, &valid_lut)
+            .expect("re-populate valid proof LUT");
+        assert!(pool.proof_tex.is_some());
+        pool.clear_proof_lut();
+        assert!(pool.proof_tex.is_none());
+        pool.ensure_proof_lut(&gpu, &valid_lut)
+            .expect("recover after clear_proof_lut with same key");
+        assert!(pool.proof_tex.is_some());
     }
 }

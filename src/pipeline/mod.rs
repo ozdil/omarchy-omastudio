@@ -42,6 +42,266 @@ pub fn resolve_recipe_lut(recipe: &Recipe) -> Option<lut::Lut3D> {
     }
 }
 
+#[inline]
+fn validate_buffer_dims(
+    width: u32,
+    height: u32,
+    channels: u32,
+    input_len: usize,
+) -> Option<(usize, usize, usize, usize, usize)> {
+    let w = width as usize;
+    let h = height as usize;
+    let ch = channels as usize;
+    if w == 0 || h == 0 || ch < 3 {
+        return None;
+    }
+    let num_pixels = w.checked_mul(h)?;
+    num_pixels.checked_mul(3)?;
+    let expected = num_pixels.checked_mul(ch)?;
+    if input_len < expected {
+        return None;
+    }
+    Some((w, h, ch, num_pixels, expected))
+}
+
+#[inline]
+fn split_column(width: u32, split_ratio: f32) -> usize {
+    let ratio = if split_ratio.is_finite() { split_ratio.clamp(0.0, 1.0) } else { 0.5 };
+    ((width as f32) * ratio) as usize
+}
+
+#[inline]
+fn finite_clamp(v: f32, default: f32, lo: f32, hi: f32) -> f32 {
+    if v.is_finite() { v.clamp(lo, hi) } else { default }
+}
+
+#[inline]
+fn safe_exp_factor(exposure: f32, baseline_exposure: f32) -> f32 {
+    let e = finite_clamp(exposure, 0.0, -5.0, 5.0);
+    let b = finite_clamp(baseline_exposure, 0.0, -6.0, 6.0);
+    2.0f32.powf(e + b)
+}
+
+fn shape_is_finite_for_gpu(shape: &layers::MaskShape) -> bool {
+    let in_unit = |v: f32| (0.0..=1.0).contains(&v);
+    let in_coord = |v: f32| (-1e6..=1e6).contains(&v);
+    match shape {
+        layers::MaskShape::LinearGradient { start_x, start_y, end_x, end_y } => {
+            [*start_x, *start_y, *end_x, *end_y].into_iter().all(in_coord)
+        }
+        layers::MaskShape::RadialGradient { center_x, center_y, radius_x, radius_y, feather } => {
+            [*center_x, *center_y, *radius_x, *radius_y, *feather].into_iter().all(in_coord)
+        }
+        layers::MaskShape::LumaRange { min_luma, max_luma, falloff } => {
+            [*min_luma, *max_luma, *falloff].into_iter().all(in_coord)
+        }
+        layers::MaskShape::ColorRange { r, g, b, range, feather } => {
+            [*r, *g, *b, *range, *feather].into_iter().all(in_unit)
+        }
+        layers::MaskShape::Bitmap { .. } | layers::MaskShape::Brush { .. } => true,
+    }
+}
+
+/// Returns `true` iff every scalar float read by GPU point/local/layer shaders is finite
+/// and within its valid range, so out-of-range/non-finite direct library recipes fall back
+/// cleanly to the sanitized CPU pipeline without producing NaN/Inf on GPU.
+fn recipe_scalars_safe_for_gpu(r: &Recipe) -> bool {
+    let in_100 = |v: f32| (-100.0..=100.0).contains(&v);
+    let in_0_100 = |v: f32| (0.0..=100.0).contains(&v);
+    let in_unit = |v: f32| (0.0..=1.0).contains(&v);
+    let in_sym1 = |v: f32| (-1.0..=1.0).contains(&v);
+    let in_sym2 = |v: f32| (-2.0..=2.0).contains(&v);
+
+    (1500.0..=50000.0).contains(&r.wb_temperature)
+        && (-150.0..=150.0).contains(&r.wb_tint)
+        && (-5.0..=5.0).contains(&r.exposure)
+        && (-6.0..=6.0).contains(&r.baseline_exposure)
+        && in_100(r.contrast)
+        && in_100(r.highlights)
+        && in_100(r.shadows)
+        && in_100(r.whites)
+        && in_100(r.blacks)
+        && in_100(r.texture)
+        && in_100(r.clarity)
+        && in_100(r.dehaze)
+        && in_100(r.vibrance)
+        && in_100(r.saturation)
+        && in_100(r.curve_highlights)
+        && in_100(r.curve_lights)
+        && in_100(r.curve_darks)
+        && in_100(r.curve_shadows)
+        && r.hsl_hue.iter().all(|&v| in_100(v))
+        && r.hsl_sat.iter().all(|&v| in_100(v))
+        && r.hsl_lum.iter().all(|&v| in_100(v))
+        && r.lift.iter().all(|&v| in_sym1(v))
+        && in_sym1(r.lift_luma)
+        && r.gamma.iter().all(|&v| in_sym1(v))
+        && in_sym1(r.gamma_luma)
+        && r.gain.iter().all(|&v| in_sym1(v))
+        && in_sym1(r.gain_luma)
+        && r.offset.iter().all(|&v| in_sym1(v))
+        && in_sym1(r.offset_luma)
+        && in_unit(r.contrast_pivot)
+        && in_100(r.color_boost)
+        && in_100(r.midtone_detail)
+        && in_unit(r.lut_intensity)
+        && in_0_100(r.sharpness)
+        && in_0_100(r.denoise_lum)
+        && in_0_100(r.denoise_col)
+        && in_100(r.vignette)
+        && in_100(r.lens_distortion)
+        && in_100(r.perspective_vertical)
+        && in_100(r.perspective_horizontal)
+        && (50.0..=150.0).contains(&r.perspective_scale)
+        && in_0_100(r.defringe)
+        && in_unit(r.film_sim_intensity)
+        && (0.0..=360.0).contains(&r.skin_target_hue)
+        && (0.0..=180.0).contains(&r.skin_hue_range)
+        && in_0_100(r.skin_uniformity_hue)
+        && in_0_100(r.skin_uniformity_sat)
+        && in_100(r.skin_amount_hue)
+        && in_100(r.skin_amount_sat)
+        && in_sym2(r.mixer_red_in_r)
+        && in_sym2(r.mixer_green_in_r)
+        && in_sym2(r.mixer_blue_in_r)
+        && in_sym2(r.mixer_red_in_g)
+        && in_sym2(r.mixer_green_in_g)
+        && in_sym2(r.mixer_blue_in_g)
+        && in_sym2(r.mixer_red_in_b)
+        && in_sym2(r.mixer_green_in_b)
+        && in_sym2(r.mixer_blue_in_b)
+        && in_0_100(r.grain_amount)
+        && (1.0..=3.0).contains(&r.grain_size)
+        && in_0_100(r.grain_roughness)
+        && in_0_100(r.color_chrome)
+        && in_0_100(r.color_chrome_blue)
+        && r.layers.len() <= layers::MAX_LAYERS
+        && r.layers.iter().all(|l| {
+            !l.enabled
+                || (in_unit(l.opacity)
+                    && (-5.0..=5.0).contains(&l.exposure)
+                    && in_100(l.contrast)
+                    && in_100(l.highlights)
+                    && in_100(l.shadows)
+                    && in_100(l.whites)
+                    && in_100(l.blacks)
+                    && in_100(l.saturation)
+                    && in_sym1(l.tint_r)
+                    && in_sym1(l.tint_g)
+                    && in_sym1(l.tint_b)
+                    && l.components.len() <= layers::MAX_MASK_COMPONENTS
+                    && shape_is_finite_for_gpu(&l.shape)
+                    && l.components.iter().all(|c| shape_is_finite_for_gpu(&c.shape)))
+        })
+}
+
+/// Builds a zero-allocation scalar-only sanitized copy of `r` (leaving all `String`/`Vec`/`Option`
+/// fields empty so `recipe.layers` and its `BrushCache` are never cloned or invalidated).
+fn sanitized_scalar_recipe(r: &Recipe) -> Recipe {
+    Recipe {
+        wb_temperature: finite_clamp(r.wb_temperature, 5500.0, 1500.0, 50000.0),
+        wb_tint: finite_clamp(r.wb_tint, 0.0, -150.0, 150.0),
+        exposure: finite_clamp(r.exposure, 0.0, -5.0, 5.0),
+        contrast: finite_clamp(r.contrast, 0.0, -100.0, 100.0),
+        highlights: finite_clamp(r.highlights, 0.0, -100.0, 100.0),
+        shadows: finite_clamp(r.shadows, 0.0, -100.0, 100.0),
+        whites: finite_clamp(r.whites, 0.0, -100.0, 100.0),
+        blacks: finite_clamp(r.blacks, 0.0, -100.0, 100.0),
+        highlight_reconstruct: r.highlight_reconstruct,
+        filmic_agx: r.filmic_agx,
+        texture: finite_clamp(r.texture, 0.0, -100.0, 100.0),
+        clarity: finite_clamp(r.clarity, 0.0, -100.0, 100.0),
+        dehaze: finite_clamp(r.dehaze, 0.0, -100.0, 100.0),
+        vibrance: finite_clamp(r.vibrance, 0.0, -100.0, 100.0),
+        saturation: finite_clamp(r.saturation, 0.0, -100.0, 100.0),
+        curve_highlights: finite_clamp(r.curve_highlights, 0.0, -100.0, 100.0),
+        curve_lights: finite_clamp(r.curve_lights, 0.0, -100.0, 100.0),
+        curve_darks: finite_clamp(r.curve_darks, 0.0, -100.0, 100.0),
+        curve_shadows: finite_clamp(r.curve_shadows, 0.0, -100.0, 100.0),
+        curve_points: Vec::new(),
+        curve_points_red: Vec::new(),
+        curve_points_green: Vec::new(),
+        curve_points_blue: Vec::new(),
+        hsl_hue: r.hsl_hue.map(|v| finite_clamp(v, 0.0, -100.0, 100.0)),
+        hsl_sat: r.hsl_sat.map(|v| finite_clamp(v, 0.0, -100.0, 100.0)),
+        hsl_lum: r.hsl_lum.map(|v| finite_clamp(v, 0.0, -100.0, 100.0)),
+        lift: r.lift.map(|v| finite_clamp(v, 0.0, -1.0, 1.0)),
+        lift_luma: finite_clamp(r.lift_luma, 0.0, -1.0, 1.0),
+        gamma: r.gamma.map(|v| finite_clamp(v, 0.0, -1.0, 1.0)),
+        gamma_luma: finite_clamp(r.gamma_luma, 0.0, -1.0, 1.0),
+        gain: r.gain.map(|v| finite_clamp(v, 0.0, -1.0, 1.0)),
+        gain_luma: finite_clamp(r.gain_luma, 0.0, -1.0, 1.0),
+        offset: r.offset.map(|v| finite_clamp(v, 0.0, -1.0, 1.0)),
+        offset_luma: finite_clamp(r.offset_luma, 0.0, -1.0, 1.0),
+        contrast_pivot: finite_clamp(r.contrast_pivot, 0.435, 0.0, 1.0),
+        color_boost: finite_clamp(r.color_boost, 0.0, -100.0, 100.0),
+        midtone_detail: finite_clamp(r.midtone_detail, 0.0, -100.0, 100.0),
+        lut_name: None,
+        lut_intensity: finite_clamp(r.lut_intensity, 1.0, 0.0, 1.0),
+        lut_path: None,
+        sharpness: finite_clamp(r.sharpness, 0.0, 0.0, 100.0),
+        denoise_lum: finite_clamp(r.denoise_lum, 0.0, 0.0, 100.0),
+        denoise_col: finite_clamp(r.denoise_col, 0.0, 0.0, 100.0),
+        vignette: finite_clamp(r.vignette, 0.0, -100.0, 100.0),
+        lens_distortion: finite_clamp(r.lens_distortion, 0.0, -100.0, 100.0),
+        perspective_vertical: finite_clamp(r.perspective_vertical, 0.0, -100.0, 100.0),
+        perspective_horizontal: finite_clamp(r.perspective_horizontal, 0.0, -100.0, 100.0),
+        perspective_scale: finite_clamp(r.perspective_scale, 100.0, 50.0, 150.0),
+        defringe: finite_clamp(r.defringe, 0.0, 0.0, 100.0),
+        rotation: finite_clamp(r.rotation, 0.0, -360.0, 360.0),
+        flip_h: r.flip_h,
+        flip_v: r.flip_v,
+        crop_x: finite_clamp(r.crop_x, 0.0, 0.0, 1.0),
+        crop_y: finite_clamp(r.crop_y, 0.0, 0.0, 1.0),
+        crop_w: finite_clamp(r.crop_w, 1.0, 0.0, 1.0),
+        crop_h: finite_clamp(r.crop_h, 1.0, 0.0, 1.0),
+        crop_aspect: String::new(),
+        preset_name: None,
+        rating: r.rating.min(5),
+        flag: String::new(),
+        color_space: String::new(),
+        gamut_compression: r.gamut_compression_active(),
+        aces_tonemap: r.aces_tonemap,
+        film_simulation: String::new(),
+        film_sim_intensity: finite_clamp(r.film_sim_intensity, 1.0, 0.0, 1.0),
+        skin_tone_enabled: r.skin_tone_enabled,
+        skin_target_hue: if r.skin_target_hue.is_finite() && r.skin_target_hue > 0.0 {
+            r.skin_target_hue.clamp(0.0, 360.0)
+        } else {
+            50.0
+        },
+        skin_hue_range: if r.skin_hue_range.is_finite() && r.skin_hue_range > 0.0 {
+            r.skin_hue_range.clamp(1.0, 180.0)
+        } else {
+            32.0
+        },
+        skin_uniformity_hue: finite_clamp(r.skin_uniformity_hue, 0.0, 0.0, 100.0),
+        skin_uniformity_sat: finite_clamp(r.skin_uniformity_sat, 0.0, 0.0, 100.0),
+        skin_amount_hue: finite_clamp(r.skin_amount_hue, 0.0, -100.0, 100.0),
+        skin_amount_sat: finite_clamp(r.skin_amount_sat, 0.0, -100.0, 100.0),
+        rgb_mixer_enabled: r.rgb_mixer_enabled,
+        rgb_mixer_monochrome: r.rgb_mixer_monochrome,
+        mixer_red_in_r: finite_clamp(r.mixer_red_in_r, 1.0, -2.0, 2.0),
+        mixer_green_in_r: finite_clamp(r.mixer_green_in_r, 0.0, -2.0, 2.0),
+        mixer_blue_in_r: finite_clamp(r.mixer_blue_in_r, 0.0, -2.0, 2.0),
+        mixer_red_in_g: finite_clamp(r.mixer_red_in_g, 0.0, -2.0, 2.0),
+        mixer_green_in_g: finite_clamp(r.mixer_green_in_g, 1.0, -2.0, 2.0),
+        mixer_blue_in_g: finite_clamp(r.mixer_blue_in_g, 0.0, -2.0, 2.0),
+        mixer_red_in_b: finite_clamp(r.mixer_red_in_b, 0.0, -2.0, 2.0),
+        mixer_green_in_b: finite_clamp(r.mixer_green_in_b, 0.0, -2.0, 2.0),
+        mixer_blue_in_b: finite_clamp(r.mixer_blue_in_b, 1.0, -2.0, 2.0),
+        grain_amount: finite_clamp(r.grain_amount, 0.0, 0.0, 100.0),
+        grain_size: finite_clamp(r.grain_size, 1.0, 1.0, 3.0),
+        grain_roughness: finite_clamp(r.grain_roughness, 50.0, 0.0, 100.0),
+        color_chrome: finite_clamp(r.color_chrome, 0.0, 0.0, 100.0),
+        color_chrome_blue: finite_clamp(r.color_chrome_blue, 0.0, 0.0, 100.0),
+        layers: Vec::new(),
+        retouch: Vec::new(),
+        snapshots: Vec::new(),
+        baseline_exposure: finite_clamp(r.baseline_exposure, 0.0, -6.0, 6.0),
+    }
+}
+
 /// Processes an 8-bit linear RGB buffer according to the given Recipe using parallel multi-threading
 pub fn process_buffer(
     input: &[u8],
@@ -50,16 +310,15 @@ pub fn process_buffer(
     channels: u32,
     recipe: &Recipe,
 ) -> (Vec<u8>, HistogramData) {
-    let ch = channels as usize;
-    let w = width as usize;
-    let h = height as usize;
-    let num_pixels = w * h;
+    let Some((w, h, ch, num_pixels, _)) = validate_buffer_dims(width, height, channels, input.len()) else {
+        return (Vec::new(), HistogramData::default());
+    };
 
     let (wb_r, wb_g, wb_b) = white_balance::kelvin_to_rgb_multipliers(
         recipe.wb_temperature,
         recipe.wb_tint,
     );
-    let exp_factor = 2.0f32.powf(recipe.exposure + recipe.baseline_exposure);
+    let exp_factor = safe_exp_factor(recipe.exposure, recipe.baseline_exposure);
     let ops = PointOps::new(recipe);
 
     // Intermediate float buffer for multi-stage 16-bit precision processing
@@ -121,7 +380,7 @@ pub fn process_buffer(
     neighbourhood_passes(&mut f32_buf, w, h, recipe, scale, true);
 
     // PASS 4: Photochemical Silver-Halide Film Grain
-    if recipe.grain_amount > 0.001 {
+    if recipe.grain_amount.is_finite() && recipe.grain_amount > 0.001 {
         film_grain::apply_film_grain_window(
             &mut f32_buf,
             width,
@@ -206,7 +465,8 @@ const ENCODE_TABLE_MIN_PIXELS: usize = 1 << 16;
 /// curve: tone, RGB mixer, skin tone, colour wheels, HSL, LUT, film simulation,
 /// Color Chrome and ACES gamut compression.
 pub struct PointOps<'a> {
-    recipe: &'a Recipe,
+    _marker: std::marker::PhantomData<&'a Recipe>,
+    recipe: Recipe,
     look_lut: Option<lut::Lut3D>,
     film_sim: film_sim::FilmSimulation,
     film_lut: Option<std::sync::Arc<lut::Lut3D>>,
@@ -217,13 +477,15 @@ pub struct PointOps<'a> {
 
 impl<'a> PointOps<'a> {
     pub fn new(recipe: &'a Recipe) -> Self {
+        let sanitized = sanitized_scalar_recipe(recipe);
         let film_sim = film_sim::FilmSimulation::from_id(&recipe.film_simulation);
         Self {
-            recipe,
+            _marker: std::marker::PhantomData,
+            color_chrome: sanitized.color_chrome > 0.0 || sanitized.color_chrome_blue > 0.0,
+            recipe: sanitized,
             look_lut: resolve_recipe_lut(recipe),
             film_sim,
             film_lut: film_sim::calibrated_lut(film_sim),
-            color_chrome: recipe.color_chrome > 0.0 || recipe.color_chrome_blue > 0.0,
             aces: recipe.gamut_compression_active(),
             curves: curves::Curves::from_recipe(recipe),
         }
@@ -239,7 +501,11 @@ impl<'a> PointOps<'a> {
     /// and pass `exp_factor = 1.0` via [`Self::apply`]).
     #[inline(always)]
     pub fn apply_with_exposure(&self, r: f32, g: f32, b: f32, exp_factor: f32) -> (f32, f32, f32) {
-        let recipe = self.recipe;
+        let r = if r.is_finite() { r } else { 0.0 };
+        let g = if g.is_finite() { g } else { 0.0 };
+        let b = if b.is_finite() { b } else { 0.0 };
+        let exp_factor = if exp_factor.is_finite() { exp_factor.clamp(0.0, 2048.0) } else { 1.0 };
+        let recipe = &self.recipe;
         // 1. Tone & Dynamic range
         let (r, g, b) = tone::apply_tone_pixel(r, g, b, recipe, exp_factor);
         let (r, g, b) = self.curves.apply(r, g, b);
@@ -268,7 +534,12 @@ impl<'a> PointOps<'a> {
             (r, g, b)
         };
         // 8. ACES gamut compression
-        if self.aces { aces::apply_gamut_compression_encoded(r, g, b) } else { (r, g, b) }
+        let (r, g, b) = if self.aces { aces::apply_gamut_compression_encoded(r, g, b) } else { (r, g, b) };
+        (
+            if r.is_finite() { r } else { 0.0 },
+            if g.is_finite() { g } else { 0.0 },
+            if b.is_finite() { b } else { 0.0 },
+        )
     }
 
     /// What the GPU version of these operations needs; `gain` is white balance times
@@ -366,15 +637,16 @@ pub fn try_process_preview_dmabuf(
     color_space: crate::preview_shm::ColorSpaceTag,
     proof_lut: Option<&crate::icc::SoftProofLut>,
 ) -> Option<crate::gpu::dmabuf::ExportedDmaBufFrame> {
-    let ch = channels as usize;
-    let w = width as usize;
-    let h = height as usize;
+    let (w, h, ch, _, _) = validate_buffer_dims(width, height, channels, input.len())?;
+    if !recipe_scalars_safe_for_gpu(recipe) {
+        return None;
+    }
     let retouched = retouch::apply(input, w, h, ch, &recipe.retouch);
     let (wb_r, wb_g, wb_b) = white_balance::kelvin_to_rgb_multipliers(
         recipe.wb_temperature,
         recipe.wb_tint,
     );
-    let exp_factor = 2.0f32.powf(recipe.exposure + recipe.baseline_exposure);
+    let exp_factor = safe_exp_factor(recipe.exposure, recipe.baseline_exposure);
     let ops = PointOps::new(recipe);
     let gain = [wb_r * exp_factor, wb_g * exp_factor, wb_b * exp_factor];
     let scale = frame_scale(w, h);
@@ -432,10 +704,9 @@ pub fn process_buffer_16_to_8_proof(
     shadow_mask: bool,
     proof_lut: Option<&crate::icc::SoftProofLut>,
 ) -> (Vec<u8>, HistogramData, bool) {
-    let ch = channels as usize;
-    let w = width as usize;
-    let h = height as usize;
-    let num_pixels = w * h;
+    let Some((w, h, ch, num_pixels, _)) = validate_buffer_dims(width, height, channels, input.len()) else {
+        return (Vec::new(), HistogramData::default(), false);
+    };
     let mut prof = Profile::start();
     let retouched = retouch::apply(input, w, h, ch, &recipe.retouch);
     prof.mark("retouch");
@@ -445,7 +716,7 @@ pub fn process_buffer_16_to_8_proof(
         recipe.wb_temperature,
         recipe.wb_tint,
     );
-    let exp_factor = 2.0f32.powf(recipe.exposure + recipe.baseline_exposure);
+    let exp_factor = safe_exp_factor(recipe.exposure, recipe.baseline_exposure);
 
     // PASS 1: Point Operations (White Balance, Exposure, Tone, Color Wheels, HSL Mixer, 3D LUT, Film Sim, ACES)
     let ops = PointOps::new(recipe);
@@ -455,30 +726,32 @@ pub fn process_buffer_16_to_8_proof(
     // frame).
     let gain = [wb_r * exp_factor, wb_g * exp_factor, wb_b * exp_factor];
     let scale = frame_scale(w, h);
-    let mut gpu_failed = false;
+    let mut gpu_failed = !recipe_scalars_safe_for_gpu(recipe);
     // The whole preview runs on the GPU when there is one worth using, and only the
     // 8-bit frame and the scope counts come back
-    match crate::gpu::local::run_display_checked_with_proof(
-        input,
-        w,
-        h,
-        ch,
-        recipe,
-        &ops.gpu_inputs(gain, transfer),
-        scale,
-        proof_lut,
-    ) {
-        crate::gpu::StageOutcome::Done((mut output, hist)) => {
-            prof.mark("gpu_display");
-            clipping_overlay(&mut output, ch, highlight_mask, shadow_mask);
-            prof.mark("overlay");
-            prof.finish(w, h);
-            return (output, hist, proof_lut.is_some());
+    if !gpu_failed {
+        match crate::gpu::local::run_display_checked_with_proof(
+            input,
+            w,
+            h,
+            ch,
+            recipe,
+            &ops.gpu_inputs(gain, transfer),
+            scale,
+            proof_lut,
+        ) {
+            crate::gpu::StageOutcome::Done((mut output, hist)) => {
+                prof.mark("gpu_display");
+                clipping_overlay(&mut output, ch, highlight_mask, shadow_mask);
+                prof.mark("overlay");
+                prof.finish(w, h);
+                return (output, hist, proof_lut.is_some());
+            }
+            crate::gpu::StageOutcome::Failed => {
+                gpu_failed = true;
+            }
+            crate::gpu::StageOutcome::Skipped => {}
         }
-        crate::gpu::StageOutcome::Failed => {
-            gpu_failed = true;
-        }
-        crate::gpu::StageOutcome::Skipped => {}
     }
     // The point stage's result can stay on the GPU for the masks, presence and
     // detail, which makes the GPU worth it for interactive previews too
@@ -593,7 +866,7 @@ pub fn process_buffer_16_to_8_proof(
 
     prof.mark("presence_detail");
     // PASS 4: Photochemical Silver-Halide Film Grain
-    if recipe.grain_amount > 0.001 {
+    if recipe.grain_amount.is_finite() && recipe.grain_amount > 0.001 {
         film_grain::apply_film_grain_window(
             &mut f32_buf,
             width,
@@ -691,9 +964,9 @@ pub const REFERENCE_EDGE: f32 = 3840.0;
 /// Visual clipping overlay: red for highlights (any channel >= 254), blue for shadows
 /// (every channel <= 1).
 pub fn clipping_overlay(output: &mut [u8], ch: usize, highlight_mask: bool, shadow_mask: bool) {
-    if highlight_mask || shadow_mask {
+    if (highlight_mask || shadow_mask) && ch >= 3 {
         output
-            .par_chunks_mut(ch)
+            .par_chunks_exact_mut(ch)
             .for_each(|px| {
                 let r = px[0];
                 let g = px[1];
@@ -715,12 +988,13 @@ pub fn clipping_overlay(output: &mut [u8], ch: usize, highlight_mask: bool, shad
 /// off (see [`crate::gpu::local`]) and `allow_gpu` is true, otherwise on the CPU, with
 /// the same result.
 fn neighbourhood_passes(buf: &mut [f32], w: usize, h: usize, recipe: &Recipe, scale: f32, allow_gpu: bool) {
-    if allow_gpu && crate::gpu::local::run(buf, w, h, recipe, scale) {
+    let clean = sanitized_scalar_recipe(recipe);
+    if allow_gpu && crate::gpu::local::run(buf, w, h, &clean, scale) {
         return;
     }
-    presence::apply_presence_scaled(buf, w, h, recipe.clarity, recipe.texture, recipe.dehaze, recipe.midtone_detail, scale);
-    detail::apply_detail_scaled(buf, w, h, recipe.sharpness, recipe.denoise_lum, recipe.denoise_col, scale);
-    detail::apply_defringe_buffer(buf, w, h, recipe.defringe, scale);
+    presence::apply_presence_scaled(buf, w, h, clean.clarity, clean.texture, clean.dehaze, clean.midtone_detail, scale);
+    detail::apply_detail_scaled(buf, w, h, clean.sharpness, clean.denoise_lum, clean.denoise_col, scale);
+    detail::apply_defringe_buffer(buf, w, h, clean.defringe, scale);
 }
 
 /// How much larger than [`REFERENCE_EDGE`] a `w` x `h` frame is.
@@ -730,7 +1004,7 @@ pub fn frame_scale(w: usize, h: usize) -> f32 {
 
 /// [`BAND_HALO`] for a frame `scale` times the reference size.
 pub fn band_halo(scale: f32) -> usize {
-    let s = scale.max(1.0);
+    let s = if scale.is_finite() { scale.clamp(1.0, 1024.0) } else { 1.0 };
     (16.0 * s).ceil() as usize + 2 * (2.0 * s).ceil() as usize + 4
 }
 /// Pre-distortion rows are kept as u16 covering 0..2, so values pushed above white by
@@ -768,10 +1042,9 @@ fn process_16_to_16_banded(
     transfer: Transfer,
     max_band_rows: usize,
 ) -> Vec<u16> {
-    let ch = channels as usize;
-    let w = width as usize;
-    let h = height as usize;
-    let num_pixels = w * h;
+    let Some((w, h, ch, num_pixels, _)) = validate_buffer_dims(width, height, channels, input.len()) else {
+        return Vec::new();
+    };
     let mut prof = Profile::start();
     let retouched = retouch::apply(input, w, h, ch, &recipe.retouch);
     let input = &*retouched;
@@ -779,11 +1052,17 @@ fn process_16_to_16_banded(
 
     let stage = PointStage::new(recipe, transfer);
     let lens = detail::Geometry::new(w, h, recipe);
+    let clean = sanitized_scalar_recipe(recipe);
+    let gpu_safe = recipe_scalars_safe_for_gpu(recipe);
     let scale = frame_scale(w, h);
-    let halo = crate::gpu::local::required_halo(recipe, scale);
-    let effective_max_rows = match crate::gpu::local::recommended_band_rows(w, h, recipe, scale) {
-        Some(gpu_rows) => max_band_rows.min(gpu_rows).max(1),
-        None => max_band_rows.max(1),
+    let halo = crate::gpu::local::required_halo(&clean, scale);
+    let effective_max_rows = if gpu_safe {
+        match crate::gpu::local::recommended_band_rows(w, h, &clean, scale) {
+            Some(gpu_rows) => max_band_rows.min(gpu_rows).max(1),
+            None => max_band_rows.max(1),
+        }
+    } else {
+        max_band_rows.max(1)
     };
 
     // Bands of equal height, so the last one is never a sliver
@@ -795,7 +1074,7 @@ fn process_16_to_16_banded(
     // With lens distortion the remap can read rows of any band, so the bands are
     // collected first and the remap, defringe and vignette run on the whole frame
     let mut pre = if lens.is_some() { vec![0u16; num_pixels * 3] } else { Vec::new() };
-    let mut gpu_failed = false;
+    let mut gpu_failed = !gpu_safe;
 
     for y0 in (0..h).step_by(band_rows) {
         let y1 = (y0 + band_rows).min(h);
@@ -852,17 +1131,20 @@ fn process_16_to_16_banded(
 /// [`PRE_DISTORTION_SCALE`]) resampled through `lens`, with vignette and 16-bit
 /// quantization, as RGB.
 fn remap_16_cpu(pre: &[u16], w: usize, h: usize, lens: &detail::Geometry, recipe: &Recipe) -> Vec<u16> {
-    if w == 0 || h == 0 {
+    let Some(expected) = w.checked_mul(h).and_then(|n| n.checked_mul(3)) else {
+        return Vec::new();
+    };
+    if w == 0 || h == 0 || pre.len() < expected {
         return Vec::new();
     }
-    let mut output = vec![0u16; w * h * 3];
+    let mut output = vec![0u16; expected];
     output.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
         for x in 0..w {
             let (sx, sy) = lens.source(x as f32, y as f32);
             let px = if sx >= 0.0 && sx <= (w - 1) as f32 && sy >= 0.0 && sy <= (h - 1) as f32 {
-                let (x0, y0) = (sx.floor() as usize, sy.floor() as usize);
+                let (x0, y0) = ((sx.floor() as usize).min(w - 1), (sy.floor() as usize).min(h - 1));
                 let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-                let (fx, fy) = (sx - x0 as f32, sy - y0 as f32);
+                let (fx, fy) = ((sx - x0 as f32).clamp(0.0, 1.0), (sy - y0 as f32).clamp(0.0, 1.0));
                 let at = |yy: usize, xx: usize, c: usize| pre[(yy * w + xx) * 3 + c] as f32 / PRE_DISTORTION_SCALE;
                 let sample = |c: usize| {
                     let top = at(y0, x0, c) * (1.0 - fx) + at(y0, x1, c) * fx;
@@ -900,7 +1182,7 @@ impl<'a> PointStage<'a> {
     fn new(recipe: &'a Recipe, transfer: Transfer) -> Self {
         Self {
             wb: white_balance::kelvin_to_rgb_multipliers(recipe.wb_temperature, recipe.wb_tint),
-            exp_factor: 2.0f32.powf(recipe.exposure + recipe.baseline_exposure),
+            exp_factor: safe_exp_factor(recipe.exposure, recipe.baseline_exposure),
             transfer,
             ops: PointOps::new(recipe),
         }
@@ -966,19 +1248,41 @@ pub fn render_region_8(
     transfer: Transfer,
 ) -> Vec<u8> {
     let (ox, oy, ow, oh) = out;
-    if w == 0 || h == 0 || ow == 0 || oh == 0 || window.frame_w == 0 || window.frame_h == 0 {
-        return vec![0u8; ow * oh * 3];
+    let Some(out_len) = ow.checked_mul(oh).and_then(|n| n.checked_mul(3)) else {
+        return Vec::new();
+    };
+    let Some(in_len) = w.checked_mul(h).and_then(|n| n.checked_mul(3)) else {
+        return Vec::new();
+    };
+    if w == 0
+        || h == 0
+        || ow == 0
+        || oh == 0
+        || window.frame_w == 0
+        || window.frame_h == 0
+        || input.len() < in_len
+    {
+        return Vec::new();
+    }
+    if ox.checked_add(ow).is_none_or(|end| end > window.frame_w)
+        || oy.checked_add(oh).is_none_or(|end| end > window.frame_h)
+    {
+        return Vec::new();
+    }
+    let mut output = Vec::new();
+    if output.try_reserve_exact(out_len).is_err() {
+        return Vec::new();
     }
     let stage = PointStage::new(recipe, transfer);
-    let mut gpu_failed = false;
+    let mut gpu_failed = !recipe_scalars_safe_for_gpu(recipe);
     let buf = process_band(input, w, 3, 0, h, window, recipe, &stage, &mut gpu_failed);
     let lens = detail::Geometry::new(window.frame_w, window.frame_h, recipe);
     let (fw, fh) = (window.frame_w as f32, window.frame_h as f32);
-    let mut output = vec![0u8; ow * oh * 3];
+    output.resize(out_len, 0u8);
     output.par_chunks_mut(ow * 3).enumerate().for_each(|(j, row)| {
-        let gy = oy + j;
+        let gy = oy.saturating_add(j);
         for i in 0..ow {
-            let gx = ox + i;
+            let gx = ox.saturating_add(i);
             let (sx, sy) = match &lens {
                 Some(l) => l.source(gx as f32, gy as f32),
                 None => (gx as f32, gy as f32),
@@ -987,9 +1291,9 @@ pub fn render_region_8(
                 // Source position inside this buffer; clamped at its edges
                 let lx = (sx - window.x0 as f32).clamp(0.0, (w - 1) as f32);
                 let ly = (sy - window.y0 as f32).clamp(0.0, (h - 1) as f32);
-                let (x0, y0) = (lx.floor() as usize, ly.floor() as usize);
+                let (x0, y0) = ((lx.floor() as usize).min(w - 1), (ly.floor() as usize).min(h - 1));
                 let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-                let (fx, fy) = (lx - x0 as f32, ly - y0 as f32);
+                let (fx, fy) = ((lx - x0 as f32).clamp(0.0, 1.0), (ly - y0 as f32).clamp(0.0, 1.0));
                 let at = |yy: usize, xx: usize, c: usize| buf[(yy * w + xx) * 3 + c];
                 let sample = |c: usize| {
                     let top = at(y0, x0, c) * (1.0 - fx) + at(y0, x1, c) * fx;
@@ -1000,8 +1304,16 @@ pub fn render_region_8(
             } else {
                 (0.0, 0.0, 0.0)
             };
-            let (r, g, b) =
-                detail::apply_vignette(px.0, px.1, px.2, gx as u32, gy as u32, window.frame_w as u32, window.frame_h as u32, recipe.vignette);
+            let (r, g, b) = detail::apply_vignette_usize(
+                px.0,
+                px.1,
+                px.2,
+                gx,
+                gy,
+                window.frame_w,
+                window.frame_h,
+                recipe.vignette,
+            );
             row[i * 3] = (r.clamp(0.0, 1.0) * 255.0) as u8;
             row[i * 3 + 1] = (g.clamp(0.0, 1.0) * 255.0) as u8;
             row[i * 3 + 2] = (b.clamp(0.0, 1.0) * 255.0) as u8;
@@ -1022,15 +1334,37 @@ pub fn render_region_f32_8(
     transfer: Transfer,
 ) -> Vec<u8> {
     let (ox, oy, ow, oh) = out;
-    if w == 0 || h == 0 || ow == 0 || oh == 0 || window.frame_w == 0 || window.frame_h == 0 || input.len() < w * h * 3 {
-        return vec![0u8; ow * oh * 3];
+    let Some(out_len) = ow.checked_mul(oh).and_then(|n| n.checked_mul(3)) else {
+        return Vec::new();
+    };
+    let Some(in_len) = w.checked_mul(h).and_then(|n| n.checked_mul(3)) else {
+        return Vec::new();
+    };
+    if w == 0
+        || h == 0
+        || ow == 0
+        || oh == 0
+        || window.frame_w == 0
+        || window.frame_h == 0
+        || input.len() < in_len
+    {
+        return Vec::new();
+    }
+    if ox.checked_add(ow).is_none_or(|end| end > window.frame_w)
+        || oy.checked_add(oh).is_none_or(|end| end > window.frame_h)
+    {
+        return Vec::new();
+    }
+    let mut output = Vec::new();
+    if output.try_reserve_exact(out_len).is_err() {
+        return Vec::new();
     }
     let (wb_r, wb_g, wb_b) = white_balance::kelvin_to_rgb_multipliers(recipe.wb_temperature, recipe.wb_tint);
-    let exp_factor = 2.0f32.powf(recipe.exposure + recipe.baseline_exposure);
+    let exp_factor = safe_exp_factor(recipe.exposure, recipe.baseline_exposure);
     let ops = PointOps::new(recipe);
     let (kr, kg, kb) = (wb_r * exp_factor, wb_g * exp_factor, wb_b * exp_factor);
 
-    let mut buf = vec![0.0f32; w * h * 3];
+    let mut buf = vec![0.0f32; in_len];
     buf.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
         let in_row = &input[y * w * 3..(y + 1) * w * 3];
         for x in 0..w {
@@ -1049,9 +1383,9 @@ pub fn render_region_f32_8(
         let inv_w = 1.0 / (window.frame_w as f32).max(1.0);
         let inv_h = 1.0 / (window.frame_h as f32).max(1.0);
         buf.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
-            let v = ((window.y0 + y) as f32 + 0.5) * inv_h;
+            let v = (window.y0.saturating_add(y) as f32 + 0.5) * inv_h;
             for x in 0..w {
-                let u = ((window.x0 + x) as f32 + 0.5) * inv_w;
+                let u = (window.x0.saturating_add(x) as f32 + 0.5) * inv_w;
                 let px = x * 3;
                 let (lr, lg, lb) = layers::apply_layers_pixel(row[px], row[px + 1], row[px + 2], &recipe.layers, u, v);
                 row[px] = lr.max(0.0);
@@ -1062,10 +1396,13 @@ pub fn render_region_f32_8(
     }
     let scale = frame_scale(window.frame_w, window.frame_h);
     neighbourhood_passes(&mut buf, w, h, recipe, scale, true);
-    if recipe.grain_amount > 0.001 {
+    if recipe.grain_amount.is_finite()
+        && recipe.grain_amount > 0.001
+        && let Ok(w_u32) = u32::try_from(w)
+    {
         film_grain::apply_film_grain_window(
             &mut buf,
-            w as u32,
+            w_u32,
             window.x0 as u32,
             window.y0 as u32,
             recipe.grain_amount,
@@ -1077,11 +1414,11 @@ pub fn render_region_f32_8(
 
     let lens = detail::Geometry::new(window.frame_w, window.frame_h, recipe);
     let (fw, fh) = (window.frame_w as f32, window.frame_h as f32);
-    let mut output = vec![0u8; ow * oh * 3];
+    output.resize(out_len, 0u8);
     output.par_chunks_mut(ow * 3).enumerate().for_each(|(j, row)| {
-        let gy = oy + j;
+        let gy = oy.saturating_add(j);
         for i in 0..ow {
-            let gx = ox + i;
+            let gx = ox.saturating_add(i);
             let (sx, sy) = match &lens {
                 Some(l) => l.source(gx as f32, gy as f32),
                 None => (gx as f32, gy as f32),
@@ -1089,9 +1426,9 @@ pub fn render_region_f32_8(
             let px = if sx >= 0.0 && sx <= fw - 1.0 && sy >= 0.0 && sy <= fh - 1.0 {
                 let lx = (sx - window.x0 as f32).clamp(0.0, (w - 1) as f32);
                 let ly = (sy - window.y0 as f32).clamp(0.0, (h - 1) as f32);
-                let (x0, y0) = (lx.floor() as usize, ly.floor() as usize);
+                let (x0, y0) = ((lx.floor() as usize).min(w - 1), (ly.floor() as usize).min(h - 1));
                 let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-                let (fx, fy) = (lx - x0 as f32, ly - y0 as f32);
+                let (fx, fy) = ((lx - x0 as f32).clamp(0.0, 1.0), (ly - y0 as f32).clamp(0.0, 1.0));
                 let at = |yy: usize, xx: usize, c: usize| buf[(yy * w + xx) * 3 + c];
                 let sample = |c: usize| {
                     let top = at(y0, x0, c) * (1.0 - fx) + at(y0, x1, c) * fx;
@@ -1102,14 +1439,14 @@ pub fn render_region_f32_8(
             } else {
                 (0.0, 0.0, 0.0)
             };
-            let (r, g, b) = detail::apply_vignette(
+            let (r, g, b) = detail::apply_vignette_usize(
                 px.0,
                 px.1,
                 px.2,
-                gx as u32,
-                gy as u32,
-                window.frame_w as u32,
-                window.frame_h as u32,
+                gx,
+                gy,
+                window.frame_w,
+                window.frame_h,
                 recipe.vignette,
             );
             row[i * 3] = (r.clamp(0.0, 1.0) * 255.0) as u8;
@@ -1123,8 +1460,13 @@ pub fn render_region_f32_8(
 /// The frame rectangle (x, y, width, height) [`render_region_8`] needs as input to
 /// render `out` of a `frame_w` x `frame_h` frame with `recipe`.
 pub fn region_source(out: (usize, usize, usize, usize), frame_w: usize, frame_h: usize, recipe: &Recipe) -> (usize, usize, usize, usize) {
+    if frame_w == 0 || frame_h == 0 {
+        return (0, 0, 0, 0);
+    }
     let (ox, oy, ow, oh) = out;
-    let (mut x0, mut y0, mut x1, mut y1) = (ox as f32, oy as f32, (ox + ow) as f32, (oy + oh) as f32);
+    let ox_end = ox.saturating_add(ow);
+    let oy_end = oy.saturating_add(oh);
+    let (mut x0, mut y0, mut x1, mut y1) = (ox as f32, oy as f32, ox_end as f32, oy_end as f32);
     if let Some(lens) = detail::Geometry::new(frame_w, frame_h, recipe) {
         // The distortion is radial and monotonic, so the border of the output maps to
         // the border of what it reads
@@ -1132,20 +1474,22 @@ pub fn region_source(out: (usize, usize, usize, usize), frame_w: usize, frame_h:
         for k in 0..=steps {
             let t = k as f32 / steps as f32;
             let (ex, ey) = (ox as f32 + t * ow as f32, oy as f32 + t * oh as f32);
-            for (x, y) in [(ex, oy as f32), (ex, (oy + oh) as f32), (ox as f32, ey), ((ox + ow) as f32, ey)] {
+            for (x, y) in [(ex, oy as f32), (ex, oy_end as f32), (ox as f32, ey), (ox_end as f32, ey)] {
                 let (sx, sy) = lens.source(x, y);
-                x0 = x0.min(sx);
-                y0 = y0.min(sy);
-                x1 = x1.max(sx);
-                y1 = y1.max(sy);
+                if sx.is_finite() && sy.is_finite() {
+                    x0 = x0.min(sx);
+                    y0 = y0.min(sy);
+                    x1 = x1.max(sx);
+                    y1 = y1.max(sy);
+                }
             }
         }
     }
     let halo = band_halo(frame_scale(frame_w, frame_h)) as f32 + 2.0;
-    let x0 = (x0 - halo).floor().clamp(0.0, frame_w as f32) as usize;
-    let y0 = (y0 - halo).floor().clamp(0.0, frame_h as f32) as usize;
-    let x1 = (x1 + halo).ceil().clamp(0.0, frame_w as f32) as usize;
-    let y1 = (y1 + halo).ceil().clamp(0.0, frame_h as f32) as usize;
+    let x0 = ((x0 - halo).floor().clamp(0.0, frame_w as f32) as usize).min(frame_w - 1);
+    let y0 = ((y0 - halo).floor().clamp(0.0, frame_h as f32) as usize).min(frame_h - 1);
+    let x1 = ((x1 + halo).ceil().clamp(0.0, frame_w as f32) as usize).min(frame_w);
+    let y1 = ((y1 + halo).ceil().clamp(0.0, frame_h as f32) as usize).min(frame_h);
     (x0, y0, x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1))
 }
 
@@ -1164,9 +1508,12 @@ fn process_band(
     stage: &PointStage<'_>,
     gpu_failed: &mut bool,
 ) -> Vec<f32> {
-    let rows = y1 - y0;
+    let rows = y1.saturating_sub(y0);
     let scale = frame_scale(window.frame_w, window.frame_h);
-    let frame = (window.x0, window.y0 + y0, window.frame_w, window.frame_h);
+    let frame = (window.x0, window.y0.saturating_add(y0), window.frame_w, window.frame_h);
+    if !recipe_scalars_safe_for_gpu(recipe) {
+        *gpu_failed = true;
+    }
     let (local_done, chained) = if *gpu_failed {
         (false, None)
     } else {
@@ -1212,9 +1559,9 @@ fn process_band(
         let inv_w = 1.0 / (window.frame_w as f32).max(1.0);
         let inv_h = 1.0 / (window.frame_h as f32).max(1.0);
         buf.par_chunks_mut(w * 3).enumerate().for_each(|(i, row)| {
-            let v = ((window.y0 + y0 + i) as f32 + 0.5) * inv_h;
+            let v = (window.y0.saturating_add(y0).saturating_add(i) as f32 + 0.5) * inv_h;
             for x in 0..w {
-                let u = ((window.x0 + x) as f32 + 0.5) * inv_w;
+                let u = (window.x0.saturating_add(x) as f32 + 0.5) * inv_w;
                 let px = x * 3;
                 let (lr, lg, lb) =
                     layers::apply_layers_pixel(row[px], row[px + 1], row[px + 2], &recipe.layers, u, v);
@@ -1228,12 +1575,15 @@ fn process_band(
     if !local_done {
         neighbourhood_passes(&mut buf, w, rows, recipe, scale, !*gpu_failed);
     }
-    if recipe.grain_amount > 0.001 {
+    if recipe.grain_amount.is_finite()
+        && recipe.grain_amount > 0.001
+        && let Ok(w_u32) = u32::try_from(w)
+    {
         film_grain::apply_film_grain_window(
             &mut buf,
-            w as u32,
+            w_u32,
             window.x0 as u32,
-            (window.y0 + y0) as u32,
+            window.y0.saturating_add(y0) as u32,
             recipe.grain_amount,
             recipe.grain_size,
             recipe.grain_roughness,
@@ -1252,12 +1602,16 @@ pub fn process_split_comparison(
     recipe: &Recipe,
     split_ratio: f32,
 ) -> (Vec<u8>, HistogramData) {
+    let Some((w, _h, ch, _, expected)) = validate_buffer_dims(width, height, channels, input.len()) else {
+        return (Vec::new(), HistogramData::default());
+    };
     let (processed, hist) = process_buffer(input, width, height, channels, recipe);
-    let ch = channels as usize;
-    let w = width as usize;
-    let split_x = ((width as f32) * split_ratio.clamp(0.0, 1.0)) as usize;
+    if processed.len() < expected {
+        return (Vec::new(), hist);
+    }
+    let split_x = split_column(width, split_ratio);
 
-    let mut output = vec![0u8; input.len()];
+    let mut output = vec![0u8; expected];
     output
         .par_chunks_mut(w * ch)
         .enumerate()
@@ -1270,7 +1624,7 @@ pub fn process_split_comparison(
                 if x < split_x {
                     // BEFORE
                     row[px..px + ch].copy_from_slice(&orig_row[px..px + ch]);
-                } else if x == split_x || x == split_x + 1 {
+                } else if x == split_x || x == split_x.saturating_add(1) {
                     // Split dividing white line
                     row[px] = 255;
                     row[px + 1] = 255;
@@ -1312,19 +1666,23 @@ pub fn process_split_comparison_16_to_8_ex(
     highlight_mask: bool,
     shadow_mask: bool,
 ) -> (Vec<u8>, HistogramData) {
+    let Some((w, _h, ch, _, expected)) = validate_buffer_dims(width, height, channels, input.len()) else {
+        return (Vec::new(), HistogramData::default());
+    };
     let (processed, hist) = process_buffer_16_to_8_ex(input, width, height, channels, recipe, transfer, highlight_mask, shadow_mask);
-    let ch = channels as usize;
-    let w = width as usize;
-    let split_x = ((width as f32) * split_ratio.clamp(0.0, 1.0)) as usize;
+    if processed.len() < expected {
+        return (Vec::new(), hist);
+    }
+    let split_x = split_column(width, split_ratio);
 
-    let base_exp = 2.0f32.powf(recipe.baseline_exposure);
+    let base_exp = safe_exp_factor(0.0, recipe.baseline_exposure);
     // The source is linear light; BEFORE gets the same baseline exposure and display
     // curve the AFTER path applies, so a neutral recipe looks identical on both halves.
     let before_lut: Vec<u8> = (0u32..=65535u32)
         .map(|v| (transfer.encode((v as f32 / 65535.0) * base_exp).clamp(0.0, 1.0) * 255.0) as u8)
         .collect();
 
-    let mut output = vec![0u8; (width as usize) * (height as usize) * ch];
+    let mut output = vec![0u8; expected];
     output
         .par_chunks_mut(w * ch)
         .enumerate()
@@ -1342,7 +1700,7 @@ pub fn process_split_comparison_16_to_8_ex(
                     if ch == 4 {
                         row[px + 3] = (orig_row[px + 3] >> 8) as u8;
                     }
-                } else if x == split_x || x == split_x + 1 {
+                } else if x == split_x || x == split_x.saturating_add(1) {
                     // White split separator line
                     row[px] = 255;
                     row[px + 1] = 255;
@@ -1371,19 +1729,15 @@ pub fn render_f32_to_f32(
     recipe: &Recipe,
     transfer: Transfer,
 ) -> Vec<f32> {
-    let ch = channels as usize;
-    let w = width as usize;
-    let h = height as usize;
-    let num_pixels = w * h;
-    if w == 0 || h == 0 || ch < 3 || input.len() < num_pixels * ch {
+    let Some((w, h, ch, num_pixels, _)) = validate_buffer_dims(width, height, channels, input.len()) else {
         return Vec::new();
-    }
+    };
 
     let (wb_r, wb_g, wb_b) = white_balance::kelvin_to_rgb_multipliers(
         recipe.wb_temperature,
         recipe.wb_tint,
     );
-    let exp_factor = 2.0f32.powf(recipe.exposure + recipe.baseline_exposure);
+    let exp_factor = safe_exp_factor(recipe.exposure, recipe.baseline_exposure);
     let ops = PointOps::new(recipe);
     let kr = wb_r * exp_factor;
     let kg = wb_g * exp_factor;
@@ -1437,7 +1791,7 @@ pub fn render_f32_to_f32(
     let scale = frame_scale(w, h);
     neighbourhood_passes(&mut f32_buf, w, h, recipe, scale, true);
 
-    if recipe.grain_amount > 0.001 {
+    if recipe.grain_amount.is_finite() && recipe.grain_amount > 0.001 {
         film_grain::apply_film_grain_window(
             &mut f32_buf,
             width,
@@ -1454,7 +1808,7 @@ pub fn render_f32_to_f32(
         f32_buf = detail::apply_geometry(&f32_buf, w, h, 3, &geometry);
     }
 
-    if recipe.vignette.abs() >= 0.01 {
+    if recipe.vignette.is_finite() && recipe.vignette.abs() >= 0.01 {
         f32_buf
             .par_chunks_mut(w * 3)
             .enumerate()
@@ -1508,29 +1862,31 @@ pub fn render_16_to_f32(
     recipe: &Recipe,
     transfer: Transfer,
 ) -> Vec<f32> {
-    let ch = channels as usize;
-    let w = width as usize;
-    let h = height as usize;
-    let num_pixels = w * h;
-    if w == 0 || h == 0 || ch < 3 || input.len() < num_pixels * ch {
+    let Some((w, h, ch, num_pixels, _)) = validate_buffer_dims(width, height, channels, input.len()) else {
         return Vec::new();
-    }
+    };
 
     let retouched = retouch::apply(input, w, h, ch, &recipe.retouch);
     let input = &*retouched;
     let stage = PointStage::new(recipe, transfer);
     let lens = detail::Geometry::new(w, h, recipe);
+    let clean = sanitized_scalar_recipe(recipe);
+    let gpu_safe = recipe_scalars_safe_for_gpu(recipe);
     let scale = frame_scale(w, h);
-    let halo = crate::gpu::local::required_halo(recipe, scale);
-    let effective_max_rows = match crate::gpu::local::recommended_band_rows(w, h, recipe, scale) {
-        Some(gpu_rows) => BAND_ROWS.min(gpu_rows).max(1),
-        None => BAND_ROWS,
+    let halo = crate::gpu::local::required_halo(&clean, scale);
+    let effective_max_rows = if gpu_safe {
+        match crate::gpu::local::recommended_band_rows(w, h, &clean, scale) {
+            Some(gpu_rows) => BAND_ROWS.min(gpu_rows).max(1),
+            None => BAND_ROWS,
+        }
+    } else {
+        BAND_ROWS
     };
     let bands = h.div_ceil(effective_max_rows).max(1);
     let band_rows = h.div_ceil(bands).max(1);
 
     let mut out = vec![0.0f32; num_pixels * 3];
-    let mut gpu_failed = false;
+    let mut gpu_failed = !gpu_safe;
     for y0 in (0..h).step_by(band_rows) {
         let y1 = (y0 + band_rows).min(h);
         let (by0, by1) = (y0.saturating_sub(halo), (y1 + halo).min(h));
@@ -1542,7 +1898,7 @@ pub fn render_16_to_f32(
     if let Some(lens) = lens {
         out = detail::apply_geometry(&out, w, h, 3, &lens);
     }
-    if recipe.vignette.abs() >= 0.01 {
+    if recipe.vignette.is_finite() && recipe.vignette.abs() >= 0.01 {
         out.par_chunks_mut(w * 3).enumerate().for_each(|(y_idx, row)| {
             let y = y_idx as u32;
             for x in 0..w {
@@ -1579,8 +1935,9 @@ pub fn process_buffer_f32_to_8_proof(
     shadow_mask: bool,
     proof_lut: Option<&crate::icc::SoftProofLut>,
 ) -> (Vec<u8>, HistogramData) {
-    let w = width as usize;
-    let h = height as usize;
+    let Some((w, h, _, _, _)) = validate_buffer_dims(width, height, channels, input.len()) else {
+        return (Vec::new(), HistogramData::default());
+    };
     let f32_buf = render_f32_to_f32(input, width, height, channels, recipe, transfer);
     let mut output: Vec<u8> = f32_buf
         .into_par_iter()
@@ -1618,6 +1975,10 @@ pub fn process_split_comparison_f32_to_8_ex(
     highlight_mask: bool,
     shadow_mask: bool,
 ) -> (Vec<u8>, HistogramData) {
+    let Some((w, _h, ch, num_pixels, _)) = validate_buffer_dims(width, height, channels, input.len()) else {
+        return (Vec::new(), HistogramData::default());
+    };
+    let out_len = num_pixels * 3;
     let (processed, hist) = process_buffer_f32_to_8_proof(
         input,
         width,
@@ -1629,12 +1990,13 @@ pub fn process_split_comparison_f32_to_8_ex(
         shadow_mask,
         None,
     );
-    let ch = channels as usize;
-    let w = width as usize;
-    let split_x = ((width as f32) * split_ratio.clamp(0.0, 1.0)) as usize;
-    let base_exp = 2.0f32.powf(recipe.baseline_exposure);
+    if processed.len() < out_len {
+        return (Vec::new(), hist);
+    }
+    let split_x = split_column(width, split_ratio);
+    let base_exp = safe_exp_factor(0.0, recipe.baseline_exposure);
 
-    let mut output = vec![0u8; w * height as usize * 3];
+    let mut output = vec![0u8; out_len];
     output
         .par_chunks_mut(w * 3)
         .enumerate()
@@ -1648,7 +2010,7 @@ pub fn process_split_comparison_f32_to_8_ex(
                     row[dst] = (transfer.encode(orig_row[src].max(0.0) * base_exp).clamp(0.0, 1.0) * 255.0) as u8;
                     row[dst + 1] = (transfer.encode(orig_row[src + 1].max(0.0) * base_exp).clamp(0.0, 1.0) * 255.0) as u8;
                     row[dst + 2] = (transfer.encode(orig_row[src + 2].max(0.0) * base_exp).clamp(0.0, 1.0) * 255.0) as u8;
-                } else if x == split_x || x == split_x + 1 {
+                } else if x == split_x || x == split_x.saturating_add(1) {
                     row[dst] = 255;
                     row[dst + 1] = 255;
                     row[dst + 2] = 255;
@@ -1856,6 +2218,336 @@ mod tests {
                 before_px,
                 after_px
             );
+        }
+    }
+
+    #[test]
+    fn public_apis_guard_invalid_dims_channels_overflow_and_short_buffers() {
+        let recipe = Recipe::default();
+        let t = Transfer::srgb();
+        let bad_cases: &[(u32, u32, u32)] = &[
+            (0, 4, 3),
+            (4, 0, 3),
+            (4, 4, 0),
+            (4, 4, 1),
+            (4, 4, 2),
+            (u32::MAX, u32::MAX, 3),
+            (16, 16, 3), // short buffer below
+        ];
+        let short_u8 = [128u8; 6];
+        let short_u16 = [32768u16; 6];
+        let short_f32 = [0.5f32; 6];
+
+        for &(w, h, ch) in bad_cases {
+            assert!(process_buffer(&short_u8, w, h, ch, &recipe).0.is_empty());
+            assert!(process_buffer_16_to_8(&short_u16, w, h, ch, &recipe).0.is_empty());
+            assert!(process_buffer_16_to_8_ex(&short_u16, w, h, ch, &recipe, t, true, true).0.is_empty());
+            assert!(process_buffer_16_to_8_proof(&short_u16, w, h, ch, &recipe, t, false, false, None).0.is_empty());
+            assert!(try_process_preview_dmabuf(
+                &short_u16,
+                w,
+                h,
+                ch,
+                &recipe,
+                t,
+                crate::preview_shm::ColorSpaceTag::Srgb,
+                None
+            ).is_none());
+            assert!(process_buffer_16_to_16(&short_u16, w, h, ch, &recipe).0.is_empty());
+            assert!(process_buffer_16_to_16_ex(&short_u16, w, h, ch, &recipe, t).0.is_empty());
+            assert!(render_16(&short_u16, w, h, ch, &recipe, t).is_empty());
+            assert!(render_f32_to_f32(&short_f32, w, h, ch, &recipe, t).is_empty());
+            assert!(render_f32_to_16(&short_f32, w, h, ch, &recipe, t).is_empty());
+            assert!(render_16_to_f32(&short_u16, w, h, ch, &recipe, t).is_empty());
+            assert!(process_buffer_f32_to_8(&short_f32, w, h, ch, &recipe).0.is_empty());
+            assert!(process_buffer_f32_to_8_proof(&short_f32, w, h, ch, &recipe, t, true, true, None).0.is_empty());
+            assert!(process_split_comparison(&short_u8, w, h, ch, &recipe, f32::NAN).0.is_empty());
+            assert!(process_split_comparison_16_to_8(&short_u16, w, h, ch, &recipe, f32::NAN).0.is_empty());
+            assert!(process_split_comparison_16_to_8_ex(&short_u16, w, h, ch, &recipe, t, f32::NAN, false, false).0.is_empty());
+            assert!(process_split_comparison_f32_to_8_ex(&short_f32, w, h, ch, &recipe, t, f32::NAN, false, false).0.is_empty());
+        }
+
+        // Oversized input with trailing bytes + NaN split_ratio must not panic in process_split_comparison.
+        let oversized_u8 = vec![100u8; 4 * 4 * 3 + 7];
+        let (split_out, _) = process_split_comparison(&oversized_u8, 4, 4, 3, &recipe, f32::NAN);
+        assert_eq!(split_out.len(), 4 * 4 * 3);
+
+        // render_region_8 / render_region_f32_8 / region_source overflow, OOM, and short-input guards.
+        assert!(render_region_8(&short_u16, 4, 4, Window::whole(4, 4), (0, 0, 2, 2), &recipe, t).is_empty());
+        assert!(render_region_8(&short_u16, 4, 4, Window::whole(4, 4), (0, 0, usize::MAX, 2), &recipe, t).is_empty());
+        assert!(render_region_f32_8(&short_f32, 4, 4, Window::whole(4, 4), (0, 0, 2, 2), &recipe, t).is_empty());
+        assert!(render_region_f32_8(&short_f32, 4, 4, Window::whole(4, 4), (0, 0, usize::MAX, 2), &recipe, t).is_empty());
+        // Invalid/empty input with huge output rect must return empty immediately (no 30 GB OOM).
+        assert!(render_region_8(&[], 0, 0, Window::whole(0, 0), (0, 0, 1_000_000_000, 10), &recipe, t).is_empty());
+        assert!(render_region_f32_8(&[], 0, 0, Window::whole(0, 0), (0, 0, 1_000_000_000, 10), &recipe, t).is_empty());
+
+        // Defect 4D: valid 4x4 input + out-of-frame `out` (and spoofed huge Window failing try_reserve_exact)
+        // must return empty immediately without OOM abort.
+        let valid_u16 = [10000u16; 4 * 4 * 3];
+        let valid_f32 = [0.5f32; 4 * 4 * 3];
+        for bad_out in [
+            (0, 0, 1_000_000_000, 10),
+            (2, 2, 3, 3),
+            (usize::MAX, 0, 1, 1),
+            (0, usize::MAX, 1, 1),
+        ] {
+            assert!(render_region_8(&valid_u16, 4, 4, Window::whole(4, 4), bad_out, &recipe, t).is_empty());
+            assert!(render_region_f32_8(&valid_f32, 4, 4, Window::whole(4, 4), bad_out, &recipe, t).is_empty());
+        }
+        let spoofed_window = Window {
+            x0: 0,
+            y0: 0,
+            frame_w: 1_000_000_000,
+            frame_h: 1_000_000,
+        };
+        assert!(render_region_8(&valid_u16, 4, 4, spoofed_window, (0, 0, 1_000_000_000, 1_000_000), &recipe, t).is_empty());
+        assert!(render_region_f32_8(&valid_f32, 4, 4, spoofed_window, (0, 0, 1_000_000_000, 1_000_000), &recipe, t).is_empty());
+
+        // region_source with usize::MAX + perspective must not overflow and must satisfy sx + sw <= frame_w.
+        assert_eq!(region_source((usize::MAX, usize::MAX, 10, 10), 0, 0, &recipe), (0, 0, 0, 0));
+        let persp_recipe = Recipe { perspective_vertical: 10.0, ..Default::default() };
+        let (rsx, rsy, rsw, rsh) = region_source((0, 0, 10, 10), usize::MAX, usize::MAX, &persp_recipe);
+        assert!(rsw >= 1 && rsx.checked_add(rsw).is_some());
+        assert!(rsh >= 1 && rsy.checked_add(rsh).is_some());
+        let (rx2, ry2, rw2, rh2) = region_source((16_777_210, 16_777_210, 10, 10), 16_777_220, 16_777_220, &persp_recipe);
+        assert!(rx2 + rw2 <= 16_777_220 && ry2 + rh2 <= 16_777_220);
+
+        // render_region_8 / render_region_f32_8 with huge Window (u32::MAX origin & 1<<32 frame)
+        // plus perspective, film grain, and vignette must complete cleanly with exact 2x2x3 output.
+        let extreme_window = Window {
+            x0: u32::MAX as usize,
+            y0: u32::MAX as usize,
+            frame_w: 1usize << 32,
+            frame_h: 1usize << 32,
+        };
+        let combined_recipe = Recipe {
+            perspective_vertical: 10.0,
+            grain_amount: 50.0,
+            vignette: -40.0,
+            ..Default::default()
+        };
+        let reg_u16 = vec![10000u16; 4 * 4 * 3];
+        let reg_f32 = vec![0.25f32; 4 * 4 * 3];
+        assert_eq!(render_region_8(&reg_u16, 4, 4, extreme_window, (0, 0, 2, 2), &combined_recipe, t).len(), 12);
+        assert_eq!(render_region_f32_8(&reg_f32, 4, 4, extreme_window, (0, 0, 2, 2), &combined_recipe, t).len(), 12);
+
+        // clipping_overlay with ch < 3 and non-multiple trailing bytes must not panic.
+        let mut buf5 = vec![255u8; 5];
+        clipping_overlay(&mut buf5, 0, true, true);
+        clipping_overlay(&mut buf5, 2, true, true);
+        clipping_overlay(&mut buf5, 3, true, true);
+        assert_eq!(&buf5[..3], &[255, 0, 0]);
+        assert_eq!(&buf5[3..], &[255, 255]);
+
+        // band_halo with non-finite scales must not overflow.
+        assert!(band_halo(f32::INFINITY) > 0);
+        assert_eq!(band_halo(f32::NAN), band_halo(1.0));
+    }
+
+    #[test]
+    fn render_f32_and_16_to_f32_stay_finite_on_non_finite_and_extreme_recipes() {
+        let (w, h) = (16usize, 16usize);
+        let sdr_f32: Vec<f32> = (0..w * h * 3)
+            .map(|i| 0.1 + ((i * 41 + 17) % 100) as f32 / 99.0 * 0.7)
+            .collect();
+        let hdr_f32: Vec<f32> = (0..w * h * 3)
+            .map(|i| 0.5 + ((i * 59 + 11) % 100) as f32 / 99.0 * 120.0)
+            .collect();
+        let img_u16: Vec<u16> = (0..w * h * 3)
+            .map(|i| 2000 + (((i * 67 + 23) % 200) as u16) * 280)
+            .collect();
+        let img_u8: Vec<u8> = (0..w * h * 3)
+            .map(|i| 20 + ((i * 31 + 13) % 210) as u8)
+            .collect();
+        let t = Transfer::srgb();
+
+        let bad_vals = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e38, -1e38, f32::MAX];
+        for &v in &bad_vals {
+            let single_field_recipes = [
+                Recipe { clarity: v, ..Recipe::default() },
+                Recipe { texture: v, ..Recipe::default() },
+                Recipe { dehaze: v, ..Recipe::default() },
+                Recipe { midtone_detail: v, ..Recipe::default() },
+                Recipe { sharpness: v, ..Recipe::default() },
+                Recipe { denoise_lum: v, ..Recipe::default() },
+                Recipe { denoise_col: v, ..Recipe::default() },
+                Recipe { vignette: v, ..Recipe::default() },
+                Recipe { exposure: v, ..Recipe::default() },
+                Recipe { baseline_exposure: v, ..Recipe::default() },
+                Recipe { contrast: v, contrast_pivot: v, ..Recipe::default() },
+                Recipe { highlights: v, shadows: v, whites: v, blacks: v, ..Recipe::default() },
+                Recipe { saturation: v, vibrance: v, color_boost: v, ..Recipe::default() },
+                Recipe { lift: [v; 3], gamma: [v; 3], gain: [v; 3], offset: [v; 3], lift_luma: v, gamma_luma: v, gain_luma: v, offset_luma: v, ..Recipe::default() },
+                Recipe { hsl_hue: [v; 8], hsl_sat: [v; 8], hsl_lum: [v; 8], ..Recipe::default() },
+                Recipe { skin_tone_enabled: true, skin_target_hue: v, skin_hue_range: v, skin_uniformity_hue: v, skin_uniformity_sat: v, skin_amount_hue: v, skin_amount_sat: v, ..Recipe::default() },
+                Recipe { rgb_mixer_enabled: true, mixer_red_in_r: v, mixer_green_in_r: v, mixer_blue_in_r: v, mixer_red_in_g: v, mixer_green_in_g: v, mixer_blue_in_g: v, mixer_red_in_b: v, mixer_green_in_b: v, mixer_blue_in_b: v, ..Recipe::default() },
+                Recipe { film_simulation: "fuji_classic_chrome".into(), film_sim_intensity: v, color_chrome: v, color_chrome_blue: 50.0, ..Recipe::default() },
+                // Combined hostile recipe with every scalar set to `v`.
+                Recipe {
+                    wb_temperature: v,
+                    wb_tint: v,
+                    exposure: v,
+                    baseline_exposure: v,
+                    contrast: v,
+                    contrast_pivot: v,
+                    highlights: v,
+                    shadows: v,
+                    whites: v,
+                    blacks: v,
+                    texture: v,
+                    clarity: v,
+                    dehaze: v,
+                    midtone_detail: v,
+                    vibrance: v,
+                    saturation: v,
+                    color_boost: v,
+                    curve_highlights: v,
+                    curve_lights: v,
+                    curve_darks: v,
+                    curve_shadows: v,
+                    hsl_hue: [v; 8],
+                    hsl_sat: [v; 8],
+                    hsl_lum: [v; 8],
+                    lift: [v; 3],
+                    lift_luma: v,
+                    gamma: [v; 3],
+                    gamma_luma: v,
+                    gain: [v; 3],
+                    gain_luma: v,
+                    offset: [v; 3],
+                    offset_luma: v,
+                    sharpness: v,
+                    denoise_lum: v,
+                    denoise_col: v,
+                    vignette: v,
+                    lens_distortion: v,
+                    perspective_vertical: v,
+                    perspective_horizontal: v,
+                    perspective_scale: v,
+                    defringe: v,
+                    grain_amount: v,
+                    grain_size: v,
+                    grain_roughness: v,
+                    film_simulation: "fuji_velvia".into(),
+                    film_sim_intensity: v,
+                    color_chrome: v,
+                    color_chrome_blue: v,
+                    skin_tone_enabled: true,
+                    skin_target_hue: v,
+                    skin_hue_range: v,
+                    skin_uniformity_hue: v,
+                    skin_uniformity_sat: v,
+                    skin_amount_hue: v,
+                    skin_amount_sat: v,
+                    rgb_mixer_enabled: true,
+                    mixer_red_in_r: v,
+                    mixer_green_in_r: v,
+                    mixer_blue_in_r: v,
+                    mixer_red_in_g: v,
+                    mixer_green_in_g: v,
+                    mixer_blue_in_g: v,
+                    mixer_red_in_b: v,
+                    mixer_green_in_b: v,
+                    mixer_blue_in_b: v,
+                    ..Recipe::default()
+                },
+            ];
+
+            for (idx, r) in single_field_recipes.iter().enumerate() {
+                assert!(!recipe_scalars_safe_for_gpu(r), "hostile recipe #{idx} (val={v}) must not pass GPU scalar gate");
+                let out_sdr = render_f32_to_f32(&sdr_f32, w as u32, h as u32, 3, r, t);
+                assert_eq!(out_sdr.len(), w * h * 3);
+                assert!(
+                    out_sdr.iter().all(|x| x.is_finite()),
+                    "render_f32_to_f32 (SDR) produced non-finite float for recipe #{idx} val={v}"
+                );
+                let out_hdr = render_f32_to_f32(&hdr_f32, w as u32, h as u32, 3, r, t);
+                assert_eq!(out_hdr.len(), w * h * 3);
+                assert!(
+                    out_hdr.iter().all(|x| x.is_finite()),
+                    "render_f32_to_f32 (HDR) produced non-finite float for recipe #{idx} val={v}"
+                );
+                let out_16 = render_16_to_f32(&img_u16, w as u32, h as u32, 3, r, t);
+                assert_eq!(out_16.len(), w * h * 3);
+                assert!(
+                    out_16.iter().all(|x| x.is_finite()),
+                    "render_16_to_f32 produced non-finite float for recipe #{idx} val={v}"
+                );
+            }
+
+            // Combined recipe through 8-bit & region renderers too.
+            let combined = single_field_recipes.last().unwrap();
+            assert_eq!(process_buffer(&img_u8, w as u32, h as u32, 3, combined).0.len(), w * h * 3);
+            assert_eq!(process_buffer_16_to_8(&img_u16, w as u32, h as u32, 3, combined).0.len(), w * h * 3);
+            assert_eq!(render_region_8(&img_u16, w, h, Window::whole(w, h), (0, 0, w, h), combined, t).len(), w * h * 3);
+            assert_eq!(render_region_f32_8(&sdr_f32, w, h, Window::whole(w, h), (0, 0, w, h), combined, t).len(), w * h * 3);
+        }
+    }
+
+    #[test]
+    fn hostile_layer_shapes_rejected_from_gpu_and_stay_finite_on_cpu() {
+        let hostile_shapes = [
+            layers::MaskShape::ColorRange { r: 1e20, g: 0.0, b: 0.0, range: 0.2, feather: 0.5 },
+            layers::MaskShape::ColorRange { r: 0.5, g: -0.01, b: 0.5, range: 0.2, feather: 0.5 },
+            layers::MaskShape::ColorRange { r: 0.5, g: 0.5, b: 1.01, range: 0.2, feather: 0.5 },
+            layers::MaskShape::ColorRange { r: 0.5, g: 0.5, b: 0.5, range: 1.5, feather: 0.5 },
+            layers::MaskShape::ColorRange { r: 0.5, g: 0.5, b: 0.5, range: 0.2, feather: f32::NAN },
+            layers::MaskShape::LinearGradient { start_x: -1e38, start_y: 0.0, end_x: 1e38, end_y: 0.0 },
+            layers::MaskShape::LinearGradient { start_x: 0.0, start_y: 2e6, end_x: 1.0, end_y: 0.0 },
+            layers::MaskShape::RadialGradient { center_x: 1e7, center_y: 0.5, radius_x: 0.3, radius_y: 0.3, feather: 0.5 },
+            layers::MaskShape::LumaRange { min_luma: -2e6, max_luma: 1.0, falloff: 0.1 },
+        ];
+        let (w, h) = (16usize, 16usize);
+        let img_f32 = vec![0.4f32; w * h * 3];
+        let img_u16 = vec![24_000u16; w * h * 3];
+        let t = Transfer::srgb();
+
+        for (idx, shape) in hostile_shapes.into_iter().enumerate() {
+            assert!(
+                !shape_is_finite_for_gpu(&shape),
+                "hostile shape #{idx} must fail shape_is_finite_for_gpu"
+            );
+            let recipe = Recipe {
+                layers: vec![layers::AdjustmentLayer {
+                    enabled: true,
+                    opacity: 1.0,
+                    exposure: 1.0,
+                    shape,
+                    ..layers::AdjustmentLayer::default()
+                }],
+                ..Recipe::default()
+            };
+            assert!(
+                !recipe_scalars_safe_for_gpu(&recipe),
+                "hostile layer shape #{idx} must reject GPU offload"
+            );
+            let out_f32 = render_f32_to_f32(&img_f32, w as u32, h as u32, 3, &recipe, t);
+            assert_eq!(out_f32.len(), w * h * 3);
+            assert!(out_f32.iter().all(|v| v.is_finite()), "CPU f32 render non-finite for shape #{idx}");
+            let (out_u8, _) = process_buffer_16_to_8(&img_u16, w as u32, h as u32, 3, &recipe);
+            assert_eq!(out_u8.len(), w * h * 3);
+        }
+
+        // Valid shapes remain eligible for GPU offload.
+        let valid_shapes = [
+            layers::MaskShape::ColorRange { r: 0.6, g: 0.4, b: 0.2, range: 0.25, feather: 0.5 },
+            layers::MaskShape::LinearGradient { start_x: 0.0, start_y: 0.0, end_x: 1.0, end_y: 1.0 },
+            layers::MaskShape::RadialGradient { center_x: 0.5, center_y: 0.5, radius_x: 0.3, radius_y: 0.2, feather: 0.5 },
+            layers::MaskShape::LumaRange { min_luma: 0.1, max_luma: 0.8, falloff: 0.1 },
+        ];
+        for (idx, shape) in valid_shapes.into_iter().enumerate() {
+            assert!(shape_is_finite_for_gpu(&shape), "valid shape #{idx} must pass shape_is_finite_for_gpu");
+            let recipe = Recipe {
+                layers: vec![layers::AdjustmentLayer {
+                    enabled: true,
+                    opacity: 1.0,
+                    exposure: 0.5,
+                    shape,
+                    ..layers::AdjustmentLayer::default()
+                }],
+                ..Recipe::default()
+            };
+            assert!(recipe_scalars_safe_for_gpu(&recipe), "valid shape #{idx} must remain GPU-eligible");
         }
     }
 }

@@ -254,13 +254,13 @@ pub fn required_halo(recipe: &Recipe, scale: f32) -> usize {
     }
 
     let defringe_r = if recipe.defringe > 0.01 {
-        1 + scaled_radius(2, scale)
+        1usize.saturating_add(scaled_radius(2, scale))
     } else {
         0
     };
 
-    let total = presence_r + detail_r + defringe_r;
-    if total == 0 { 0 } else { total + 2 }
+    let total = presence_r.saturating_add(detail_r).saturating_add(defringe_r);
+    if total == 0 { 0 } else { total.saturating_add(2) }
 }
 
 /// Frame-clamped `(halo, max_blur_radius)` matching the exact blur radii dispatched by [`plan`].
@@ -310,13 +310,13 @@ fn effective_halo_and_blur(recipe: &Recipe, scale: f32, frame_w: usize, frame_h:
     let defringe_r = if recipe.defringe > 0.01 && frame_w >= 3 && frame_h >= 3 {
         let r = clamp_r(2);
         max_blur = max_blur.max(r);
-        1 + r
+        1usize.saturating_add(r)
     } else {
         0
     };
 
-    let total = presence_r + detail_r + defringe_r;
-    let halo = if total == 0 { 0 } else { total + 2 };
+    let total = presence_r.saturating_add(detail_r).saturating_add(defringe_r);
+    let halo = if total == 0 { 0 } else { total.saturating_add(2) };
     (halo, max_blur)
 }
 
@@ -354,6 +354,7 @@ fn compute_strip_plan(
         return Err("empty frame".to_string());
     }
     let wu = u32::try_from(w).map_err(|_| format!("{w}x{h} exceeds GPU dimensions"))?;
+    let _hu = u32::try_from(h).map_err(|_| format!("{w}x{h} exceeds GPU dimensions"))?;
     if wu.div_ceil(16) > max_groups || wu.div_ceil(64) > max_groups || wu.div_ceil(CHUNK).div_ceil(64) > max_groups {
         return Err(format!("{w}x{h} needs more horizontal workgroups than the GPU allows"));
     }
@@ -374,14 +375,19 @@ fn compute_strip_plan(
             band_rows: h,
         });
     }
-    let min_for_halo = halo.saturating_mul(2).saturating_add(MIN_INNER_ROWS);
+    let Some(two_halo) = halo.checked_mul(2) else {
+        return Err(format!("{w}x{h} exceeds the GPU's strip limits (halo={halo})"));
+    };
+    let Some(min_for_halo) = two_halo.checked_add(MIN_INNER_ROWS) else {
+        return Err(format!("{w}x{h} exceeds the GPU's strip limits (halo={halo})"));
+    };
     let min_for_blur = max_blur_r.saturating_mul(2).saturating_add(1);
     if max_strip_rows < min_for_halo || max_strip_rows < min_for_blur {
         return Err(format!(
             "{w}x{h} exceeds the GPU's strip limits (max_strip_rows={max_strip_rows}, halo={halo}, blur_r={max_blur_r})"
         ));
     }
-    let inner_rows = max_strip_rows - halo * 2;
+    let inner_rows = max_strip_rows - two_halo;
     let bands = h.div_ceil(inner_rows).max(1);
     let band_rows = h.div_ceil(bands).max(1);
     Ok(StripPlan {
@@ -397,6 +403,9 @@ fn compute_strip_plan(
 /// band fits inside a single GPU strip on the active adapter (including 128 MiB
 /// binding adapters on 100-150 MP frames). Returns `None` when no GPU is used.
 pub fn recommended_band_rows(w: usize, h: usize, recipe: &Recipe, scale: f32) -> Option<usize> {
+    if w == 0 || h == 0 {
+        return None;
+    }
     let gpu = super::acquire().filter(|g| super::stages_worthwhile(g))?;
     let (halo, max_blur_r) = effective_halo_and_blur(recipe, scale, w, h);
     let limit = gpu_strip_limit(&gpu);
@@ -527,9 +536,9 @@ fn build_display_strips(
         let mut fits = true;
         let mut worst_src_h = 0usize;
         for out_y0 in (0..h).step_by(band_rows) {
-            let out_y1 = (out_y0 + band_rows).min(h);
+            let out_y1 = out_y0.saturating_add(band_rows).min(h);
             let (sy0, sy1) = match geometry {
-                None => (out_y0.saturating_sub(halo), (out_y1 + halo).min(h)),
+                None => (out_y0.saturating_sub(halo), out_y1.saturating_add(halo).min(h)),
                 Some(geom) => {
                     let mut y_min = f32::INFINITY;
                     let mut y_max = f32::NEG_INFINITY;
@@ -552,7 +561,7 @@ fn build_display_strips(
                     if !y_min.is_finite() || !y_max.is_finite() || y_max < 0.0 || y_min > (h - 1) as f32 {
                         (0, 1)
                     } else {
-                        let pad = (halo + 2) as f32;
+                        let pad = halo.saturating_add(2) as f32;
                         let sy0 = (y_min - pad).floor().clamp(0.0, (h - 1) as f32) as usize;
                         let sy1 = (y_max + pad).ceil().clamp((sy0 + 1) as f32, h as f32) as usize;
                         (sy0, sy1)
@@ -676,7 +685,7 @@ fn display_steps_for_strip(
     }
     if ch == 3 {
         let groups = ((frame_w * valid_rows * 3).div_ceil(4) as u32).div_ceil(256);
-        let gx = groups.min(32768);
+        let gx = groups.clamp(1, 32768);
         let params = words(&[wu, valid_hu, gx * 256]);
         steps.push(Step { entry: entry("pack3"), params, groups: (gx, groups.div_ceil(gx)) });
     }
@@ -688,7 +697,7 @@ struct ProofPass {
     pipeline: wgpu::ComputePipeline,
     params: wgpu::Buffer,
     sampler: wgpu::Sampler,
-    cached_lut: std::sync::Mutex<Option<(u64, wgpu::Texture, wgpu::TextureView)>>,
+    cached_lut: std::sync::Mutex<Option<super::CachedProofLut>>,
 }
 
 impl ProofPass {
@@ -771,6 +780,10 @@ impl ProofPass {
         }
     }
 
+    fn clear(&self) {
+        *self.cached_lut.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     fn encode(
         &self,
         enc: &mut wgpu::CommandEncoder,
@@ -780,41 +793,29 @@ impl ProofPass {
         h: u32,
         lut: &crate::icc::SoftProofLut,
     ) -> Result<(), String> {
+        let bytes_per_row = match super::validate_proof_lut(gpu, lut) {
+            Ok(bpr) => bpr,
+            Err(e) => {
+                self.clear();
+                return Err(e);
+            }
+        };
         let mut guard = self.cached_lut.lock().map_err(|_| "GPU proof LUT lock poisoned")?;
-        if !guard.as_ref().is_some_and(|(k, _, _)| *k == lut.key) {
-            let n = lut.size;
-            let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("local proof 33^3 3d"),
-                size: wgpu::Extent3d {
-                    width: n,
-                    height: n,
-                    depth_or_array_layers: n,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D3,
-                format: wgpu::TextureFormat::Rgba16Float,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            gpu.queue.write_texture(
-                tex.as_image_copy(),
-                as_bytes(&lut.rgba_f16),
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(n * 8),
-                    rows_per_image: Some(n),
-                },
-                wgpu::Extent3d {
-                    width: n,
-                    height: n,
-                    depth_or_array_layers: n,
-                },
-            );
-            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-            *guard = Some((lut.key, tex, view));
+        if !guard.as_ref().is_some_and(|c| c.key == lut.key && c.size == lut.size) {
+            // Drop previous 3D LUT texture before allocating replacement to relieve VRAM pressure
+            // and guarantee an upload error leaves the cache empty (never poisoned) (`O-15`).
+            *guard = None;
+            let uploaded = super::upload_proof_lut_unchecked(
+                gpu,
+                "local proof 33^3 3d",
+                lut.key,
+                lut.size,
+                bytes_per_row,
+                &lut.rgba_f16,
+            )?;
+            *guard = Some(uploaded);
         }
-        let (_, _, proof_view) = guard.as_ref().expect("proof 3d lut texture");
+        let proof_view = &guard.as_ref().expect("proof 3d lut texture").view;
         gpu.queue.write_buffer(&self.params, 0, as_bytes(&[w, h, lut.size, 0u32]));
         let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("local proof_px8 bg"),
@@ -867,9 +868,10 @@ struct ComputeBuffers {
     layers: wgpu::Buffer,
     /// Constant 768-float luma lookup table in uniform memory (uploaded once per pool allocation).
     luma_terms: wgpu::Buffer,
-    /// Minimal 4-byte placeholders bound to display slots when `Out::F32` runs alone.
+    /// Minimal 4-byte placeholders bound to display slots when `Out::F32` runs alone
+    /// (`dummy_out8` is also reused for DMA-BUF / 4-channel `Out::Display` where `pack3` is unused).
     _dummy_px8: wgpu::Buffer,
-    _dummy_out8: wgpu::Buffer,
+    dummy_out8: wgpu::Buffer,
     _dummy_hist: wgpu::Buffer,
     /// Allocated lazily only for `Out::F32` readbacks (`rgb_size`, 12 B/px).
     staging_f32: Option<wgpu::Buffer>,
@@ -878,16 +880,16 @@ struct ComputeBuffers {
     bind_compute: wgpu::BindGroup,
 }
 
-/// Display-only buffers (`Out::Display`), keeping `staging_display` at 4 B/px (`w*h*4`)
-/// instead of 12 B/px and avoiding display allocations during `Out::F32` exports.
+/// Display-only buffers (`Out::Display` and DMA-BUF scope accumulation).
+/// `out8` (3 B/px, only for 3-channel `pack3`) and `staging_display` (4 B/px, only for host
+/// `Out::Display` readback) are allocated lazily so zero-copy DMA-BUF previews keep VRAM lean (`O-16`).
 struct DisplayBuffers {
     pixel_cap: u64,
-    hist_size: u64,
     px8: wgpu::Buffer,
-    out8: wgpu::Buffer,
+    out8: Option<wgpu::Buffer>,
     hist: wgpu::Buffer,
     staging_hist: wgpu::Buffer,
-    staging_display: wgpu::Buffer,
+    staging_display: Option<wgpu::Buffer>,
     bind_display: wgpu::BindGroup,
 }
 
@@ -993,7 +995,7 @@ impl ComputeBuffers {
             layers,
             luma_terms,
             _dummy_px8: dummy_px8,
-            _dummy_out8: dummy_out8,
+            dummy_out8,
             _dummy_hist: dummy_hist,
             staging_f32: None,
             timestamps,
@@ -1024,39 +1026,104 @@ impl ComputeBuffers {
 }
 
 impl DisplayBuffers {
-    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, compute: &ComputeBuffers, pixel_cap: u64) -> Self {
-        let px8_bytes = pixel_cap.saturating_mul(4);
-        let out8_bytes = pixel_cap.saturating_mul(3).next_multiple_of(4);
-        let px8 = create_buf(device, "local px8", px8_bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
-        let out8 = create_buf(device, "local out8", out8_bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
-        let hist_size = (crate::pipeline::histogram::SCOPE_WORDS * 4) as u64;
-        let hist = create_buf(device, "local hist", hist_size, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST);
-        let staging_hist = create_buf(device, "local staging hist", hist_size, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
-        // Sized for at most 4 bytes/pixel (RGBA8), never 12 bytes/pixel (RGB f32)
-        let staging_display = create_buf(device, "local staging display", px8_bytes, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
-        let bind_display = create_bind_group(
+    fn build_bind_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        compute: &ComputeBuffers,
+        px8: &wgpu::Buffer,
+        out8: &wgpu::Buffer,
+        hist: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        create_bind_group(
             device,
             layout,
             "local display",
             &compute.params,
             &compute.rgb,
             &compute.planes,
-            &px8,
-            &out8,
-            &hist,
+            px8,
+            out8,
+            hist,
             &compute.layers,
             &compute.luma_terms,
-        );
-        Self { pixel_cap, hist_size, px8, out8, hist, staging_hist, staging_display, bind_display }
+        )
+    }
+
+    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, compute: &ComputeBuffers, pixel_cap: u64) -> Self {
+        let px8_bytes = pixel_cap.saturating_mul(4);
+        let px8 = create_buf(device, "local px8", px8_bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let hist_size = (crate::pipeline::histogram::SCOPE_WORDS * 4) as u64;
+        let hist = create_buf(device, "local hist", hist_size, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST);
+        let staging_hist = create_buf(device, "local staging hist", hist_size, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let bind_display = Self::build_bind_group(device, layout, compute, &px8, &compute.dummy_out8, &hist);
+        Self {
+            pixel_cap,
+            px8,
+            out8: None,
+            hist,
+            staging_hist,
+            staging_display: None,
+            bind_display,
+        }
+    }
+
+    /// Lazily allocates 3 B/px `out8` and rebinds binding 4 (only needed for `Out::Display { ch: 3 }`).
+    fn ensure_out8(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        compute: &ComputeBuffers,
+    ) -> &wgpu::Buffer {
+        if self.out8.is_none() {
+            let out8_bytes = self.pixel_cap.saturating_mul(3).next_multiple_of(4);
+            let out8 = create_buf(
+                device,
+                "local out8",
+                out8_bytes,
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            );
+            self.bind_display = Self::build_bind_group(device, layout, compute, &self.px8, &out8, &self.hist);
+            self.out8 = Some(out8);
+        }
+        self.out8.as_ref().expect("out8")
+    }
+
+    /// Lazily allocates 4 B/px host readback staging buffer (only needed for `Out::Display`).
+    fn ensure_staging_display(&mut self, device: &wgpu::Device) -> &wgpu::Buffer {
+        let px8_bytes = self.pixel_cap.saturating_mul(4);
+        self.staging_display.get_or_insert_with(|| {
+            create_buf(
+                device,
+                "local staging display",
+                px8_bytes,
+                wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            )
+        })
+    }
+
+    /// Drops host pixel readback buffers (`staging_display` and `out8`) when running zero-copy DMA-BUF,
+    /// rebuilding `bind_display` against `compute.dummy_out8` ONLY if `out8` was allocated
+    /// (zero bind-group churn across consecutive 60 Hz DMA-BUF frames) (`O-16`).
+    fn drop_host_readback(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        compute: &ComputeBuffers,
+    ) {
+        self.staging_display = None;
+        if self.out8.take().is_some() {
+            self.bind_display =
+                Self::build_bind_group(device, layout, compute, &self.px8, &compute.dummy_out8, &self.hist);
+        }
     }
 
     fn total_bytes(&self) -> u64 {
-        let px8_bytes = self.pixel_cap.saturating_mul(4);
-        let out8_bytes = self.pixel_cap.saturating_mul(3).next_multiple_of(4);
-        px8_bytes
-            .saturating_add(out8_bytes)
-            .saturating_add(px8_bytes)
-            .saturating_add(self.hist_size.saturating_mul(2))
+        self.px8
+            .size()
+            .saturating_add(self.out8.as_ref().map_or(0, wgpu::Buffer::size))
+            .saturating_add(self.staging_display.as_ref().map_or(0, wgpu::Buffer::size))
+            .saturating_add(self.hist.size())
+            .saturating_add(self.staging_hist.size())
     }
 }
 
@@ -1209,7 +1276,19 @@ fn pipeline(gpu: &Gpu) -> Result<&Pipeline, String> {
 /// Runs presence, detail and defringe on `buf` in place, distinguishing intentional skips
 /// from runtime GPU failures for per-frame circuit breaking.
 pub fn run_checked(buf: &mut [f32], w: usize, h: usize, recipe: &Recipe, scale: f32) -> super::StageOutcome<()> {
-    if w * h < super::point_ops::MIN_PIXELS {
+    if w == 0 || h == 0 {
+        return super::StageOutcome::Skipped;
+    }
+    let Some(pixels) = w.checked_mul(h) else {
+        return super::StageOutcome::Skipped;
+    };
+    if pixels < super::point_ops::MIN_PIXELS {
+        return super::StageOutcome::Skipped;
+    }
+    let Some(needed) = pixels.checked_mul(3) else {
+        return super::StageOutcome::Skipped;
+    };
+    if buf.len() < needed {
         return super::StageOutcome::Skipped;
     }
     let Some(gpu) = super::acquire().filter(|g| super::stages_worthwhile(g)) else {
@@ -1244,7 +1323,10 @@ fn run_on_with_limit(
     scale: f32,
     limit: u64,
 ) -> Result<(), String> {
-    if w == 0 || h == 0 || buf.len() < w * h * 3 {
+    let Some(needed) = w.checked_mul(h).and_then(|v| v.checked_mul(3)) else {
+        return Err("unsupported buffer".to_string());
+    };
+    if w == 0 || h == 0 || buf.len() < needed {
         return Err("unsupported buffer".to_string());
     }
     let probe = plan(w, h, w, h, recipe, scale);
@@ -1264,16 +1346,16 @@ fn run_on_with_limit(
             steps: probe,
             src: BandSrc::InPlaceF32,
         }];
-        return execute_bands(gpu, w, bands, &[], Out::F32(&mut buf[..w * h * 3]), limit);
+        return execute_bands(gpu, w, bands, &[], Out::F32(&mut buf[..needed]), limit);
     }
     // Multi-band path keeps `buf` untouched until every band succeeds, preserving
     // the fallback contract on mid-frame GPU failure.
-    let src_frame = &buf[..w * h * 3];
+    let src_frame = &buf[..needed];
     let mut bands = Vec::with_capacity(strip_plan.bands);
     for out_y0 in (0..h).step_by(strip_plan.band_rows) {
-        let out_y1 = (out_y0 + strip_plan.band_rows).min(h);
+        let out_y1 = out_y0.saturating_add(strip_plan.band_rows).min(h);
         let sy0 = out_y0.saturating_sub(strip_plan.halo);
-        let sy1 = (out_y1 + strip_plan.halo).min(h);
+        let sy1 = out_y1.saturating_add(strip_plan.halo).min(h);
         let strip_h = sy1 - sy0;
         bands.push(BandJob {
             strip_h,
@@ -1284,9 +1366,9 @@ fn run_on_with_limit(
             src: BandSrc::HostF32(&src_frame[sy0 * w * 3..sy1 * w * 3]),
         });
     }
-    let mut dst = vec![0.0f32; w * h * 3];
+    let mut dst = vec![0.0f32; needed];
     execute_bands(gpu, w, bands, &[], Out::F32(&mut dst), limit)?;
-    buf[..w * h * 3].copy_from_slice(&dst);
+    buf[..needed].copy_from_slice(&dst);
     Ok(())
 }
 
@@ -1305,7 +1387,20 @@ pub fn run_chained_checked(
     scale: f32,
     frame: (usize, usize, usize, usize),
 ) -> super::StageOutcome<Vec<f32>> {
-    if (y1 - y0) * w < super::point_ops::MIN_PIXELS {
+    if w == 0 || y1 <= y0 || !(3..=4).contains(&ch) {
+        return super::StageOutcome::Skipped;
+    }
+    let rows = y1 - y0;
+    let Some(pixels) = rows.checked_mul(w) else {
+        return super::StageOutcome::Skipped;
+    };
+    if pixels < super::point_ops::MIN_PIXELS {
+        return super::StageOutcome::Skipped;
+    }
+    let Some(needed) = y1.checked_mul(w).and_then(|v| v.checked_mul(ch)) else {
+        return super::StageOutcome::Skipped;
+    };
+    if input.len() < needed || pixels.checked_mul(3).is_none() {
         return super::StageOutcome::Skipped;
     }
     let Some(gpu) = super::acquire().filter(|g| super::stages_worthwhile(g)) else {
@@ -1376,7 +1471,13 @@ fn chained_on_with_limit(
     limit: u64,
 ) -> Result<Option<Vec<f32>>, String> {
     let h = y1.saturating_sub(y0);
-    if w == 0 || h == 0 || !(3..=4).contains(&ch) || input.len() < y1 * w * ch {
+    let Some(needed) = y1.checked_mul(w).and_then(|v| v.checked_mul(ch)) else {
+        return Err("unsupported buffer".to_string());
+    };
+    let Some(out_len) = w.checked_mul(h).and_then(|v| v.checked_mul(3)) else {
+        return Err("unsupported buffer".to_string());
+    };
+    if w == 0 || h == 0 || !(3..=4).contains(&ch) || input.len() < needed {
         return Err("unsupported buffer".to_string());
     }
     let (lay, has_layers) = match layer_step(w, h, frame, recipe)? {
@@ -1391,7 +1492,7 @@ fn chained_on_with_limit(
     let (halo, max_blur_r) = effective_halo_and_blur(recipe, scale, w, h);
     let strip_plan = compute_strip_plan(w, h, halo, max_blur_r, limit, gpu.limits.max_compute_workgroups_per_dimension)?;
     let _job = gpu.lock_job(crate::pipeline::interactive());
-    let mut out = vec![0.0f32; w * h * 3];
+    let mut out = vec![0.0f32; out_len];
     let bands = if strip_plan.is_single_band() {
         let mut steps = Vec::with_capacity(probe.len() + usize::from(has_layers));
         if has_layers {
@@ -1409,13 +1510,13 @@ fn chained_on_with_limit(
     } else {
         let mut bands = Vec::with_capacity(strip_plan.bands);
         for out_y0 in (0..h).step_by(strip_plan.band_rows) {
-            let out_y1 = (out_y0 + strip_plan.band_rows).min(h);
+            let out_y1 = out_y0.saturating_add(strip_plan.band_rows).min(h);
             let sy0 = out_y0.saturating_sub(strip_plan.halo);
-            let sy1 = (out_y1 + strip_plan.halo).min(h);
+            let sy1 = out_y1.saturating_add(strip_plan.halo).min(h);
             let strip_h = sy1 - sy0;
             let mut steps = Vec::new();
             if has_layers {
-                steps.push(layer_dispatch(w, strip_h, (frame.0, frame.1 + sy0, frame.2, frame.3)));
+                steps.push(layer_dispatch(w, strip_h, (frame.0, frame.1.saturating_add(sy0), frame.2, frame.3)));
             }
             steps.extend(plan(w, strip_h, w, h, recipe, scale));
             bands.push(BandJob {
@@ -1468,7 +1569,19 @@ pub fn run_display_checked_with_proof(
     scale: f32,
     proof_lut: Option<&crate::icc::SoftProofLut>,
 ) -> super::StageOutcome<(Vec<u8>, crate::pipeline::histogram::HistogramData)> {
-    if w * h < super::point_ops::MIN_PIXELS {
+    if w == 0 || h == 0 || !(3..=4).contains(&ch) {
+        return super::StageOutcome::Skipped;
+    }
+    let Some(pixels) = w.checked_mul(h) else {
+        return super::StageOutcome::Skipped;
+    };
+    if pixels < super::point_ops::MIN_PIXELS {
+        return super::StageOutcome::Skipped;
+    }
+    let Some(needed) = pixels.checked_mul(ch) else {
+        return super::StageOutcome::Skipped;
+    };
+    if input.len() < needed {
         return super::StageOutcome::Skipped;
     }
     let Some(gpu) = super::acquire().filter(|g| super::stages_worthwhile(g)) else {
@@ -1565,7 +1678,13 @@ fn display_on_with_options(
     combine_scopes_override: Option<bool>,
     proof_lut: Option<&crate::icc::SoftProofLut>,
 ) -> Result<(Vec<u8>, crate::pipeline::histogram::HistogramData), String> {
-    if w == 0 || h == 0 || !(3..=4).contains(&ch) || input.len() < w * h * ch {
+    let Some(num_pixels) = w.checked_mul(h) else {
+        return Err("unsupported buffer".to_string());
+    };
+    let Some(needed) = num_pixels.checked_mul(ch) else {
+        return Err("unsupported buffer".to_string());
+    };
+    if w == 0 || h == 0 || !(3..=4).contains(&ch) || input.len() < needed {
         return Err("unsupported buffer".to_string());
     }
     let (lay, has_layers) = match layer_step(w, h, (0, 0, w, h), recipe)? {
@@ -1619,8 +1738,64 @@ fn display_on_with_options(
             px[3] = (src[3] >> 8) as u8;
         }
     }
-    let hist = crate::pipeline::histogram::histogram_from_scope_words(&words, w * h);
+    let hist = crate::pipeline::histogram::histogram_from_scope_words(&words, num_pixels);
     Ok((pixels, hist))
+}
+
+fn evict_oversized_if_idle_at(
+    cache: &mut Option<Buffers>,
+    vram_cap: u64,
+    idle_evict: std::time::Duration,
+    now: std::time::Instant,
+) {
+    if cache
+        .as_ref()
+        .is_some_and(|b| b.total_bytes() > vram_cap && now.saturating_duration_since(b.last_used) >= idle_evict)
+    {
+        *cache = None;
+    }
+}
+
+fn evict_oversized_if_idle(cache: &mut Option<Buffers>, vram_cap: u64, idle_evict: std::time::Duration) {
+    evict_oversized_if_idle_at(cache, vram_cap, idle_evict, std::time::Instant::now());
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_dmabuf_buffers(
+    gpu: &Gpu,
+    pipeline: &Pipeline,
+    cache: &mut Option<Buffers>,
+    params_size: u64,
+    rgb_size: u64,
+    plane_size: u64,
+    layers_size: u64,
+    pixels_u64: u64,
+    stride: u64,
+) {
+    if !cache.as_ref().is_some_and(|b| b.compute.fits(params_size, rgb_size, plane_size, layers_size)) {
+        let (p, r, l, m) = cache.as_ref().map_or((0, 0, 0, 0), |b| {
+            (b.compute.params_size, b.compute.rgb_size, b.compute.plane_size, b.compute.layers_size)
+        });
+        *cache = None;
+        *cache = Some(Buffers::new(
+            gpu,
+            &pipeline.layout,
+            params_size.max(p).max(stride * 64),
+            rgb_size.max(r),
+            plane_size.max(l),
+            layers_size.max(m).max(256),
+        ));
+    }
+    let bufs = cache.as_mut().expect("buffers");
+    // Reclaim stale 12 B/px F32 readback staging buffer when entering DMA-BUF mode (`O-16`).
+    bufs.compute.staging_f32 = None;
+    if !bufs.display.as_ref().is_some_and(|d| d.pixel_cap >= pixels_u64) {
+        let cap = bufs.display.as_ref().map_or(0, |d| d.pixel_cap).max(pixels_u64);
+        bufs.display = None;
+        bufs.display = Some(DisplayBuffers::new(&gpu.device, &pipeline.layout, &bufs.compute, cap));
+    } else if let Some(disp) = bufs.display.as_mut() {
+        disp.drop_host_readback(&gpu.device, &pipeline.layout, &bufs.compute);
+    }
 }
 
 /// Zero-copy GPU-to-GPU Vulkan DMA-BUF display path (`WP-15`/`WP-16`): runs the entire single-band
@@ -1641,7 +1816,15 @@ pub fn run_display_dmabuf(
     color_space: crate::preview_shm::ColorSpaceTag,
     proof_lut: Option<&crate::icc::SoftProofLut>,
 ) -> Option<super::dmabuf::ExportedDmaBufFrame> {
-    if ch != 3 || w == 0 || h == 0 || w * h < super::point_ops::MIN_PIXELS {
+    if ch != 3 || w == 0 || h == 0 {
+        return None;
+    }
+    let pixels = w.checked_mul(h)?;
+    if pixels < super::point_ops::MIN_PIXELS {
+        return None;
+    }
+    let needed = pixels.checked_mul(ch)?;
+    if input.len() < needed {
         return None;
     }
     let gpu = super::acquire().filter(|g| {
@@ -1672,7 +1855,62 @@ fn display_dmabuf_on(
     color_space: crate::preview_shm::ColorSpaceTag,
     proof_lut: Option<&crate::icc::SoftProofLut>,
 ) -> Result<super::dmabuf::ExportedDmaBufFrame, String> {
-    if input.len() < w * h * ch {
+    let ((desc, dmabuf_fd, sync_fd), histogram) = display_dmabuf_with_submit(
+        gpu,
+        input,
+        w,
+        h,
+        ch,
+        recipe,
+        inputs,
+        scale,
+        proof_lut,
+        super::preview_vram_cap(),
+        super::oversized_idle_evict(),
+        std::time::Instant::now(),
+        |pool, enc, rgb| {
+            pool.encode_submit_and_export(gpu, enc, rgb, w as u32, h as u32, color_space, proof_lut)
+                .map(|(idx, desc, dmabuf_fd, sync_fd)| (idx, (desc, dmabuf_fd, sync_fd)))
+        },
+    )?;
+    Ok(super::dmabuf::ExportedDmaBufFrame {
+        desc,
+        dmabuf_fd,
+        sync_fd,
+        histogram,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn display_dmabuf_with_submit<T, F>(
+    gpu: &Gpu,
+    input: &[u16],
+    w: usize,
+    h: usize,
+    ch: usize,
+    recipe: &Recipe,
+    inputs: &super::point_ops::PointInputs,
+    scale: f32,
+    proof_lut: Option<&crate::icc::SoftProofLut>,
+    vram_cap: u64,
+    idle_evict: std::time::Duration,
+    now: std::time::Instant,
+    submit: F,
+) -> Result<(T, crate::pipeline::histogram::HistogramData), String>
+where
+    F: FnOnce(
+        &mut super::dmabuf::DmaBufPool,
+        wgpu::CommandEncoder,
+        &wgpu::Buffer,
+    ) -> Result<(wgpu::SubmissionIndex, T), String>,
+{
+    let Some(num_pixels) = w.checked_mul(h) else {
+        return Err("unsupported buffer".to_string());
+    };
+    let Some(needed) = num_pixels.checked_mul(ch) else {
+        return Err("unsupported buffer".to_string());
+    };
+    if w == 0 || h == 0 || ch != 3 || input.len() < needed {
         return Err("unsupported buffer".to_string());
     }
     let (lay, has_layers) = match layer_step(w, h, (0, 0, w, h), recipe)? {
@@ -1708,12 +1946,22 @@ fn display_dmabuf_on(
         }
     }
 
-    let pixels_u64 = (w * h) as u64;
-    let (rgb_size, plane_size) = (pixels_u64 * 12, pixels_u64 * 4);
-    if rgb_size > limit || plane_size * PLANES > limit || plane_size * PLANES > u32::MAX as u64 {
+    let pixels_u64 = u64::try_from(num_pixels).map_err(|_| "frame exceeds GPU buffer limits".to_string())?;
+    let rgb_size = pixels_u64
+        .checked_mul(12)
+        .ok_or_else(|| "frame exceeds GPU buffer limits".to_string())?;
+    let plane_size = pixels_u64
+        .checked_mul(4)
+        .ok_or_else(|| "frame exceeds GPU buffer limits".to_string())?;
+    let planes_total = plane_size
+        .checked_mul(PLANES)
+        .ok_or_else(|| "frame exceeds GPU buffer limits".to_string())?;
+    if rgb_size > limit || planes_total > limit || planes_total > u32::MAX as u64 {
         return Err("frame exceeds GPU buffer limits".to_string());
     }
-    let layers_size = (lay.len() * 4) as u64;
+    let layers_size = (lay.len() as u64)
+        .checked_mul(4)
+        .ok_or_else(|| "masks exceed GPU buffer limits".to_string())?;
     if layers_size > limit {
         return Err("masks exceed GPU buffer limits".to_string());
     }
@@ -1727,35 +1975,32 @@ fn display_dmabuf_on(
 
     let _job = gpu.lock_job(true);
     let stride = PARAMS_SIZE.next_multiple_of(gpu.limits.min_uniform_buffer_offset_alignment as u64);
-    let params_size = stride * steps.len() as u64;
+    let params_size = stride
+        .checked_mul(steps.len() as u64)
+        .ok_or_else(|| "frame exceeds GPU buffer limits".to_string())?;
     let device = &gpu.device;
     let timeout = gpu.poll_timeout(true);
     let mut cache = pipeline.buffers.lock().map_err(|_| "GPU buffer lock poisoned")?;
     let mut pool = pool_mutex.lock().map_err(|_| "DMA-BUF pool lock poisoned")?;
+    evict_oversized_if_idle_at(&mut cache, vram_cap, idle_evict, now);
 
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-    let result = (|| -> Result<super::dmabuf::ExportedDmaBufFrame, String> {
-        if !cache.as_ref().is_some_and(|b| b.compute.fits(params_size, rgb_size, plane_size, layers_size)) {
-            let (p, r, l, m) = cache.as_ref().map_or((0, 0, 0, 0), |b| {
-                (b.compute.params_size, b.compute.rgb_size, b.compute.plane_size, b.compute.layers_size)
-            });
-            *cache = None;
-            *cache = Some(Buffers::new(
-                gpu,
-                &pipeline.layout,
-                params_size.max(p).max(stride * 64),
-                rgb_size.max(r),
-                plane_size.max(l),
-                layers_size.max(m).max(256),
-            ));
+    let result = (|| -> Result<(T, crate::pipeline::histogram::HistogramData), String> {
+        if let Some(lut) = proof_lut {
+            super::validate_proof_lut(gpu, lut)?;
         }
-        let bufs = cache.as_mut().expect("buffers");
-        if !bufs.display.as_ref().is_some_and(|d| d.pixel_cap >= pixels_u64) {
-            let cap = bufs.display.as_ref().map_or(0, |d| d.pixel_cap).max(pixels_u64);
-            bufs.display = None;
-            bufs.display = Some(DisplayBuffers::new(device, &pipeline.layout, &bufs.compute, cap));
-        }
+        prepare_dmabuf_buffers(
+            gpu,
+            pipeline,
+            &mut cache,
+            params_size,
+            rgb_size,
+            plane_size,
+            layers_size,
+            pixels_u64,
+            stride,
+        );
         let bufs = cache.as_ref().expect("buffers");
         if !lay.is_empty() {
             gpu.queue.write_buffer(&bufs.compute.layers, 0, as_bytes(&lay));
@@ -1763,7 +2008,8 @@ fn display_dmabuf_on(
 
         super::point_ops::run_into(gpu, input, w, ch, 0, h, recipe, inputs, &bufs.compute.rgb)?;
 
-        let mut params_bytes = vec![0u8; params_size as usize];
+        let params_len = usize::try_from(params_size).map_err(|_| "frame exceeds GPU buffer limits".to_string())?;
+        let mut params_bytes = vec![0u8; params_len];
         for (i, s) in steps.iter().enumerate() {
             let at = i * stride as usize;
             params_bytes[at..at + PARAMS_SIZE as usize].copy_from_slice(as_bytes(&s.params));
@@ -1795,15 +2041,7 @@ fn display_dmabuf_on(
         // Copy ONLY the tiny scope/histogram buffer — zero full-frame pixel readback.
         enc.copy_buffer_to_buffer(&disp.hist, 0, &disp.staging_hist, 0, hist_len);
 
-        let (idx, desc, dmabuf_fd, sync_fd) = pool.encode_submit_and_export(
-            gpu,
-            enc,
-            &bufs.compute.rgb,
-            w as u32,
-            h as u32,
-            color_space,
-            proof_lut,
-        )?;
+        let (idx, payload) = submit(&mut pool, enc, &bufs.compute.rgb)?;
 
         let (tx, rx) = mpsc::channel();
         disp.staging_hist.map_async(wgpu::MapMode::Read, 0..hist_len, move |r| {
@@ -1827,29 +2065,30 @@ fn display_dmabuf_on(
         };
         hist_guard.unmap_now();
 
-        let hist = crate::pipeline::histogram::histogram_from_scope_words(&words, w * h);
-        Ok(super::dmabuf::ExportedDmaBufFrame {
-            desc,
-            dmabuf_fd,
-            sync_fd,
-            histogram: hist,
-        })
+        let hist = crate::pipeline::histogram::histogram_from_scope_words(&words, num_pixels);
+        Ok((payload, hist))
     })();
 
     let scope_res = super::drain_scopes(oom, scope);
     match (result, scope_res) {
-        (Ok(frame), Ok(())) => {
+        (Ok(res), Ok(())) => {
+            // Keep warm across consecutive 60 Hz interactive frames; oversized pools are
+            // reclaimed by `evict_oversized_if_idle` on entry once idle (`O-16`).
             if let Some(b) = cache.as_mut() {
-                b.last_used = std::time::Instant::now();
+                b.last_used = now;
             }
-            Ok(frame)
+            Ok(res)
         }
         (Err(e), Ok(())) => {
             *cache = None;
+            pool.clear_proof_lut();
+            pool.clear_slots();
             Err(e)
         }
         (Ok(_), Err(e)) | (Err(_), Err(e)) => {
             *cache = None;
+            pool.clear_proof_lut();
+            pool.clear_slots();
             Err(e)
         }
     }
@@ -1914,6 +2153,14 @@ fn execute_bands(
     if bands.is_empty() {
         return Ok(());
     }
+    if w == 0 {
+        return Err("unsupported buffer".to_string());
+    }
+    if let Out::Display { ch, .. } = &out
+        && !(3..=4).contains(ch)
+    {
+        return Err("unsupported buffer".to_string());
+    }
     let limit = limit.min(gpu_strip_limit(gpu));
     let max_groups = gpu.limits.max_compute_workgroups_per_dimension;
     let mut peak_strip_rows = 0usize;
@@ -1922,10 +2169,42 @@ fn execute_bands(
     let mut peak_steps = 0usize;
     let mut needs_hist_all = false;
     for b in &bands {
-        let valid_rows = b.out_y1.saturating_sub(b.out_y0);
+        if b.strip_h == 0 || b.out_y1 <= b.out_y0 {
+            return Err("unsupported buffer".to_string());
+        }
+        let valid_rows = b.out_y1 - b.out_y0;
+        let Some(strip_f32) = w.checked_mul(b.strip_h).and_then(|v| v.checked_mul(3)) else {
+            return Err("unsupported buffer".to_string());
+        };
+        match &out {
+            Out::F32(data) => {
+                // Only enforced for `Out::F32` — `Out::Display` geometry strips may emit `(0, 1)`
+                // for out-of-frame output bands (`src_offset` is always 0 for `Out::Display`).
+                if b.valid_y0.checked_add(valid_rows).is_none_or(|end| end > b.strip_h) {
+                    return Err("unsupported buffer".to_string());
+                }
+                let Some(out_end) = b.out_y1.checked_mul(w).and_then(|v| v.checked_mul(3)) else {
+                    return Err("unsupported buffer".to_string());
+                };
+                if data.len() < out_end {
+                    return Err("unsupported buffer".to_string());
+                }
+                if matches!(b.src, BandSrc::InPlaceF32) && data.len() < strip_f32 {
+                    return Err("unsupported buffer".to_string());
+                }
+            }
+            Out::Display { .. } => {}
+        }
+        if let BandSrc::HostF32(slice) = b.src
+            && slice.len() < strip_f32
+        {
+            return Err("unsupported buffer".to_string());
+        }
         peak_strip_rows = peak_strip_rows.max(b.strip_h).max(valid_rows);
         peak_valid_rows = peak_valid_rows.max(valid_rows);
-        total_valid_rows = total_valid_rows.saturating_add(valid_rows);
+        total_valid_rows = total_valid_rows
+            .checked_add(valid_rows)
+            .ok_or_else(|| "unsupported buffer".to_string())?;
         peak_steps = peak_steps.max(b.steps.len());
         for s in &b.steps {
             if s.entry == HIST_ALL_ENTRY {
@@ -1936,13 +2215,27 @@ fn execute_bands(
             }
         }
     }
-    let peak_pixels_u64 = (w * peak_strip_rows) as u64;
-    let peak_valid_u64 = (w * peak_valid_rows) as u64;
-    let (rgb_size, plane_size) = (peak_pixels_u64 * 12, peak_pixels_u64 * 4);
-    if rgb_size > limit || plane_size * PLANES > limit || plane_size * PLANES > u32::MAX as u64 {
+    let peak_pixels_u64 = (w as u64)
+        .checked_mul(peak_strip_rows as u64)
+        .ok_or_else(|| format!("{w}x{peak_strip_rows} exceeds the GPU's buffer limits"))?;
+    let peak_valid_u64 = (w as u64)
+        .checked_mul(peak_valid_rows as u64)
+        .ok_or_else(|| format!("{w}x{peak_valid_rows} exceeds the GPU's buffer limits"))?;
+    let rgb_size = peak_pixels_u64
+        .checked_mul(12)
+        .ok_or_else(|| format!("{w}x{peak_strip_rows} exceeds the GPU's buffer limits"))?;
+    let plane_size = peak_pixels_u64
+        .checked_mul(4)
+        .ok_or_else(|| format!("{w}x{peak_strip_rows} exceeds the GPU's buffer limits"))?;
+    let planes_total = plane_size
+        .checked_mul(PLANES)
+        .ok_or_else(|| format!("{w}x{peak_strip_rows} exceeds the GPU's buffer limits"))?;
+    if rgb_size > limit || planes_total > limit || planes_total > u32::MAX as u64 {
         return Err(format!("{w}x{peak_strip_rows} exceeds the GPU's buffer limits"));
     }
-    let layers_size = (lay.len() * 4) as u64;
+    let layers_size = (lay.len() as u64)
+        .checked_mul(4)
+        .ok_or_else(|| "the masks exceed the GPU's buffer limits".to_string())?;
     if layers_size > gpu_strip_limit(gpu) {
         return Err("the masks exceed the GPU's buffer limits".to_string());
     }
@@ -1952,23 +2245,23 @@ fn execute_bands(
     }
 
     let stride = PARAMS_SIZE.next_multiple_of(gpu.limits.min_uniform_buffer_offset_alignment as u64);
-    let params_size = stride * peak_steps as u64;
+    let params_size = stride
+        .checked_mul(peak_steps as u64)
+        .ok_or_else(|| "GPU parameter buffer overflow".to_string())?;
 
     let device = &gpu.device;
     let interactive = matches!(out, Out::Display { .. }) || crate::pipeline::interactive();
     let timeout = gpu.poll_timeout(interactive);
     let vram_cap = super::preview_vram_cap();
     let mut cache = pipeline.buffers.lock().map_err(|_| "GPU buffer lock poisoned")?;
-    if cache
-        .as_ref()
-        .is_some_and(|b| b.total_bytes() > vram_cap && b.last_used.elapsed() >= super::oversized_idle_evict())
-    {
-        *cache = None;
-    }
+    evict_oversized_if_idle(&mut cache, vram_cap, super::oversized_idle_evict());
 
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let body = (|| -> Result<(), String> {
+        if let Out::Display { proof_lut: Some(lut), .. } = &out {
+            super::validate_proof_lut(gpu, lut)?;
+        }
         if !cache.as_ref().is_some_and(|b| b.compute.fits(params_size, rgb_size, plane_size, layers_size)) {
             // Grow to the largest request seen, so alternating sizes don't reallocate
             let (p, r, l, m) = cache.as_ref().map_or((0, 0, 0, 0), |b| {
@@ -1995,9 +2288,25 @@ fn execute_bands(
                 }
                 let _ = bufs.compute.ensure_staging_f32(device);
             }
-            Out::Display { .. } => {
+            Out::Display { ch, .. } => {
+                let extra_display = if let Some(disp) = bufs.display.as_ref().filter(|d| d.pixel_cap >= peak_valid_u64) {
+                    let add_out8 = if *ch == 3 && disp.out8.is_none() {
+                        disp.pixel_cap.saturating_mul(3).next_multiple_of(4)
+                    } else {
+                        0
+                    };
+                    let add_staging = if disp.staging_display.is_none() {
+                        disp.pixel_cap.saturating_mul(4)
+                    } else {
+                        0
+                    };
+                    add_out8.saturating_add(add_staging)
+                } else {
+                    let per_px = if *ch == 3 { 11u64 } else { 8u64 };
+                    peak_valid_u64.saturating_mul(per_px)
+                };
                 if bufs.compute.staging_f32.is_some()
-                    && bufs.total_bytes().saturating_add(peak_valid_u64 * 11) > vram_cap
+                    && bufs.total_bytes().saturating_add(extra_display) > vram_cap
                 {
                     bufs.compute.staging_f32 = None;
                 }
@@ -2006,6 +2315,11 @@ fn execute_bands(
                     bufs.display = None;
                     bufs.display = Some(DisplayBuffers::new(device, &pipeline.layout, &bufs.compute, cap));
                 }
+                let disp = bufs.display.as_mut().expect("display buffers");
+                if *ch == 3 {
+                    let _ = disp.ensure_out8(device, &pipeline.layout, &bufs.compute);
+                }
+                let _ = disp.ensure_staging_display(device);
             }
         }
         let bufs = cache.as_ref().expect("buffers");
@@ -2014,13 +2328,18 @@ fn execute_bands(
         }
         let hist_len = (crate::pipeline::histogram::SCOPE_WORDS * 4) as u64;
         if let Out::Display { ch, pixels, .. } = &mut out {
+            let total_bytes = total_valid_rows
+                .checked_mul(w)
+                .and_then(|v| v.checked_mul(*ch))
+                .ok_or_else(|| "unsupported buffer".to_string())?;
             pixels.clear();
-            pixels.reserve(total_valid_rows * w * *ch);
+            pixels.reserve(total_bytes);
         }
 
         let profile = super::profiling_enabled();
         let ts_active = profile.then_some(bufs.compute.timestamps.as_ref()).flatten();
-        let mut params_bytes = vec![0u8; params_size as usize];
+        let params_len = usize::try_from(params_size).map_err(|_| "GPU parameter buffer overflow".to_string())?;
+        let mut params_bytes = vec![0u8; params_len];
         let band_count = bands.len();
         for (band_idx, band) in bands.into_iter().enumerate() {
             let is_first = band_idx == 0;
@@ -2031,7 +2350,7 @@ fn execute_bands(
                     Out::F32(data) => gpu.queue.write_buffer(&bufs.compute.rgb, 0, as_bytes(&data[..w * band.strip_h * 3])),
                     Out::Display { .. } => return Err("the display tail needs a fill".to_string()),
                 },
-                BandSrc::HostF32(slice) => gpu.queue.write_buffer(&bufs.compute.rgb, 0, as_bytes(slice)),
+                BandSrc::HostF32(slice) => gpu.queue.write_buffer(&bufs.compute.rgb, 0, as_bytes(&slice[..w * band.strip_h * 3])),
                 BandSrc::PointOps { input, ch, sy0, sy1, recipe, inputs } => {
                     super::point_ops::run_into(gpu, input, w, ch, sy0, sy1, recipe, inputs, &bufs.compute.rgb)?;
                 }
@@ -2060,11 +2379,18 @@ fn execute_bands(
                 Out::Display { ch, .. } => {
                     let disp = bufs.display.as_ref().expect("display buffers");
                     let (src, len) = if *ch == 3 {
-                        (&disp.out8, ((w * valid_rows * 3).div_ceil(4) * 4) as u64)
+                        (disp.out8.as_ref().expect("out8"), ((w * valid_rows * 3).div_ceil(4) * 4) as u64)
                     } else {
                         (&disp.px8, (w * valid_rows * 4) as u64)
                     };
-                    (&disp.bind_display, src, 0u64, &disp.staging_display, len, Some((&disp.hist, &disp.staging_hist)))
+                    (
+                        &disp.bind_display,
+                        src,
+                        0u64,
+                        disp.staging_display.as_ref().expect("staging_display"),
+                        len,
+                        Some((&disp.hist, &disp.staging_hist)),
+                    )
                 }
             };
 
@@ -2231,6 +2557,7 @@ fn execute_bands(
     let scope_res = super::drain_scopes(oom, scope);
     if scope_res.is_err() || body.is_err() {
         *cache = None;
+        pipeline.proof.clear();
         scope_res?;
         return body;
     }
@@ -2536,7 +2863,16 @@ mod tests {
             let bufs = cache.as_ref().expect("Display buffers cached");
             assert!(bufs.compute.staging_f32.is_none(), "Display path should not allocate staging_f32");
             let disp = bufs.display.as_ref().expect("DisplayBuffers allocated");
-            assert_eq!(disp.staging_display.size(), (w * h * 4) as u64, "Display staging must be 4 B/px, not 12 B/px");
+            assert_eq!(
+                disp.staging_display.as_ref().expect("Display staging allocated").size(),
+                (w * h * 4) as u64,
+                "Display staging must be 4 B/px, not 12 B/px"
+            );
+            assert_eq!(
+                disp.out8.as_ref().expect("ch=3 Display out8 allocated").size(),
+                ((w * h * 3) as u64).next_multiple_of(4),
+                "ch=3 Display out8 must be 3 B/px"
+            );
         }
 
         // 3. Any error during execute_bands() must clear the buffer cache cleanly so subsequent jobs succeed.
@@ -3180,5 +3516,1062 @@ mod tests {
             worst <= 2 && diff_count == 0,
             "GPU 33^3 soft-proof drifted from CPU trilinear LUT (worst={worst}, >1 count={diff_count})"
         );
+    }
+
+    #[test]
+    fn k01_y02_display_dmabuf_resize_and_owned_gpu_drop() {
+        use crate::pipeline::transfer::Transfer;
+        use crate::pipeline::{PointOps, white_balance};
+        use crate::preview_shm::ColorSpaceTag;
+
+        let _test_lock = super::super::TEST_GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(gpu) = super::super::init_owned_for_test() else {
+            eprintln!("no GPU, skipped");
+            return;
+        };
+        let recipe = Recipe {
+            clarity: 15.0,
+            sharpness: 20.0,
+            ..Recipe::default()
+        };
+        let transfer = Transfer::srgb();
+        let ops = PointOps::new(&recipe);
+        let (wr, wg, wb) = white_balance::kelvin_to_rgb_multipliers(recipe.wb_temperature, recipe.wb_tint);
+        let inputs = ops.gpu_inputs([wr, wg, wb], transfer);
+
+        let supported = gpu
+            .dmabuf_caps
+            .is_some_and(super::super::dmabuf::DmaBufCaps::is_supported);
+        if supported {
+            let mut prev_gen = 0u64;
+            for (w, h) in [(64usize, 48usize), (96, 64), (48, 32)] {
+                let input = vec![24_000u16; w * h * 3];
+                let exported = display_dmabuf_on(
+                    &gpu,
+                    &input,
+                    w,
+                    h,
+                    3,
+                    &recipe,
+                    &inputs,
+                    1.0,
+                    ColorSpaceTag::Srgb,
+                    None,
+                )
+                .expect("HW DMA-BUF display_dmabuf_on must succeed across resizes");
+                assert_eq!(exported.desc.width, w as u32);
+                assert_eq!(exported.desc.height, h as u32);
+                assert!(exported.desc.generation > prev_gen);
+                prev_gen = exported.desc.generation;
+                assert_eq!(exported.histogram.red.iter().sum::<u32>(), (w * h) as u32);
+            }
+        } else {
+            let (w, h) = (64usize, 48usize);
+            let input = vec![24_000u16; w * h * 3];
+            assert!(
+                display_dmabuf_on(&gpu, &input, w, h, 3, &recipe, &inputs, 1.0, ColorSpaceTag::Srgb, None).is_err(),
+                "unsupported adapter (Lavapipe) must fail display_dmabuf_on cleanly"
+            );
+            if let Some(Ok(pool_mutex)) = gpu.dmabuf_pool.get() {
+                assert!(!pool_mutex.lock().unwrap().has_slots(), "slots must stay None on failure");
+            }
+        }
+        gpu.clear_preview_source();
+        drop(gpu);
+    }
+
+    #[test]
+    fn soft_proof_lut_validation_rejects_invalid_and_leaves_cache_empty() {
+        use crate::pipeline::transfer::Transfer;
+        use crate::pipeline::{PointOps, white_balance};
+
+        let _test_lock = super::super::TEST_GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(gpu) = super::super::acquire() else {
+            eprintln!("no GPU, skipped");
+            return;
+        };
+        let p = pipeline(&gpu).expect("local pipeline");
+        {
+            let _job = gpu.lock_job(true);
+            p.proof.clear();
+            *p.buffers.lock().unwrap() = None;
+        }
+
+        let (w, h) = (64usize, 48usize);
+        let input = vec![28_000u16; w * h * 3];
+        let recipe = Recipe {
+            sharpness: 0.0,
+            denoise_col: 0.0,
+            denoise_lum: 0.0,
+            ..Recipe::default()
+        };
+        let transfer = Transfer::srgb();
+        let ops = PointOps::new(&recipe);
+        let (wr, wg, wb) = white_balance::kelvin_to_rgb_multipliers(recipe.wb_temperature, recipe.wb_tint);
+        let inputs = ops.gpu_inputs([wr, wg, wb], transfer);
+        let max_dim = gpu.limits.max_texture_dimension_3d;
+
+        let bad_luts = [
+            crate::icc::SoftProofLut { size: 0, key: 101, rgba_f16: Vec::new(), rgb_f32: Vec::new() },
+            crate::icc::SoftProofLut { size: 1, key: 102, rgba_f16: vec![0; 4], rgb_f32: Vec::new() },
+            crate::icc::SoftProofLut {
+                size: max_dim.saturating_add(1),
+                key: 103,
+                rgba_f16: Vec::new(),
+                rgb_f32: Vec::new(),
+            },
+            crate::icc::SoftProofLut { size: u32::MAX, key: 104, rgba_f16: Vec::new(), rgb_f32: Vec::new() },
+            crate::icc::SoftProofLut { size: 2, key: 105, rgba_f16: vec![0; 31], rgb_f32: Vec::new() },
+            crate::icc::SoftProofLut { size: 2, key: 106, rgba_f16: vec![0; 33], rgb_f32: Vec::new() },
+        ];
+        for bad in &bad_luts {
+            let res = display_on_with_options(
+                &gpu,
+                &input,
+                w,
+                h,
+                3,
+                &recipe,
+                &inputs,
+                1.0,
+                gpu_strip_limit(&gpu),
+                None,
+                Some(bad),
+            );
+            assert!(
+                res.is_err(),
+                "invalid LUT (size={}, len={}) must fail",
+                bad.size,
+                bad.rgba_f16.len()
+            );
+            assert!(
+                p.proof.cached_lut.lock().unwrap().is_none(),
+                "rejected LUT must leave ProofPass::cached_lut empty"
+            );
+        }
+
+        // Valid minimum 2^3 LUT succeeds.
+        let min_valid = crate::icc::SoftProofLut {
+            size: 2,
+            key: 107,
+            rgba_f16: vec![0x3c00u16; 2 * 2 * 2 * 4],
+            rgb_f32: vec![[1.0, 1.0, 1.0]; 8],
+        };
+        let (px, _) = display_on_with_options(
+            &gpu,
+            &input,
+            w,
+            h,
+            3,
+            &recipe,
+            &inputs,
+            1.0,
+            gpu_strip_limit(&gpu),
+            None,
+            Some(&min_valid),
+        )
+        .expect("minimum valid 2^3 soft-proof LUT must succeed");
+        assert_eq!(px.len(), w * h * 3);
+        assert!(
+            p.proof
+                .cached_lut
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|c| c.key == min_valid.key && c.size == 2)
+        );
+    }
+
+    #[test]
+    fn soft_proof_error_scope_nesting_and_recovery_clears_cache() {
+        use crate::icc::{RenderingIntent, bake_soft_proof_lut, builtin_profile};
+        use crate::pipeline::transfer::Transfer;
+        use crate::pipeline::{PointOps, white_balance};
+        use crate::raw::OutputColorSpace;
+
+        let _test_lock = super::super::TEST_GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(gpu) = super::super::acquire() else {
+            eprintln!("no GPU, skipped");
+            return;
+        };
+        let p = pipeline(&gpu).expect("local pipeline");
+
+        // (i) Nested ErrorScope LIFO safety & zero leakage to outer scopes on GPU validation error.
+        {
+            let _job = gpu.lock_job(true);
+            let outer_val = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let outer_oom = gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let err = super::super::upload_proof_lut_unchecked(
+                &gpu,
+                "test bad 3d",
+                999,
+                gpu.limits.max_texture_dimension_3d.saturating_add(1),
+                8,
+                &[],
+            );
+            assert!(err.is_err(), "oversized 3D texture upload must fail inside inner scope");
+            assert!(
+                super::super::drain_scopes(outer_oom, outer_val).is_ok(),
+                "inner error scope must pop LIFO and absorb errors without leaking to outer scopes"
+            );
+        }
+
+        // (ii) Error recovery in execute_bands clears ProofPass cache and recovers on same key.
+        let (w, h) = (64usize, 48usize);
+        let input: Vec<u16> = (0..w * h * 3)
+            .map(|i| {
+                let (px, c) = (i / 3, i % 3);
+                let (x, y) = (px % w, px / w);
+                match c {
+                    0 => ((x * 65535) / (w - 1)) as u16,
+                    1 => ((y * 65535) / (h - 1)) as u16,
+                    _ => (((x + y) * 32767) / (w + h)) as u16,
+                }
+            })
+            .collect();
+        let recipe = Recipe {
+            sharpness: 0.0,
+            denoise_col: 0.0,
+            denoise_lum: 0.0,
+            ..Recipe::default()
+        };
+        let transfer = Transfer::srgb();
+        let ops = PointOps::new(&recipe);
+        let (wr, wg, wb) = white_balance::kelvin_to_rgb_multipliers(recipe.wb_temperature, recipe.wb_tint);
+        let inputs = ops.gpu_inputs([wr, wg, wb], transfer);
+        let proof_icc = builtin_profile(OutputColorSpace::AdobeRgb).icc().expect("AdobeRGB ICC");
+        let lut = bake_soft_proof_lut(
+            OutputColorSpace::Srgb,
+            OutputColorSpace::DisplayP3,
+            &proof_icc,
+            RenderingIntent::RelativeColorimetric,
+            false,
+        )
+        .expect("bake 33^3 soft-proof LUT");
+
+        let (unproofed, _) = display_on_with_options(
+            &gpu,
+            &input,
+            w,
+            h,
+            3,
+            &recipe,
+            &inputs,
+            1.0,
+            gpu_strip_limit(&gpu),
+            None,
+            None,
+        )
+        .expect("unproofed display");
+
+        // 1. Populate cache with valid 33^3 LUT.
+        let _ = display_on_with_options(
+            &gpu,
+            &input,
+            w,
+            h,
+            3,
+            &recipe,
+            &inputs,
+            1.0,
+            gpu_strip_limit(&gpu),
+            None,
+            Some(&lut),
+        )
+        .expect("initial proofed display");
+        assert!(
+            p.proof
+                .cached_lut
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|c| c.key == lut.key && c.size == lut.size)
+        );
+
+        // 2. Colliding-key invalid LUT must fail AND clear cached_lut.
+        let colliding_bad = crate::icc::SoftProofLut {
+            key: lut.key,
+            size: 0,
+            rgba_f16: Vec::new(),
+            rgb_f32: Vec::new(),
+        };
+        assert!(
+            display_on_with_options(
+                &gpu,
+                &input,
+                w,
+                h,
+                3,
+                &recipe,
+                &inputs,
+                1.0,
+                gpu_strip_limit(&gpu),
+                None,
+                Some(&colliding_bad),
+            )
+            .is_err()
+        );
+        assert!(p.proof.cached_lut.lock().unwrap().is_none());
+
+        // 3. Re-populate valid LUT.
+        let _ = display_on_with_options(
+            &gpu,
+            &input,
+            w,
+            h,
+            3,
+            &recipe,
+            &inputs,
+            1.0,
+            gpu_strip_limit(&gpu),
+            None,
+            Some(&lut),
+        )
+        .expect("re-populated proofed display");
+        assert!(p.proof.cached_lut.lock().unwrap().is_some());
+
+        // 4. Mid-frame execute_bands error must clear BOTH buffers AND ProofPass cache.
+        {
+            let _job = gpu.lock_job(true);
+            let mut pixels = Vec::new();
+            let mut words = Vec::new();
+            let err = execute_bands(
+                &gpu,
+                w,
+                vec![BandJob {
+                    strip_h: h,
+                    valid_y0: 0,
+                    out_y0: 0,
+                    out_y1: h,
+                    steps: Vec::new(),
+                    src: BandSrc::Custom(Box::new(|_| Err("injected".to_string()))),
+                }],
+                &[],
+                Out::Display {
+                    ch: 3,
+                    pixels: &mut pixels,
+                    words: &mut words,
+                    proof_lut: Some(&lut),
+                },
+                gpu_strip_limit(&gpu),
+            );
+            assert!(err.is_err());
+            assert!(p.buffers.lock().unwrap().is_none());
+            assert!(p.proof.cached_lut.lock().unwrap().is_none());
+        }
+
+        // 5. Retry valid display with exact same lut.key -> Ok and <= 1-bit parity with CPU.
+        let (recovered, _) = display_on_with_options(
+            &gpu,
+            &input,
+            w,
+            h,
+            3,
+            &recipe,
+            &inputs,
+            1.0,
+            gpu_strip_limit(&gpu),
+            None,
+            Some(&lut),
+        )
+        .expect("recovery with same lut.key");
+        let mut expected = unproofed;
+        lut.apply_rgb8(&mut expected);
+        for (a, b) in expected.iter().zip(&recovered) {
+            assert!(a.abs_diff(*b) <= 1, "recovered soft-proof drifted: cpu={a} gpu={b}");
+        }
+    }
+
+    #[test]
+    fn display_dmabuf_error_clears_pool_proof_lut_and_recovers() {
+        use crate::pipeline::transfer::Transfer;
+        use crate::pipeline::{PointOps, white_balance};
+
+        let _test_lock = super::super::TEST_GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(gpu) = super::super::acquire() else {
+            eprintln!("no GPU, skipped");
+            return;
+        };
+        let p = pipeline(&gpu).expect("local pipeline");
+        let (w, h) = (64usize, 48usize);
+        let input = vec![24_000u16; w * h * 3];
+        let recipe = Recipe { clarity: 15.0, sharpness: 20.0, ..Recipe::default() };
+        let transfer = Transfer::srgb();
+        let ops = PointOps::new(&recipe);
+        let (wr, wg, wb) = white_balance::kelvin_to_rgb_multipliers(recipe.wb_temperature, recipe.wb_tint);
+        let inputs = ops.gpu_inputs([wr, wg, wb], transfer);
+        let valid_lut = crate::icc::SoftProofLut {
+            size: 2,
+            key: 0xABCD_1234,
+            rgba_f16: vec![0x3c00u16; 2 * 2 * 2 * 4],
+            rgb_f32: vec![[1.0, 1.0, 1.0]; 8],
+        };
+
+        // 1. Upload proof LUT inside DmaBufPool and submit cleanly on Lavapipe.
+        let ((), hist1) = display_dmabuf_with_submit(
+            &gpu,
+            &input,
+            w,
+            h,
+            3,
+            &recipe,
+            &inputs,
+            1.0,
+            Some(&valid_lut),
+            super::super::preview_vram_cap(),
+            super::super::oversized_idle_evict(),
+            std::time::Instant::now(),
+            |pool, enc, _rgb| {
+                pool.ensure_proof_lut(&gpu, &valid_lut)?;
+                Ok((gpu.queue.submit([enc.finish()]), ()))
+            },
+        )
+        .expect("initial dmabuf_with_submit");
+        assert_eq!(hist1.red.iter().sum::<u32>(), (w * h) as u32);
+        let pool_mutex = gpu.dmabuf_pool.get().expect("pool initialized").as_ref().expect("pool ok");
+        assert!(pool_mutex.lock().unwrap().has_proof_lut(), "proof LUT cached in DmaBufPool");
+
+        // 2. Inject failure in submit closure -> must clear BOTH buffers AND pool proof LUT.
+        let err = display_dmabuf_with_submit::<(), _>(
+            &gpu,
+            &input,
+            w,
+            h,
+            3,
+            &recipe,
+            &inputs,
+            1.0,
+            Some(&valid_lut),
+            super::super::preview_vram_cap(),
+            super::super::oversized_idle_evict(),
+            std::time::Instant::now(),
+            |_pool, _enc, _rgb| Err("injected submit failure".to_string()),
+        );
+        assert!(err.is_err());
+        assert!(p.buffers.lock().unwrap().is_none(), "error must clear local buffers");
+        assert!(!pool_mutex.lock().unwrap().has_proof_lut(), "error must clear DmaBufPool proof_tex");
+
+        // 3. Recovery with exact same valid_lut succeeds cleanly.
+        let ((), hist3) = display_dmabuf_with_submit(
+            &gpu,
+            &input,
+            w,
+            h,
+            3,
+            &recipe,
+            &inputs,
+            1.0,
+            Some(&valid_lut),
+            super::super::preview_vram_cap(),
+            super::super::oversized_idle_evict(),
+            std::time::Instant::now(),
+            |pool, enc, _rgb| {
+                pool.ensure_proof_lut(&gpu, &valid_lut)?;
+                Ok((gpu.queue.submit([enc.finish()]), ()))
+            },
+        )
+        .expect("recovery dmabuf_with_submit with same key");
+        assert!(pool_mutex.lock().unwrap().has_proof_lut());
+        assert_eq!(hist3.red.iter().sum::<u32>(), (w * h) as u32);
+    }
+
+    #[test]
+    fn dmabuf_lazy_display_buffers_and_mode_transitions() {
+        use crate::pipeline::transfer::Transfer;
+        use crate::pipeline::{PointOps, white_balance};
+
+        let _test_lock = super::super::TEST_GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(gpu) = super::super::acquire() else {
+            eprintln!("no GPU, skipped");
+            return;
+        };
+        let p = pipeline(&gpu).expect("local pipeline");
+        let (w, h) = (64usize, 48usize);
+        let recipe = Recipe { clarity: 20.0, sharpness: 25.0, ..Recipe::default() };
+        let transfer = Transfer::bt709();
+        let ops = PointOps::new(&recipe);
+        let (wr, wg, wb) = white_balance::kelvin_to_rgb_multipliers(recipe.wb_temperature, recipe.wb_tint);
+        let inputs = ops.gpu_inputs([wr, wg, wb], transfer);
+        let input3: Vec<u16> = (0..w * h * 3).map(|i| ((i * 197) % 65535) as u16).collect();
+        let input4: Vec<u16> = (0..w * h * 4).map(|i| ((i * 197) % 65535) as u16).collect();
+
+        // (a) Fresh DMA-BUF run allocates neither staging_f32, nor out8, nor staging_display.
+        {
+            let _job = gpu.lock_job(true);
+            *p.buffers.lock().unwrap() = None;
+        }
+        let ((), hist) = display_dmabuf_with_submit(
+            &gpu,
+            &input3,
+            w,
+            h,
+            3,
+            &recipe,
+            &inputs,
+            1.0,
+            None,
+            super::super::preview_vram_cap(),
+            super::super::oversized_idle_evict(),
+            std::time::Instant::now(),
+            |_pool, enc, _rgb| Ok((gpu.queue.submit([enc.finish()]), ())),
+        )
+        .expect("fresh dmabuf_with_submit");
+        assert_eq!(hist.red.iter().sum::<u32>(), (w * h) as u32);
+        {
+            let _job = gpu.lock_job(true);
+            let cache = p.buffers.lock().unwrap();
+            let bufs = cache.as_ref().expect("buffers cached");
+            assert!(bufs.compute.staging_f32.is_none());
+            let disp = bufs.display.as_ref().expect("display buffers cached");
+            assert!(disp.out8.is_none(), "DMA-BUF must not allocate unused out8");
+            assert!(disp.staging_display.is_none(), "DMA-BUF must not allocate unused staging_display");
+            assert_eq!(
+                disp.total_bytes(),
+                disp.px8.size() + disp.hist.size() + disp.staging_hist.size()
+            );
+        }
+
+        // (b) F32 -> DMA-BUF -> F32 transition reclaims staging_f32 and still works returning to F32.
+        let mut f32_a = frame(w, h);
+        let mut f32_expected = f32_a.clone();
+        presence::apply_presence_scaled(&mut f32_expected, w, h, recipe.clarity, 0.0, 0.0, 0.0, 1.0);
+        detail::apply_detail_scaled(&mut f32_expected, w, h, recipe.sharpness, 0.0, 0.0, 1.0);
+        run_on(&gpu, &mut f32_a, w, h, &recipe, 1.0).expect("F32 run 1");
+        assert!(p.buffers.lock().unwrap().as_ref().unwrap().compute.staging_f32.is_some());
+
+        let _ = display_dmabuf_with_submit(
+            &gpu,
+            &input3,
+            w,
+            h,
+            3,
+            &recipe,
+            &inputs,
+            1.0,
+            None,
+            super::super::preview_vram_cap(),
+            super::super::oversized_idle_evict(),
+            std::time::Instant::now(),
+            |_pool, enc, _rgb| Ok((gpu.queue.submit([enc.finish()]), ())),
+        )
+        .expect("F32 -> DMA-BUF");
+        {
+            let cache = p.buffers.lock().unwrap();
+            let bufs = cache.as_ref().unwrap();
+            assert!(bufs.compute.staging_f32.is_none(), "DMA-BUF must reclaim stale staging_f32");
+            let disp = bufs.display.as_ref().unwrap();
+            assert!(disp.out8.is_none());
+            assert!(disp.staging_display.is_none());
+        }
+
+        let mut f32_b = frame(w, h);
+        run_on(&gpu, &mut f32_b, w, h, &recipe, 1.0).expect("DMA-BUF -> F32");
+        assert!(p.buffers.lock().unwrap().as_ref().unwrap().compute.staging_f32.is_some());
+        let worst = f32_expected
+            .iter()
+            .zip(&f32_b)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(worst < 0.02, "DMA-BUF -> F32 diverged from CPU by {worst}");
+
+        // (c) Display(ch=3) -> DMA-BUF -> Display(ch=3) drops out8 + staging_display and rebounds cleanly.
+        let (px_before, _) = display_on(&gpu, &input3, w, h, 3, &recipe, &inputs, 1.0).expect("Display(ch=3) before");
+        let full_disp_bytes = {
+            let cache = p.buffers.lock().unwrap();
+            let disp = cache.as_ref().unwrap().display.as_ref().unwrap();
+            assert!(disp.out8.is_some());
+            assert!(disp.staging_display.is_some());
+            disp.total_bytes()
+        };
+
+        let _ = display_dmabuf_with_submit(
+            &gpu,
+            &input3,
+            w,
+            h,
+            3,
+            &recipe,
+            &inputs,
+            1.0,
+            None,
+            super::super::preview_vram_cap(),
+            super::super::oversized_idle_evict(),
+            std::time::Instant::now(),
+            |_pool, enc, _rgb| Ok((gpu.queue.submit([enc.finish()]), ())),
+        )
+        .expect("Display(ch=3) -> DMA-BUF");
+        {
+            let cache = p.buffers.lock().unwrap();
+            let bufs = cache.as_ref().unwrap();
+            assert!(bufs.compute.staging_f32.is_none());
+            let disp = bufs.display.as_ref().unwrap();
+            assert!(disp.out8.is_none(), "DMA-BUF must drop host out8");
+            assert!(disp.staging_display.is_none(), "DMA-BUF must drop staging_display");
+            let saved = ((w * h * 3) as u64).next_multiple_of(4) + (w * h * 4) as u64;
+            assert_eq!(disp.total_bytes(), full_disp_bytes - saved);
+        }
+
+        let (px_after, _) = display_on(&gpu, &input3, w, h, 3, &recipe, &inputs, 1.0).expect("DMA-BUF -> Display(ch=3)");
+        assert_eq!(px_after, px_before, "Display(ch=3) after DMA-BUF must match bit-for-bit");
+        {
+            let cache = p.buffers.lock().unwrap();
+            let disp = cache.as_ref().unwrap().display.as_ref().unwrap();
+            assert!(disp.out8.is_some());
+            assert!(disp.staging_display.is_some());
+        }
+
+        // (d) Display(ch=4) leaves out8 = None and allocates staging_display only.
+        {
+            let _job = gpu.lock_job(true);
+            *p.buffers.lock().unwrap() = None;
+        }
+        let (px4, _) = display_on(&gpu, &input4, w, h, 4, &recipe, &inputs, 1.0).expect("Display(ch=4)");
+        assert_eq!(px4.len(), w * h * 4);
+        {
+            let cache = p.buffers.lock().unwrap();
+            let disp = cache.as_ref().unwrap().display.as_ref().unwrap();
+            assert!(disp.out8.is_none(), "ch=4 Display must not allocate unused out8");
+            assert!(disp.staging_display.is_some());
+        }
+    }
+
+    #[test]
+    fn dmabuf_warm_reuse_without_frame_end_eviction_and_idle_evict_on_entry() {
+        use std::time::{Duration, Instant};
+
+        use crate::pipeline::transfer::Transfer;
+        use crate::pipeline::{PointOps, white_balance};
+        use crate::preview_shm::ColorSpaceTag;
+
+        let _test_lock = super::super::TEST_GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(gpu) = super::super::acquire() else {
+            eprintln!("no GPU, skipped");
+            return;
+        };
+        let p = pipeline(&gpu).expect("local pipeline");
+        let recipe = Recipe { clarity: 15.0, sharpness: 20.0, ..Recipe::default() };
+        let transfer = Transfer::bt709();
+        let ops = PointOps::new(&recipe);
+        let (wr, wg, wb) = white_balance::kelvin_to_rgb_multipliers(recipe.wb_temperature, recipe.wb_tint);
+        let inputs = ops.gpu_inputs([wr, wg, wb], transfer);
+
+        let vram_cap = 1u64;
+        let idle_evict = Duration::from_secs(10);
+
+        {
+            let _job = gpu.lock_job(true);
+            *p.buffers.lock().unwrap() = None;
+        }
+
+        let t0 = Instant::now();
+
+        // Frame 1 (96x64) at t0: oversized vs vram_cap=1, must stay warm at frame end (Wave 3 Pitfall #5).
+        let input96 = vec![20_000u16; 96 * 64 * 3];
+        let _ = display_dmabuf_with_submit(
+            &gpu,
+            &input96,
+            96,
+            64,
+            3,
+            &recipe,
+            &inputs,
+            1.0,
+            None,
+            vram_cap,
+            idle_evict,
+            t0,
+            |_pool, enc, _rgb| Ok((gpu.queue.submit([enc.finish()]), ())),
+        )
+        .expect("frame 1");
+        {
+            let cache = p.buffers.lock().unwrap();
+            let bufs = cache.as_ref().expect("oversized DMA-BUF pool must NOT evict at frame end");
+            assert_eq!(bufs.compute.rgb_size, (96 * 64 * 12) as u64);
+            assert_eq!(bufs.display.as_ref().unwrap().pixel_cap, (96 * 64) as u64);
+        }
+
+        // Frame 2 (smaller 64x48) at t0 + 5s (< 10s idle): warm pool reused and last_used refreshed to t0 + 5s.
+        let input64 = vec![20_000u16; 64 * 48 * 3];
+        let _ = display_dmabuf_with_submit(
+            &gpu,
+            &input64,
+            64,
+            48,
+            3,
+            &recipe,
+            &inputs,
+            1.0,
+            None,
+            vram_cap,
+            idle_evict,
+            t0 + Duration::from_secs(5),
+            |_pool, enc, _rgb| Ok((gpu.queue.submit([enc.finish()]), ())),
+        )
+        .expect("frame 2 warm reuse");
+        {
+            let cache = p.buffers.lock().unwrap();
+            let bufs = cache.as_ref().unwrap();
+            assert_eq!(bufs.compute.rgb_size, (96 * 64 * 12) as u64);
+            assert_eq!(bufs.display.as_ref().unwrap().pixel_cap, (96 * 64) as u64);
+        }
+
+        // Frame 3 (64x48) at t0 + 14s (9s after Frame 2, > 10s after Frame 1): still warm,
+        // proving Frame 2 refreshed last_used without any Instant subtraction.
+        let _ = display_dmabuf_with_submit(
+            &gpu,
+            &input64,
+            64,
+            48,
+            3,
+            &recipe,
+            &inputs,
+            1.0,
+            None,
+            vram_cap,
+            idle_evict,
+            t0 + Duration::from_secs(14),
+            |_pool, enc, _rgb| Ok((gpu.queue.submit([enc.finish()]), ())),
+        )
+        .expect("frame 3 warm reuse after refresh");
+        {
+            let cache = p.buffers.lock().unwrap();
+            let bufs = cache.as_ref().unwrap();
+            assert_eq!(bufs.compute.rgb_size, (96 * 64 * 12) as u64);
+            assert_eq!(bufs.display.as_ref().unwrap().pixel_cap, (96 * 64) as u64);
+        }
+
+        // Frame 4 (64x48) at t0 + 25s (11s >= 10s idle after Frame 3): entry idle eviction reclaims and shrinks to 64x48.
+        let _ = display_dmabuf_with_submit(
+            &gpu,
+            &input64,
+            64,
+            48,
+            3,
+            &recipe,
+            &inputs,
+            1.0,
+            None,
+            vram_cap,
+            idle_evict,
+            t0 + Duration::from_secs(25),
+            |_pool, enc, _rgb| Ok((gpu.queue.submit([enc.finish()]), ())),
+        )
+        .expect("frame 4 post-idle eviction");
+        {
+            let cache = p.buffers.lock().unwrap();
+            let bufs = cache.as_ref().unwrap();
+            assert_eq!(bufs.compute.rgb_size, (64 * 48 * 12) as u64);
+            let disp = bufs.display.as_ref().unwrap();
+            assert_eq!(disp.pixel_cap, (64 * 48) as u64);
+            assert!(disp.out8.is_none());
+            assert!(disp.staging_display.is_none());
+        }
+
+        // Conditional real hardware DMA-BUF check when adapter supports full DMA-BUF export.
+        if gpu
+            .dmabuf_caps
+            .is_some_and(super::super::dmabuf::DmaBufCaps::is_supported)
+        {
+            let _ = display_dmabuf_on(&gpu, &input64, 64, 48, 3, &recipe, &inputs, 1.0, ColorSpaceTag::Srgb, None)
+                .expect("production display_dmabuf_on on HW GPU");
+            let cache = p.buffers.lock().unwrap();
+            let bufs = cache.as_ref().unwrap();
+            assert!(bufs.compute.staging_f32.is_none());
+            let disp = bufs.display.as_ref().unwrap();
+            assert!(disp.out8.is_none());
+            assert!(disp.staging_display.is_none());
+        }
+    }
+
+    #[test]
+    fn public_entry_points_reject_invalid_inputs_without_panicking() {
+        use crate::pipeline::transfer::Transfer;
+        use crate::pipeline::PointOps;
+        use crate::preview_shm::ColorSpaceTag;
+
+        let worst_recipe = Recipe {
+            clarity: 40.0,
+            texture: 40.0,
+            dehaze: 40.0,
+            midtone_detail: 40.0,
+            sharpness: 60.0,
+            denoise_lum: 50.0,
+            denoise_col: 60.0,
+            defringe: 60.0,
+            ..Recipe::default()
+        };
+        let ops = PointOps::new(&worst_recipe);
+        let inputs = ops.gpu_inputs([1.0, 1.0, 1.0], Transfer::bt709());
+
+        // required_halo must never overflow on extreme/non-finite scale.
+        let _ = required_halo(&worst_recipe, f32::INFINITY);
+        let _ = required_halo(&worst_recipe, f32::NAN);
+        let _ = required_halo(&worst_recipe, -1.0);
+
+        // recommended_band_rows rejects zero and overflowing dimensions.
+        assert!(recommended_band_rows(0, 100, &worst_recipe, 1.0).is_none());
+        assert!(recommended_band_rows(100, 0, &worst_recipe, 1.0).is_none());
+        assert!(recommended_band_rows(usize::MAX, usize::MAX, &worst_recipe, f32::INFINITY).is_none());
+
+        // compute_strip_plan rejects zero, > u32::MAX, zero limit/groups, and overflowing halo.
+        assert!(compute_strip_plan(0, 100, 0, 0, 128 << 20, 65_535).is_err());
+        assert!(compute_strip_plan(100, 0, 0, 0, 128 << 20, 65_535).is_err());
+        assert!(compute_strip_plan(usize::MAX, 1, 0, 0, 128 << 20, 65_535).is_err());
+        assert!(compute_strip_plan(1, usize::MAX, 0, 0, 128 << 20, 65_535).is_err());
+        assert!(compute_strip_plan(64, (u32::MAX as usize).saturating_add(1), 0, 0, 128 << 20, 65_535).is_err());
+        assert!(compute_strip_plan(64, 64, 0, 0, 128 << 20, 0).is_err());
+        assert!(compute_strip_plan(64, 64, 0, 0, 0, 65_535).is_err());
+        assert!(compute_strip_plan(64, 1000, usize::MAX, 0, 64 * 64 * 24, 65_535).is_err());
+
+        // run_checked & run
+        let mut small_f32 = vec![0.0f32; 16];
+        for (w, h) in [(0, 1000), (1000, 0), (usize::MAX, 2), (1usize << 40, 1usize << 40), (1024, 512)] {
+            assert!(matches!(
+                run_checked(&mut small_f32, w, h, &worst_recipe, 1.0),
+                super::super::StageOutcome::Skipped
+            ));
+            assert!(!run(&mut small_f32, w, h, &worst_recipe, 1.0));
+        }
+
+        // run_chained_checked & run_chained
+        let valid_u16 = vec![0u16; 1024 * 512 * 3];
+        let check_chained = |slice: &[u16], w: usize, ch: usize, y0: usize, y1: usize| {
+            assert!(matches!(
+                run_chained_checked(slice, w, ch, y0, y1, &worst_recipe, &inputs, 1.0, (0, 0, w, 512)),
+                super::super::StageOutcome::Skipped
+            ));
+            assert!(run_chained(slice, w, ch, y0, y1, &worst_recipe, &inputs, 1.0, (0, 0, w, 512)).is_none());
+        };
+        check_chained(&valid_u16, 0, 3, 0, 512);
+        check_chained(&valid_u16, 1024, 3, 256, 256);
+        check_chained(&valid_u16, 1024, 3, 600, 100);
+        check_chained(&valid_u16, 1024, 3, usize::MAX, 0);
+        for ch in [0, 1, 2, 5] {
+            check_chained(&valid_u16, 1024, ch, 0, 512);
+        }
+        check_chained(&valid_u16, usize::MAX, 3, 0, 2);
+        check_chained(&valid_u16, 1usize << 40, 3, 0, 1usize << 40);
+        check_chained(&valid_u16, 1024, 3, usize::MAX - 512, usize::MAX);
+        check_chained(&valid_u16[..valid_u16.len() - 1], 1024, 3, 0, 512);
+        check_chained(&valid_u16, 1024, 3, 0, 513);
+        check_chained(&valid_u16, 1024, 3, 600, 1200);
+
+        // run_display_checked, run_display_checked_with_proof, run_display
+        let check_display = |slice: &[u16], w: usize, h: usize, ch: usize| {
+            assert!(matches!(
+                run_display_checked(slice, w, h, ch, &worst_recipe, &inputs, 1.0),
+                super::super::StageOutcome::Skipped
+            ));
+            assert!(matches!(
+                run_display_checked_with_proof(slice, w, h, ch, &worst_recipe, &inputs, 1.0, None),
+                super::super::StageOutcome::Skipped
+            ));
+            assert!(run_display(slice, w, h, ch, &worst_recipe, &inputs, 1.0).is_none());
+        };
+        check_display(&valid_u16, 0, 512, 3);
+        check_display(&valid_u16, 1024, 0, 3);
+        for ch in [0, 1, 2, 5] {
+            check_display(&valid_u16, 1024, 512, ch);
+        }
+        check_display(&valid_u16, usize::MAX, 2, 3);
+        check_display(&valid_u16, 1usize << 40, 1usize << 40, 3);
+        check_display(&valid_u16[..valid_u16.len() - 1], 1024, 512, 3);
+
+        // run_display_dmabuf
+        for (slice, w, h, ch) in [
+            (valid_u16.as_slice(), 0, 512, 3),
+            (valid_u16.as_slice(), 1024, 0, 3),
+            (valid_u16.as_slice(), 1024, 512, 0),
+            (valid_u16.as_slice(), 1024, 512, 1),
+            (valid_u16.as_slice(), 1024, 512, 2),
+            (valid_u16.as_slice(), 1024, 512, 4),
+            (valid_u16.as_slice(), 1024, 512, 5),
+            (valid_u16.as_slice(), usize::MAX, 2, 3),
+            (valid_u16.as_slice(), 1usize << 40, 1usize << 40, 3),
+            (&valid_u16[..valid_u16.len() - 1], 1024, 512, 3),
+        ] {
+            assert!(
+                run_display_dmabuf(slice, w, h, ch, &worst_recipe, &inputs, 1.0, ColorSpaceTag::Srgb, None).is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn internal_gpu_runners_reject_invalid_inputs_on_gpu() {
+        use crate::pipeline::transfer::Transfer;
+        use crate::pipeline::PointOps;
+        use crate::preview_shm::ColorSpaceTag;
+
+        let _test_lock = super::super::TEST_GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(gpu) = super::super::acquire() else {
+            eprintln!("no GPU, skipped");
+            return;
+        };
+        let recipe = Recipe {
+            clarity: 20.0,
+            sharpness: 25.0,
+            layers: test_layers(),
+            ..Recipe::default()
+        };
+        let ops = PointOps::new(&recipe);
+        let inputs = ops.gpu_inputs([1.0, 1.0, 1.0], Transfer::bt709());
+        let limit = gpu_strip_limit(&gpu);
+
+        // run_on_with_limit
+        let orig = frame(32, 24);
+        let mut f32_buf = orig.clone();
+        assert!(run_on_with_limit(&gpu, &mut f32_buf, 0, 24, &recipe, 1.0, limit).is_err());
+        assert!(run_on_with_limit(&gpu, &mut f32_buf, 32, 0, &recipe, 1.0, limit).is_err());
+        assert!(run_on_with_limit(&gpu, &mut f32_buf, usize::MAX, 2, &recipe, 1.0, limit).is_err());
+        assert!(run_on_with_limit(&gpu, &mut f32_buf, 1usize << 40, 1usize << 40, &recipe, 1.0, limit).is_err());
+        let len_minus_one = f32_buf.len() - 1;
+        assert!(run_on_with_limit(&gpu, &mut f32_buf[..len_minus_one], 32, 24, &recipe, 1.0, limit).is_err());
+        assert_eq!(f32_buf, orig, "rejected run_on_with_limit must leave buf untouched");
+
+        // chained_on_with_limit invalid cases
+        let u16_buf = vec![16_000u16; 64 * 120 * 3];
+        assert!(chained_on_with_limit(&gpu, &u16_buf, 0, 3, 0, 120, &recipe, &inputs, 1.0, (0, 0, 64, 120), limit).is_err());
+        assert!(chained_on_with_limit(&gpu, &u16_buf, 64, 3, 10, 10, &recipe, &inputs, 1.0, (0, 0, 64, 120), limit).is_err());
+        assert!(chained_on_with_limit(&gpu, &u16_buf, 64, 3, 20, 10, &recipe, &inputs, 1.0, (0, 0, 64, 120), limit).is_err());
+        for ch in [0, 1, 2, 5] {
+            assert!(chained_on_with_limit(&gpu, &u16_buf, 64, ch, 0, 120, &recipe, &inputs, 1.0, (0, 0, 64, 120), limit).is_err());
+        }
+        assert!(chained_on_with_limit(&gpu, &u16_buf, usize::MAX, 3, 0, 2, &recipe, &inputs, 1.0, (0, 0, 64, 120), limit).is_err());
+        assert!(chained_on_with_limit(&gpu, &u16_buf, 1usize << 40, 3, 0, 1usize << 40, &recipe, &inputs, 1.0, (0, 0, 64, 120), limit).is_err());
+        assert!(chained_on_with_limit(&gpu, &u16_buf[..u16_buf.len() - 1], 64, 3, 0, 120, &recipe, &inputs, 1.0, (0, 0, 64, 120), limit).is_err());
+
+        // Multi-band chained_on_with_limit with frame.1 = usize::MAX must saturate cleanly without panicking.
+        let (halo, _) = effective_halo_and_blur(&recipe, 1.0, 64, 120);
+        let multi_limit = (64u64) * ((halo * 2 + 36) as u64) * 4 * PLANES;
+        let sat_ok = chained_on_with_limit(
+            &gpu,
+            &u16_buf,
+            64,
+            3,
+            0,
+            120,
+            &recipe,
+            &inputs,
+            1.0,
+            (0, usize::MAX, 100, 100),
+            multi_limit,
+        )
+        .expect("saturating frame.1 multi-band chained");
+        assert!(sat_ok.is_some());
+
+        // display_on_with_options invalid cases
+        let u16_small = vec![16_000u16; 32 * 24 * 3];
+        assert!(display_on_with_options(&gpu, &u16_small, 0, 24, 3, &recipe, &inputs, 1.0, limit, None, None).is_err());
+        assert!(display_on_with_options(&gpu, &u16_small, 32, 0, 3, &recipe, &inputs, 1.0, limit, None, None).is_err());
+        for ch in [0, 1, 2, 5] {
+            assert!(display_on_with_options(&gpu, &u16_small, 32, 24, ch, &recipe, &inputs, 1.0, limit, None, None).is_err());
+        }
+        assert!(display_on_with_options(&gpu, &u16_small, usize::MAX, 2, 3, &recipe, &inputs, 1.0, limit, None, None).is_err());
+        assert!(display_on_with_options(&gpu, &u16_small, 1usize << 40, 1usize << 40, 3, &recipe, &inputs, 1.0, limit, None, None).is_err());
+        assert!(display_on_with_options(&gpu, &u16_small[..u16_small.len() - 1], 32, 24, 3, &recipe, &inputs, 1.0, limit, None, None).is_err());
+
+        // display_dmabuf_on invalid cases (rejected before DMA-BUF pool init)
+        for (slice, w, h, ch) in [
+            (u16_small.as_slice(), 0, 24, 3),
+            (u16_small.as_slice(), 32, 0, 3),
+            (u16_small.as_slice(), 32, 24, 0),
+            (u16_small.as_slice(), 32, 24, 1),
+            (u16_small.as_slice(), 32, 24, 2),
+            (u16_small.as_slice(), 32, 24, 4),
+            (u16_small.as_slice(), 32, 24, 5),
+            (u16_small.as_slice(), usize::MAX, 2, 3),
+            (u16_small.as_slice(), 1usize << 40, 1usize << 40, 3),
+            (&u16_small[..u16_small.len() - 1], 32, 24, 3),
+        ] {
+            assert!(display_dmabuf_on(&gpu, slice, w, h, ch, &recipe, &inputs, 1.0, ColorSpaceTag::Srgb, None).is_err());
+        }
+
+        // execute_bands invalid cases
+        {
+            let _job = gpu.lock_job(true);
+            let mut out = vec![0.0f32; 32 * 24 * 3];
+            let host_short = vec![0.0f32; 16];
+            // w == 0
+            assert!(execute_bands(
+                &gpu,
+                0,
+                vec![BandJob { strip_h: 8, valid_y0: 0, out_y0: 0, out_y1: 8, steps: Vec::new(), src: BandSrc::InPlaceF32 }],
+                &[],
+                Out::F32(&mut out),
+                limit,
+            ).is_err());
+            // out_y1 < out_y0
+            assert!(execute_bands(
+                &gpu,
+                32,
+                vec![BandJob { strip_h: 8, valid_y0: 0, out_y0: 10, out_y1: 5, steps: Vec::new(), src: BandSrc::InPlaceF32 }],
+                &[],
+                Out::F32(&mut out),
+                limit,
+            ).is_err());
+            // out_y1 == out_y0
+            assert!(execute_bands(
+                &gpu,
+                32,
+                vec![BandJob { strip_h: 8, valid_y0: 0, out_y0: 5, out_y1: 5, steps: Vec::new(), src: BandSrc::InPlaceF32 }],
+                &[],
+                Out::F32(&mut out),
+                limit,
+            ).is_err());
+            // strip_h == 0
+            assert!(execute_bands(
+                &gpu,
+                32,
+                vec![BandJob { strip_h: 0, valid_y0: 0, out_y0: 0, out_y1: 4, steps: Vec::new(), src: BandSrc::InPlaceF32 }],
+                &[],
+                Out::F32(&mut out),
+                limit,
+            ).is_err());
+            // short Out::F32 slice
+            let mut tiny_out = vec![0.0f32; 16];
+            assert!(execute_bands(
+                &gpu,
+                32,
+                vec![BandJob { strip_h: 8, valid_y0: 0, out_y0: 0, out_y1: 8, steps: Vec::new(), src: BandSrc::InPlaceF32 }],
+                &[],
+                Out::F32(&mut tiny_out),
+                limit,
+            ).is_err());
+            // Out::F32 valid_y0 + valid_rows > strip_h
+            assert!(execute_bands(
+                &gpu,
+                32,
+                vec![BandJob { strip_h: 8, valid_y0: 4, out_y0: 0, out_y1: 8, steps: Vec::new(), src: BandSrc::InPlaceF32 }],
+                &[],
+                Out::F32(&mut out),
+                limit,
+            ).is_err());
+            // short BandSrc::HostF32
+            assert!(execute_bands(
+                &gpu,
+                32,
+                vec![BandJob { strip_h: 8, valid_y0: 0, out_y0: 0, out_y1: 8, steps: Vec::new(), src: BandSrc::HostF32(&host_short) }],
+                &[],
+                Out::F32(&mut out),
+                limit,
+            ).is_err());
+            // Out::Display invalid ch (2 and 5)
+            for bad_ch in [2usize, 5] {
+                let mut px = Vec::new();
+                let mut words = Vec::new();
+                assert!(execute_bands(
+                    &gpu,
+                    32,
+                    vec![BandJob { strip_h: 8, valid_y0: 0, out_y0: 0, out_y1: 8, steps: Vec::new(), src: BandSrc::Custom(Box::new(|_| Ok(()))) }],
+                    &[],
+                    Out::Display { ch: bad_ch, pixels: &mut px, words: &mut words, proof_lut: None },
+                    limit,
+                ).is_err());
+            }
+        }
+
+        // Subsequent valid run_on must succeed cleanly.
+        let mut valid = frame(32, 24);
+        run_on(&gpu, &mut valid, 32, 24, &recipe, 1.0).expect("valid run_on after rejected calls");
     }
 }

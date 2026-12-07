@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import OmaStudio.Host
 
 Rectangle {
     id: root
@@ -22,8 +23,8 @@ Rectangle {
         if (!src || src.length === 0) return "";
         if (src.indexOf("image://") === 0 || src.indexOf("file://") === 0 || src.indexOf("qrc:/") === 0)
             return src;
-        var url = "file://" + src + "?v=" + rev;
-        return url;
+        var url = Host.localFileUrl(src);
+        return url !== "" ? (url + "?v=" + rev) : "";
     }
 
     function syncFallbackImages() {

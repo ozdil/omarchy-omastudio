@@ -13,26 +13,54 @@ pub fn apply_vignette(
     height: u32,
     vignette_amount: f32,
 ) -> (f32, f32, f32) {
-    if vignette_amount.abs() < 0.01 {
+    apply_vignette_usize(r, g, b, x as usize, y as usize, width as usize, height as usize, vignette_amount)
+}
+
+/// Internal `usize`-coordinate variant of [`apply_vignette`] so large frame
+/// dimensions (e.g. `1usize << 32`) cast directly to `f32` instead of truncating
+/// through `u32` (which would wrap `1 << 32` to `0`).
+#[inline(always)]
+pub(crate) fn apply_vignette_usize(
+    r: f32,
+    g: f32,
+    b: f32,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    vignette_amount: f32,
+) -> (f32, f32, f32) {
+    if !vignette_amount.is_finite() || vignette_amount.abs() < 0.01 || width == 0 || height == 0 {
         return (r, g, b);
     }
+    let vignette_amount = vignette_amount.clamp(-100.0, 100.0);
 
     let cx = width as f32 / 2.0;
     let cy = height as f32 / 2.0;
-    let max_dist = (cx * cx + cy * cy).sqrt();
+    let max_dist = cx.hypot(cy);
+    if !max_dist.is_finite() || max_dist <= 0.0 {
+        return (r, g, b);
+    }
 
     let dx = x as f32 - cx;
     let dy = y as f32 - cy;
-    let dist = (dx * dx + dy * dy).sqrt() / max_dist;
+    let dist = dx.hypot(dy) / max_dist;
+    if !dist.is_finite() {
+        return (r, g, b);
+    }
 
     // Smooth cosine falloff from 0.4 radius to outer edge
     let falloff = ((dist - 0.4) / 0.6).clamp(0.0, 1.0);
     let smooth = falloff * falloff * (3.0 - 2.0 * falloff);
 
     let factor = 1.0 + (vignette_amount / 100.0) * smooth;
-    let clamped_factor = factor.max(0.0);
+    let clamped_factor = if factor.is_finite() { factor.clamp(0.0, 2.0) } else { 1.0 };
 
-    (r * clamped_factor, g * clamped_factor, b * clamped_factor)
+    let scale_ch = |v: f32| {
+        let out = v * clamped_factor;
+        if out.is_finite() { out } else { v }
+    };
+    (scale_ch(r), scale_ch(g), scale_ch(b))
 }
 
 /// Reduces chromatic aberration fringing (purple and green edges) of one pixel.
@@ -40,7 +68,7 @@ pub fn apply_vignette(
 /// occur there, so purple flowers and green leaves away from edges keep their colour.
 #[inline(always)]
 pub fn apply_defringe(r: f32, g: f32, b: f32, amount: f32, edge: f32) -> (f32, f32, f32) {
-    if amount <= 0.01 || edge <= 0.001 {
+    if !amount.is_finite() || !edge.is_finite() || amount <= 0.01 || edge <= 0.001 {
         return (r, g, b);
     }
     let factor = (amount / 100.0).clamp(0.0, 1.0) * edge.clamp(0.0, 1.0);
@@ -64,14 +92,25 @@ pub fn apply_defringe(r: f32, g: f32, b: f32, amount: f32, edge: f32) -> (f32, f
 /// Defringe over a buffer: the strength follows the local luminance contrast,
 /// spread a few pixels (`scale`d to the frame) to reach the whole fringe beside an edge.
 pub fn apply_defringe_buffer(rgb_buffer: &mut [f32], width: usize, height: usize, amount: f32, scale: f32) {
-    if amount <= 0.01 || width < 3 || height < 3 || rgb_buffer.len() < width * height * 3 {
+    if !amount.is_finite() || amount <= 0.01 || width < 3 || height < 3 {
         return;
     }
+    let Some(num_pixels) = width.checked_mul(height) else {
+        return;
+    };
+    let Some(expected) = num_pixels.checked_mul(3) else {
+        return;
+    };
+    if rgb_buffer.len() < expected {
+        return;
+    }
+    let rgb_buffer = &mut rgb_buffer[..expected];
+    let scale = if scale.is_finite() { scale.clamp(0.25, 1024.0) } else { 1.0 };
     let luma: Vec<f32> = rgb_buffer
-        .par_chunks(3)
+        .par_chunks_exact(3)
         .map(|p| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2])
         .collect();
-    let mut grad = vec![0.0f32; width * height];
+    let mut grad = vec![0.0f32; num_pixels];
     grad.par_chunks_mut(width).enumerate().for_each(|(y, row)| {
         let (yp, yn) = (y.saturating_sub(1), (y + 1).min(height - 1));
         for (x, g) in row.iter_mut().enumerate() {
@@ -82,7 +121,7 @@ pub fn apply_defringe_buffer(rgb_buffer: &mut [f32], width: usize, height: usize
         }
     });
     let spread = crate::pipeline::presence::fast_separable_blur(&grad, width, height, crate::pipeline::presence::scaled_radius(2, scale));
-    rgb_buffer.par_chunks_mut(3).zip(spread.par_iter()).for_each(|(p, &e)| {
+    rgb_buffer.par_chunks_exact_mut(3).zip(spread.par_iter()).for_each(|(p, &e)| {
         let edge = ((e - 0.01) / 0.05).clamp(0.0, 1.0);
         let (r, g, b) = apply_defringe(p[0], p[1], p[2], amount, edge);
         p[0] = r;
@@ -118,14 +157,26 @@ pub fn apply_detail_scaled(
     denoise_col: f32,
     scale: f32,
 ) {
+    let sharpness = if sharpness.is_finite() { sharpness.clamp(0.0, 100.0) } else { 0.0 };
+    let denoise_lum = if denoise_lum.is_finite() { denoise_lum.clamp(0.0, 100.0) } else { 0.0 };
+    let denoise_col = if denoise_col.is_finite() { denoise_col.clamp(0.0, 100.0) } else { 0.0 };
     if sharpness <= 0.1 && denoise_lum <= 0.1 && denoise_col <= 0.1 {
         return;
     }
-
-    let num_pixels = width * height;
-    if rgb_buffer.len() < num_pixels * 3 || width < 3 || height < 3 {
+    if width < 3 || height < 3 {
         return;
     }
+    let Some(num_pixels) = width.checked_mul(height) else {
+        return;
+    };
+    let Some(expected) = num_pixels.checked_mul(3) else {
+        return;
+    };
+    if rgb_buffer.len() < expected {
+        return;
+    }
+    let rgb_buffer = &mut rgb_buffer[..expected];
+    let scale = if scale.is_finite() { scale.clamp(0.25, 1024.0) } else { 1.0 };
 
     // Extract Luminance and Chrominance (Cr, Cb) channels
     let mut luma = vec![0.0f32; num_pixels];
@@ -221,7 +272,7 @@ pub fn apply_detail_scaled(
     });
 
     // Reconstruct RGB with filtered luminance and chrominance
-    rgb_buffer.par_chunks_mut(3).enumerate().for_each(|(i, rgb)| {
+    rgb_buffer.par_chunks_exact_mut(3).enumerate().for_each(|(i, rgb)| {
         let l = luma_out[i];
         let r_diff = if let Some(ref c) = cr_smooth { c[i] } else { cr[i] };
         let b_diff = if let Some(ref c) = cb_smooth { c[i] } else { cb[i] };
@@ -253,12 +304,21 @@ pub struct LensDistortion {
 impl LensDistortion {
     /// None when `distortion` (-100..100) is too small to have an effect.
     pub fn new(width: usize, height: usize, distortion: f32) -> Option<Self> {
-        if distortion.abs() < 0.1 || width == 0 || height == 0 {
+        if !distortion.is_finite() || distortion.abs() < 0.1 || width == 0 || height == 0 {
             return None;
         }
         let (cx, cy) = (width as f32 / 2.0, height as f32 / 2.0);
-        let k1 = (distortion / 100.0) * 0.15;
-        Some(Self { cx, cy, inv_max_r2: 1.0 / (cx * cx + cy * cy), k1, fill: 1.0 / (1.0 + k1.max(0.0)) })
+        let max_r = cx.hypot(cy);
+        let max_r2 = max_r * max_r;
+        if !max_r2.is_finite() || max_r2 <= 0.0 {
+            return None;
+        }
+        let inv_max_r2 = 1.0 / max_r2;
+        if !inv_max_r2.is_finite() {
+            return None;
+        }
+        let k1 = (distortion.clamp(-100.0, 100.0) / 100.0) * 0.15;
+        Some(Self { cx, cy, inv_max_r2, k1, fill: 1.0 / (1.0 + k1.max(0.0)) })
     }
 
     /// Where the output pixel (x, y) samples the source image.
@@ -289,7 +349,10 @@ pub fn perspective_matrix(width: usize, height: usize, vertical: f32, horizontal
     }
     let ax = (vertical.clamp(-100.0, 100.0) / 100.0 * PERSPECTIVE_MAX_DEGREES).to_radians();
     let ay = (horizontal.clamp(-100.0, 100.0) / 100.0 * PERSPECTIVE_MAX_DEGREES).to_radians();
-    let f = PERSPECTIVE_FOCAL * ((width * width + height * height) as f32).sqrt() / 2.0;
+    let f = PERSPECTIVE_FOCAL * (width as f32).hypot(height as f32) / 2.0;
+    if !f.is_finite() || f <= 0.0 {
+        return None;
+    }
     let (sx, cx) = ax.sin_cos();
     let (sy, cy) = ay.sin_cos();
     // R = Ry * Rx; the plane's points (x, y, 0) move to R (x, y, 0) + (0, 0, f) and are
@@ -383,18 +446,24 @@ impl Geometry {
 /// Resamples the developed photo through `geometry` (lens distortion and perspective).
 /// Samples outside the photo are black.
 pub fn apply_geometry(input: &[f32], width: usize, height: usize, channels: usize, geometry: &Geometry) -> Vec<f32> {
-    if width == 0 || height == 0 || channels == 0 {
+    let Some(row_stride) = width.checked_mul(channels) else {
+        return Vec::new();
+    };
+    let Some(expected) = row_stride.checked_mul(height) else {
+        return Vec::new();
+    };
+    if width == 0 || height == 0 || channels == 0 || input.len() < expected {
         return Vec::new();
     }
-    let mut output = vec![0.0f32; input.len()];
-    output.par_chunks_mut(width * channels).enumerate().for_each(|(y_idx, row)| {
+    let mut output = vec![0.0f32; expected];
+    output.par_chunks_mut(row_stride).enumerate().for_each(|(y_idx, row)| {
         for x_idx in 0..width {
             let (src_x, src_y) = geometry.source(x_idx as f32, y_idx as f32);
             let px = x_idx * channels;
             if src_x >= 0.0 && src_x <= (width - 1) as f32 && src_y >= 0.0 && src_y <= (height - 1) as f32 {
-                let (x0, y0) = (src_x.floor() as usize, src_y.floor() as usize);
+                let (x0, y0) = ((src_x.floor() as usize).min(width - 1), (src_y.floor() as usize).min(height - 1));
                 let (x1, y1) = ((x0 + 1).min(width - 1), (y0 + 1).min(height - 1));
-                let (fx, fy) = (src_x - x0 as f32, src_y - y0 as f32);
+                let (fx, fy) = ((src_x - x0 as f32).clamp(0.0, 1.0), (src_y - y0 as f32).clamp(0.0, 1.0));
                 for c in 0..channels.min(3) {
                     let at = |yy: usize, xx: usize| input[(yy * width + xx) * channels + c];
                     let top = at(y0, x0) * (1.0 - fx) + at(y0, x1) * fx;
@@ -480,5 +549,87 @@ mod tests {
         assert!(sx >= -0.01 && sy >= -0.01, "corner samples ({sx}, {sy})");
         let (sx, sy) = lens.source(399.0, 299.0);
         assert!(sx <= 399.5 && sy <= 299.5);
+    }
+
+    #[test]
+    fn perspective_and_geometry_guard_overflow_invalid_dims_and_large_f32_rounding() {
+        // perspective_matrix must never overflow usize multiplication on huge dimensions.
+        let m_max = perspective_matrix(usize::MAX, usize::MAX, 10.0, 5.0, 100.0)
+            .expect("perspective_matrix should handle usize::MAX without overflow");
+        assert!(m_max.iter().all(|v| v.is_finite()), "non-finite entries: {m_max:?}");
+
+        let m_2p32 = perspective_matrix(1usize << 32, 4, 10.0, 0.0, 100.0)
+            .expect("perspective_matrix should handle 1<<32 without overflow");
+        assert!(m_2p32.iter().all(|v| v.is_finite()), "non-finite entries: {m_2p32:?}");
+
+        assert!(LensDistortion::new(100, 100, f32::NAN).is_none());
+        assert!(LensDistortion::new(100, 100, f32::INFINITY).is_none());
+
+        // apply_geometry guards zero dims, overflow, short buffers, and oversized trailing floats.
+        let geom = Geometry::new(4, 4, &crate::recipe::Recipe { lens_distortion: 20.0, ..Default::default() }).unwrap();
+        assert!(apply_geometry(&[], 0, 4, 3, &geom).is_empty());
+        assert!(apply_geometry(&[], 4, 0, 3, &geom).is_empty());
+        assert!(apply_geometry(&[], 4, 4, 0, &geom).is_empty());
+        assert!(apply_geometry(&[0.5; 12], usize::MAX, 2, 3, &geom).is_empty());
+        assert!(apply_geometry(&[0.5; 6], 4, 4, 3, &geom).is_empty());
+        let oversized = vec![0.5f32; 4 * 4 * 3 + 5];
+        assert_eq!(apply_geometry(&oversized, 4, 4, 3, &geom).len(), 4 * 4 * 3);
+
+        // apply_detail_scaled & apply_defringe_buffer guard overflow, NaN sliders, and trailing floats.
+        let mut buf_trail = vec![0.5f32; 4 * 4 * 3 + 2];
+        apply_detail_scaled(&mut buf_trail, usize::MAX, 3, 50.0, 50.0, 50.0, 1.0);
+        apply_detail_scaled(&mut buf_trail, 4, 4, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN);
+        apply_detail_scaled(&mut buf_trail, 4, 4, 50.0, 30.0, 30.0, 1.0);
+        assert!(buf_trail.iter().all(|v| v.is_finite()));
+
+        let mut defringe_trail = vec![0.5f32; 4 * 4 * 3 + 2];
+        apply_defringe_buffer(&mut defringe_trail, usize::MAX, 3, 80.0, 1.0);
+        apply_defringe_buffer(&mut defringe_trail, 4, 4, f32::NAN, f32::NAN);
+        apply_defringe_buffer(&mut defringe_trail, 4, 4, 80.0, 1.0);
+        assert!(defringe_trail.iter().all(|v| v.is_finite()));
+
+        // apply_vignette & apply_vignette_usize guard zero dims, non-finite amount, and 1<<32 dims.
+        assert_eq!(apply_vignette(0.5, 0.5, 0.5, 0, 0, 0, 0, -50.0), (0.5, 0.5, 0.5));
+        assert_eq!(apply_vignette(0.5, 0.5, 0.5, 2, 2, 10, 10, f32::INFINITY), (0.5, 0.5, 0.5));
+        assert_eq!(apply_vignette(0.5, 0.5, 0.5, 2, 2, 10, 10, f32::NAN), (0.5, 0.5, 0.5));
+        let (vr, vg, vb) = apply_vignette_usize(0.5, 0.5, 0.5, 0, 0, 1usize << 32, 1usize << 32, -40.0);
+        assert!(vr.is_finite() && vg.is_finite() && vb.is_finite() && vr < 0.5);
+
+        // CH-1: Extreme finite vignette_amount clamps to -100..=100 (gain in [0.0, 2.0]) on HDR pixels.
+        let hdr_pos_ref = apply_vignette(1000.0, 500.0, 200.0, 0, 0, 64, 64, 100.0);
+        let hdr_neg_ref = apply_vignette(1000.0, 500.0, 200.0, 0, 0, 64, 64, -100.0);
+        for extreme_pos in [1e38f32, f32::MAX] {
+            let out = apply_vignette(1000.0, 500.0, 200.0, 0, 0, 64, 64, extreme_pos);
+            assert!(out.0.is_finite() && out.1.is_finite() && out.2.is_finite(), "non-finite vignette: {out:?}");
+            assert!(out.0 <= 2000.0 && out.1 <= 1000.0 && out.2 <= 400.0);
+            assert_eq!(out, hdr_pos_ref);
+        }
+        for extreme_neg in [-1e38f32, f32::MIN] {
+            let out = apply_vignette(1000.0, 500.0, 200.0, 0, 0, 64, 64, extreme_neg);
+            assert!(out.0.is_finite() && out.1.is_finite() && out.2.is_finite());
+            assert!(out.0 >= 0.0 && out.1 >= 0.0 && out.2 >= 0.0);
+            assert_eq!(out, hdr_neg_ref);
+        }
+
+        // CH-1: Extreme finite sharpness/denoise_lum on HDR [100..1000] and SDR [0.1..0.8] stay finite and clamped.
+        let make_pattern = |lo: f32, hi: f32| -> Vec<f32> {
+            (0..16 * 16 * 3)
+                .map(|i| lo + ((i * 37) % 100) as f32 / 99.0 * (hi - lo))
+                .collect()
+        };
+        for (lo, hi) in [(100.0f32, 1000.0f32), (0.1f32, 0.8f32)] {
+            let mut clamped_ref = make_pattern(lo, hi);
+            apply_detail_scaled(&mut clamped_ref, 16, 16, 100.0, 100.0, 100.0, 1024.0);
+            for extreme in [1e38f32, f32::MAX] {
+                let mut buf_both = make_pattern(lo, hi);
+                apply_detail_scaled(&mut buf_both, 16, 16, extreme, extreme, extreme, extreme);
+                assert!(buf_both.iter().all(|v| v.is_finite()), "non-finite detail output on [{lo}..{hi}]");
+                assert_eq!(buf_both, clamped_ref);
+
+                let mut buf_dn_only = make_pattern(lo, hi);
+                apply_detail_scaled(&mut buf_dn_only, 16, 16, 0.0, extreme, 0.0, 1.0);
+                assert!(buf_dn_only.iter().all(|v| v.is_finite()), "non-finite denoise_lum output on [{lo}..{hi}]");
+            }
+        }
     }
 }

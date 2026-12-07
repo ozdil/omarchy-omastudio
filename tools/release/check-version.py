@@ -2,8 +2,9 @@
 """Check that every place that states OmaStudio's version agrees.
 
 The version lives in Cargo.toml and app/Cargo.toml (the binaries and the
-About dialog read it through CARGO_PKG_VERSION), Cargo.lock, PKGBUILD and
-omarchy-plugin/manifest.json. CI runs this on every pull request.
+About dialog read it through CARGO_PKG_VERSION), Cargo.lock, PKGBUILD,
+omarchy-plugin/manifest.json, docs/guide/en.md, site/index.html, and
+site/app.js. CI runs this on every pull request.
 
 With a tag (`check-version.py v3.2.0`, as the release workflow does) it also
 checks that the tag names that version and that CHANGELOG.md has a section
@@ -41,10 +42,55 @@ def lock_version(name: str) -> str:
 
 
 def pkgbuild_version() -> str:
-    m = re.search(r"^pkgver=(\S+)$", (ROOT / "PKGBUILD").read_text(encoding="utf-8"), re.M)
+    m = re.search(r"^pkgver=(\S+)$", (ROOT / "PKGBUILD").read_text(encoding="utf-8"), re.MULTILINE)
     if not m:
         raise SystemExit("PKGBUILD: no pkgver")
     return m.group(1)
+
+
+def check_site_versions(root: Path, version: str, major_minor: str) -> list[str]:
+    """Validate all 12 version references in site/index.html (6) and site/app.js (6)."""
+    errors: list[str] = []
+
+    index_text = (root / "site" / "index.html").read_text(encoding="utf-8")
+
+    brand_versions = re.findall(r'<span\s+class="brand-version">v([^<]+)</span>', index_text)
+    if len(brand_versions) != 1:
+        errors.append(f"site/index.html: expected 1 brand-version badge, found {len(brand_versions)}")
+    for found_ver in brand_versions:
+        if found_ver != version:
+            errors.append(f"site/index.html: brand-version v{found_ver} (Cargo.toml says v{version})")
+
+    # Case-sensitive word boundary so HTML attributes like popover="auto" never match.
+    ver_assignments = re.findall(r"""\bVER=(?:["'])?([^\s;'"<>]+)(?:["'])?""", index_text)
+    if len(ver_assignments) < 2:
+        errors.append(
+            f"site/index.html: expected >= 2 'VER=' archive version assignments, found {len(ver_assignments)}"
+        )
+    for found_ver in ver_assignments:
+        if found_ver != version:
+            errors.append(f"site/index.html: VER={found_ver} (Cargo.toml says {version})")
+
+    html_series = re.findall(r"\bOmaStudio\s+(\d+\.\d+(?:\.\d+)?)\b", index_text, re.IGNORECASE)
+    if len(html_series) < 3:
+        errors.append(
+            f"site/index.html: expected >= 3 'OmaStudio MAJOR.MINOR' references, found {len(html_series)}"
+        )
+    for found_series in html_series:
+        if found_series != major_minor:
+            errors.append(f"site/index.html: OmaStudio {found_series} (Cargo.toml says {major_minor})")
+
+    app_js_text = (root / "site" / "app.js").read_text(encoding="utf-8")
+    js_series = re.findall(r"\bOmaStudio\s+(\d+\.\d+(?:\.\d+)?)\b", app_js_text, re.IGNORECASE)
+    if len(js_series) < 6:
+        errors.append(
+            f"site/app.js: expected >= 6 'OmaStudio MAJOR.MINOR' references, found {len(js_series)}"
+        )
+    for found_series in js_series:
+        if found_series != major_minor:
+            errors.append(f"site/app.js: OmaStudio {found_series} (Cargo.toml says {major_minor})")
+
+    return errors
 
 
 def main() -> int:
@@ -62,7 +108,7 @@ def main() -> int:
         errors.append(f"Cargo.toml: {version} is not a semantic version (MAJOR.MINOR.PATCH)")
 
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    if not re.search(r"^## \[Unreleased\]", changelog, re.M):
+    if not re.search(r"^## \[Unreleased\]", changelog, re.MULTILINE):
         errors.append("CHANGELOG.md: no '## [Unreleased]' section")
 
     major_minor = ".".join(version.split(".")[:2])
@@ -73,11 +119,13 @@ def main() -> int:
     elif guide_match.group(1) != major_minor:
         errors.append(f"docs/guide/en.md: OmaStudio {guide_match.group(1)} (Cargo.toml says {major_minor})")
 
+    errors.extend(check_site_versions(ROOT, version, major_minor))
+
     if len(sys.argv) > 1:
         tag = sys.argv[1].removeprefix("refs/tags/")
         if tag != f"v{version}":
             errors.append(f"tag {tag} does not match version {version} (expected v{version})")
-        if not re.search(r"^## \[" + re.escape(version) + r"\] - \d{4}-\d{2}-\d{2}$", changelog, re.M):
+        if not re.search(r"^## \[" + re.escape(version) + r"\] - \d{4}-\d{2}-\d{2}$", changelog, re.MULTILINE):
             errors.append(f"CHANGELOG.md: no '## [{version}] - YYYY-MM-DD' section")
 
     if errors:

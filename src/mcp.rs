@@ -215,60 +215,110 @@ fn text(value: impl std::fmt::Display) -> Vec<Value> {
     vec![json!({ "type": "text", "text": value.to_string() })]
 }
 
-fn call_tool(name: &str, args: &Value) -> Option<Result<Vec<Value>, String>> {
-    let result = match name {
-        "inspect_photo" => required(args, "path").and_then(|p| engine(&["inspect", p])).map(text),
-        "auto_enhance" => required(args, "path").and_then(|p| engine(&["ai-auto", p])).map(text),
-        "render_preview" => render_preview(args),
+#[derive(Debug, PartialEq, Eq)]
+struct EngineCliCall {
+    argv: Vec<String>,
+    stdin: Option<String>,
+    timeout: Duration,
+}
+
+fn build_engine_tool_cli(name: &str, args: &Value) -> Option<Result<EngineCliCall, String>> {
+    let built: Result<EngineCliCall, String> = match name {
+        "inspect_photo" => required(args, "path").map(|p| EngineCliCall {
+            argv: vec!["inspect".into(), "--".into(), p.into()],
+            stdin: None,
+            timeout: ENGINE_TIMEOUT,
+        }),
+        "auto_enhance" => required(args, "path").map(|p| EngineCliCall {
+            argv: vec!["ai-auto".into(), "--".into(), p.into()],
+            stdin: None,
+            timeout: ENGINE_TIMEOUT,
+        }),
         "export_photo" => (|| {
             let path = required(args, "path")?;
-            let mut cli = vec!["export".to_string(), path.to_string()];
+            let mut argv = vec!["export".to_string()];
             let recipe_line = recipe_arg(args)?.map(|mut r| {
                 r.push('\n');
                 r
             });
             if recipe_line.is_some() {
-                cli.extend(["--recipe".into(), "-".into()]);
+                argv.extend(["--recipe".into(), "-".into()]);
             }
             if let Some(o) = args.get("options").filter(|o| o.is_object()) {
-                cli.extend(["--options".into(), o.to_string()]);
+                argv.extend(["--options".into(), o.to_string()]);
             }
-            engine_with_stdin(&cli, recipe_line.as_deref().map(str::as_bytes), ENGINE_LONG_TIMEOUT).map(text)
+            argv.extend(["--".into(), path.into()]);
+            Ok(EngineCliCall {
+                argv,
+                stdin: recipe_line,
+                timeout: ENGINE_LONG_TIMEOUT,
+            })
         })(),
-        "scan_folder" => required(args, "dir").and_then(|d| engine(&["scan", d])).map(text),
+        "scan_folder" => required(args, "dir").map(|d| EngineCliCall {
+            argv: vec!["scan".into(), "--".into(), d.into()],
+            stdin: None,
+            timeout: ENGINE_TIMEOUT,
+        }),
         "catalog_query" => {
-            let mut cli = vec!["catalog".to_string(), "query".into()];
+            let mut argv = vec!["catalog".to_string(), "query".into()];
             if let Some(r) = args.get("min_rating").and_then(Value::as_u64) {
-                cli.extend(["--rating".into(), r.to_string()]);
+                argv.extend(["--rating".into(), r.to_string()]);
             }
-            for (key, flag) in [("flag", "--flag"), ("camera_model", "--model"), ("search", "--search")] {
+            for (key, flag) in [
+                ("flag", "--flag"),
+                ("camera_model", "--model"),
+                ("search", "--search"),
+            ] {
                 if let Some(v) = str_arg(args, key) {
-                    cli.extend([flag.into(), v.into()]);
+                    argv.extend([flag.into(), v.into()]);
                 }
             }
-            engine(&cli).map(text)
+            Ok(EngineCliCall {
+                argv,
+                stdin: None,
+                timeout: ENGINE_TIMEOUT,
+            })
         }
         "set_culling" => (|| {
             let path = required(args, "path")?;
-            let mut cli = vec!["catalog".to_string(), "cull".into(), path.into()];
+            let mut argv = vec!["catalog".to_string(), "cull".into()];
             if let Some(r) = args.get("rating").and_then(Value::as_u64) {
-                cli.extend(["--rating".into(), r.to_string()]);
+                argv.extend(["--rating".into(), r.to_string()]);
             }
             for (key, flag) in [("flag", "--flag"), ("color_label", "--color")] {
                 if let Some(v) = str_arg(args, key) {
-                    cli.extend([flag.into(), v.into()]);
+                    argv.extend([flag.into(), v.into()]);
                 }
             }
-            engine(&cli).map(text)
-        })(),
-        "read_fuji_recipe" => required(args, "path").and_then(|p| engine(&["fuji-recipe", p])).map(text),
-        "list_fuji_recipes" => engine(&["fuji-recipe", "list"]).map(text),
-        "save_fuji_recipe" => required(args, "path")
-            .and_then(|p| match str_arg(args, "label") {
-                Some(label) => engine(&["fuji-recipe", "save", p, "--label", label]),
-                None => engine(&["fuji-recipe", "save", p]),
+            argv.extend(["--".into(), path.into()]);
+            Ok(EngineCliCall {
+                argv,
+                stdin: None,
+                timeout: ENGINE_TIMEOUT,
             })
-            .map(text),
+        })(),
+        "read_fuji_recipe" => required(args, "path").map(|p| EngineCliCall {
+            argv: vec!["fuji-recipe".into(), "--".into(), p.into()],
+            stdin: None,
+            timeout: ENGINE_TIMEOUT,
+        }),
+        "list_fuji_recipes" => Ok(EngineCliCall {
+            argv: vec!["fuji-recipe".into(), "list".into()],
+            stdin: None,
+            timeout: ENGINE_TIMEOUT,
+        }),
+        "save_fuji_recipe" => required(args, "path").map(|p| {
+            let mut argv = vec!["fuji-recipe".to_string(), "save".into()];
+            if let Some(label) = str_arg(args, "label") {
+                argv.extend(["--label".into(), label.into()]);
+            }
+            argv.extend(["--".into(), p.into()]);
+            EngineCliCall {
+                argv,
+                stdin: None,
+                timeout: ENGINE_TIMEOUT,
+            }
+        }),
         "merge_pixel_shift" => (|| {
             let paths: Vec<String> = args
                 .get("paths")
@@ -278,54 +328,129 @@ fn call_tool(name: &str, args: &Value) -> Option<Result<Vec<Value>, String>> {
             if paths.len() < 2 {
                 return Err("paths needs at least two RAF files".to_string());
             }
-            let mut cli = vec!["fuji-pixel-shift".to_string()];
-            cli.extend(paths);
+            let mut argv = vec!["fuji-pixel-shift".to_string()];
             if let Some(out) = str_arg(args, "out") {
-                cli.extend(["--out".into(), out.into()]);
+                argv.extend(["--out".into(), out.into()]);
             }
-            engine_with_stdin(&cli, None, ENGINE_LONG_TIMEOUT).map(text)
+            argv.push("--".into());
+            argv.extend(paths);
+            Ok(EngineCliCall {
+                argv,
+                stdin: None,
+                timeout: ENGINE_LONG_TIMEOUT,
+            })
         })(),
         "fuji_camera" => match str_arg(args, "action") {
-            Some(a @ ("list" | "info" | "presets")) => engine(&["fuji-camera", a]).map(text),
+            Some(a @ ("list" | "info" | "presets")) => Ok(EngineCliCall {
+                argv: vec!["fuji-camera".into(), a.into()],
+                stdin: None,
+                timeout: ENGINE_TIMEOUT,
+            }),
             _ => Err("action must be list, info or presets".to_string()),
         },
         "fuji_camera_convert" => (|| {
             let path = required(args, "path")?;
-            let mut cli = vec!["fuji-camera".to_string(), "convert".into(), path.into()];
+            let mut argv = vec!["fuji-camera".to_string(), "convert".into()];
             for (key, flag) in [("recipe_file", "--recipe"), ("out", "--out")] {
                 if let Some(v) = str_arg(args, key) {
-                    cli.extend([flag.into(), v.into()]);
+                    argv.extend([flag.into(), v.into()]);
                 }
             }
-            engine(&cli).map(text)
+            argv.extend(["--".into(), path.into()]);
+            Ok(EngineCliCall {
+                argv,
+                stdin: None,
+                timeout: ENGINE_TIMEOUT,
+            })
         })(),
         "fuji_camera_write_preset" => (|| {
-            let slot = args.get("slot").and_then(Value::as_u64).filter(|s| (1..=7).contains(s)).ok_or("slot must be 1-7")?;
+            let slot = args
+                .get("slot")
+                .and_then(Value::as_u64)
+                .filter(|s| (1..=7).contains(s))
+                .ok_or("slot must be 1-7")?;
             let file = required(args, "recipe_file")?;
-            let mut cli = vec!["fuji-camera".to_string(), "write-preset".into(), slot.to_string(), file.into()];
+            let mut argv = vec!["fuji-camera".to_string(), "write-preset".into()];
             if let Some(label) = str_arg(args, "label") {
-                cli.extend(["--label".into(), label.into()]);
+                argv.extend(["--label".into(), label.into()]);
             }
-            engine(&cli).map(text)
+            argv.extend(["--".into(), slot.to_string(), file.into()]);
+            Ok(EngineCliCall {
+                argv,
+                stdin: None,
+                timeout: ENGINE_TIMEOUT,
+            })
         })(),
-        "read_xmp" => required(args, "path").and_then(|p| engine(&["xmp", "import", p])).map(text),
+        "read_xmp" => required(args, "path").map(|p| EngineCliCall {
+            argv: vec!["xmp".into(), "import".into(), "--".into(), p.into()],
+            stdin: None,
+            timeout: ENGINE_TIMEOUT,
+        }),
         "write_xmp" => (|| {
             let path = required(args, "path")?;
-            let mut cli = vec!["xmp".to_string(), "export".into(), path.into()];
+            let mut argv = vec!["xmp".to_string(), "export".into()];
             let recipe_line = recipe_arg(args)?.map(|mut r| {
                 r.push('\n');
                 r
             });
             if recipe_line.is_some() {
-                cli.extend(["--recipe".into(), "-".into()]);
+                argv.extend(["--recipe".into(), "-".into()]);
             }
             if args.get("force").and_then(Value::as_bool) == Some(true) {
-                cli.push("--force".into());
+                argv.push("--force".into());
             }
-            engine_with_stdin(&cli, recipe_line.as_deref().map(str::as_bytes), ENGINE_TIMEOUT).map(text)
+            argv.extend(["--".into(), path.into()]);
+            Ok(EngineCliCall {
+                argv,
+                stdin: recipe_line,
+                timeout: ENGINE_TIMEOUT,
+            })
         })(),
-        "gpu_status" => engine(&["gpu"]).map(text),
-        "npu_status" => engine(&["npu"]).map(text),
+        "gpu_status" => Ok(EngineCliCall {
+            argv: vec!["gpu".into()],
+            stdin: None,
+            timeout: ENGINE_TIMEOUT,
+        }),
+        "npu_status" => Ok(EngineCliCall {
+            argv: vec!["npu".into()],
+            stdin: None,
+            timeout: ENGINE_TIMEOUT,
+        }),
+        _ => return None,
+    };
+    Some(built)
+}
+
+fn build_render_preview_cli(args: &Value, out_str: &str) -> Result<EngineCliCall, String> {
+    let path = required(args, "path")?;
+    let mut argv = vec!["render".to_string(), "--out".into(), out_str.to_string()];
+    let recipe_line = recipe_arg(args)?.map(|mut r| {
+        r.push('\n');
+        r
+    });
+    if recipe_line.is_some() {
+        argv.extend(["--recipe".into(), "-".into()]);
+    }
+    argv.extend(["--".into(), path.into()]);
+    Ok(EngineCliCall {
+        argv,
+        stdin: recipe_line,
+        timeout: ENGINE_TIMEOUT,
+    })
+}
+
+fn call_tool(name: &str, args: &Value) -> Option<Result<Vec<Value>, String>> {
+    if let Some(built) = build_engine_tool_cli(name, args) {
+        return Some(
+            built
+                .and_then(|c| {
+                    engine_with_stdin(&c.argv, c.stdin.as_deref().map(str::as_bytes), c.timeout)
+                })
+                .map(text),
+        );
+    }
+    let result = match name {
+        "render_preview" => render_preview(args),
         "ai_mask" => required(args, "kind").and_then(|k| window("aiMask", vec![k.into()])).map(text),
         "window_status" => window("getStatus", vec![]).map(text),
         "window_screenshot" => window_screenshot(),
@@ -364,11 +489,6 @@ fn call_tool(name: &str, args: &Value) -> Option<Result<Vec<Value>, String>> {
 const ENGINE_TIMEOUT: Duration = Duration::from_secs(120);
 const ENGINE_LONG_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Runs this binary's command line and returns the `data` of its JSON answer.
-fn engine<S: AsRef<str>>(args: &[S]) -> Result<String, String> {
-    engine_with_stdin(args, None, ENGINE_TIMEOUT)
-}
-
 fn engine_with_stdin<S: AsRef<str>>(args: &[S], stdin_data: Option<&[u8]>, timeout: Duration) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| format!("Cannot find omastudio-engine: {e}"))?;
     let mut cmd = Command::new(exe);
@@ -392,18 +512,10 @@ fn engine_with_stdin<S: AsRef<str>>(args: &[S], stdin_data: Option<&[u8]>, timeo
 }
 
 fn render_preview(args: &Value) -> Result<Vec<Value>, String> {
-    let path = required(args, "path")?;
     let out = security::get_secure_preview_dir().join(format!("omastudio_mcp_{}.ppm", std::process::id()));
     let out_str = out.to_string_lossy().into_owned();
-    let mut cli = vec!["render".to_string(), path.into(), "--out".into(), out_str];
-    let recipe_line = recipe_arg(args)?.map(|mut r| {
-        r.push('\n');
-        r
-    });
-    if recipe_line.is_some() {
-        cli.extend(["--recipe".into(), "-".into()]);
-    }
-    let result = engine_with_stdin(&cli, recipe_line.as_deref().map(str::as_bytes), ENGINE_TIMEOUT);
+    let call = build_render_preview_cli(args, &out_str)?;
+    let result = engine_with_stdin(&call.argv, call.stdin.as_deref().map(str::as_bytes), call.timeout);
     let image = result.as_ref().ok().map(|_| image_content(&out));
     let _ = std::fs::remove_file(&out);
     let summary = result?;
@@ -509,5 +621,154 @@ mod tests {
         assert_eq!(missing["error"]["code"], -32601);
         let bad = handle(&json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "apply_recipe", "arguments": { "recipe": { "exposure": "bright" } } } })).unwrap();
         assert_eq!(bad["result"]["isError"], true);
+    }
+
+    #[test]
+    fn o13_o14_mcp_engine_cli_builders_place_flags_before_dashdash_and_roundtrip_cli_parsers() {
+        use crate::cli::{self, catalog, fuji, xmp};
+
+        // 1. Verify all 18 engine tools generate expected -- boundaries
+        assert_eq!(
+            build_engine_tool_cli("inspect_photo", &json!({"path": "-p.raf"})).unwrap().unwrap().argv,
+            vec!["inspect", "--", "-p.raf"]
+        );
+        assert_eq!(
+            build_engine_tool_cli("auto_enhance", &json!({"path": "-p.raf"})).unwrap().unwrap().argv,
+            vec!["ai-auto", "--", "-p.raf"]
+        );
+        assert_eq!(
+            build_engine_tool_cli("scan_folder", &json!({"dir": "--Archive"})).unwrap().unwrap().argv,
+            vec!["scan", "--", "--Archive"]
+        );
+        assert_eq!(
+            build_engine_tool_cli("catalog_query", &json!({"min_rating": 4, "flag": "pick", "camera_model": "GFX", "search": "--rating"})).unwrap().unwrap().argv,
+            vec!["catalog", "query", "--rating", "4", "--flag", "pick", "--model", "GFX", "--search", "--rating"]
+        );
+        assert_eq!(
+            build_engine_tool_cli("list_fuji_recipes", &json!({})).unwrap().unwrap().argv,
+            vec!["fuji-recipe", "list"]
+        );
+        assert_eq!(
+            build_engine_tool_cli("save_fuji_recipe", &json!({"path": "-p.raf", "label": "--device"})).unwrap().unwrap().argv,
+            vec!["fuji-recipe", "save", "--label", "--device", "--", "-p.raf"]
+        );
+        assert_eq!(
+            build_engine_tool_cli("fuji_camera", &json!({"action": "presets"})).unwrap().unwrap().argv,
+            vec!["fuji-camera", "presets"]
+        );
+        assert_eq!(
+            build_engine_tool_cli("gpu_status", &json!({})).unwrap().unwrap().argv,
+            vec!["gpu"]
+        );
+        assert_eq!(
+            build_engine_tool_cli("npu_status", &json!({})).unwrap().unwrap().argv,
+            vec!["npu"]
+        );
+
+        // 2. End-to-end round-trip through crate::cli parsers with adversarial flag-colliding paths
+        let read_xmp = build_engine_tool_cli("read_xmp", &json!({"path": "--save"})).unwrap().unwrap();
+        assert_eq!(read_xmp.argv[0], "xmp");
+        assert_eq!(
+            xmp::parse_command(&read_xmp.argv[1..]).unwrap(),
+            xmp::XmpCommand::Import { photo: "--save".into(), from: None, save: false }
+        );
+
+        let write_xmp = build_engine_tool_cli("write_xmp", &json!({"path": "--force", "force": false})).unwrap().unwrap();
+        assert_eq!(
+            xmp::parse_command(&write_xmp.argv[1..]).unwrap(),
+            xmp::XmpCommand::Export { photo: "--force".into(), recipe: None, out: None, force: false }
+        );
+
+        let ps = build_engine_tool_cli("merge_pixel_shift", &json!({"paths": ["--out", "b.raf"]})).unwrap().unwrap();
+        assert_eq!(ps.argv[0], "fuji-pixel-shift");
+        assert_eq!(
+            fuji::parse_pixel_shift_command(&ps.argv[1..]).unwrap(),
+            (vec![PathBuf::from("--out"), PathBuf::from("b.raf")], None)
+        );
+
+        for sub_name in ["list", "save"] {
+            let rd = build_engine_tool_cli("read_fuji_recipe", &json!({"path": sub_name})).unwrap().unwrap();
+            assert_eq!(rd.argv[0], "fuji-recipe");
+            assert_eq!(
+                fuji::parse_recipe_command(&rd.argv[1..]).unwrap(),
+                fuji::FujiRecipeCommand::Read {
+                    path: sub_name.into(),
+                    label: None,
+                    device: None,
+                }
+            );
+        }
+
+        let cull = build_engine_tool_cli(
+            "set_culling",
+            &json!({"path": "--rating", "rating": 5, "color_label": "--flag"}),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(cull.argv[0], "catalog");
+        assert_eq!(
+            catalog::parse_command(&cull.argv[1..]).unwrap(),
+            catalog::CatalogCommand::Cull {
+                path: "--rating".into(),
+                rating: Some(5),
+                flag: None,
+                color: Some("--flag".into()),
+            }
+        );
+
+        let render = build_render_preview_cli(
+            &json!({"path": "--out", "recipe": {"exposure": 0.5}}),
+            "/tmp/preview.ppm",
+        )
+        .unwrap();
+        assert_eq!(render.argv[0], "render");
+        assert!(render.stdin.is_some());
+        let parsed_render = cli::parse_render_args(&render.argv[1..]).unwrap();
+        assert_eq!(parsed_render.raw_path, "--out");
+        assert_eq!(parsed_render.recipe_arg.as_deref(), Some("-"));
+        assert_eq!(parsed_render.out_path.as_deref(), Some("/tmp/preview.ppm"));
+
+        let exp = build_engine_tool_cli(
+            "export_photo",
+            &json!({"path": "--options", "options": {"format": "jpeg"}}),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(exp.argv[0], "export");
+        let parsed_exp = cli::parse_export_args(&exp.argv[1..]).unwrap();
+        assert_eq!(parsed_exp.raw_path, "--options");
+        assert_eq!(parsed_exp.options.format, "jpeg");
+
+        let conv = build_engine_tool_cli(
+            "fuji_camera_convert",
+            &json!({"path": "--recipe", "recipe_file": "--out", "out": "x.jpg"}),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(conv.argv[0], "fuji-camera");
+        assert_eq!(
+            fuji::parse_camera_command(&conv.argv[1..]).unwrap(),
+            fuji::FujiCameraCommand::Convert {
+                raf_path: "--recipe".into(),
+                recipe: Some("--out".into()),
+                out: Some("x.jpg".into()),
+            }
+        );
+
+        let wp = build_engine_tool_cli(
+            "fuji_camera_write_preset",
+            &json!({"slot": 2, "recipe_file": "--label", "label": "L"}),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(wp.argv[0], "fuji-camera");
+        assert_eq!(
+            fuji::parse_camera_command(&wp.argv[1..]).unwrap(),
+            fuji::FujiCameraCommand::WritePreset {
+                slot: 2,
+                src: "--label".into(),
+                label: Some("L".into()),
+            }
+        );
     }
 }

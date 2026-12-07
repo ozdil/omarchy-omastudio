@@ -102,17 +102,23 @@ pub fn detected() -> &'static DisplayColorInfo {
     INFO.get_or_init(detect_now)
 }
 
-fn detect_now() -> DisplayColorInfo {
-    if let Ok(val) = std::env::var("QSG_RHI_HDR")
-        && let Some(overridden) = parse_hdr_env_override(&val)
-    {
-        return overridden;
+/// Resolves environment overrides before probing the Wayland compositor.
+/// `QT_QUICK_BACKEND=software` always wins over `QSG_RHI_HDR`.
+fn detect_env_override(
+    qt_quick_backend: Option<&str>,
+    qsg_rhi_hdr: Option<&str>,
+) -> Option<DisplayColorInfo> {
+    if qt_quick_backend.is_some_and(|v| v.trim().eq_ignore_ascii_case("software")) {
+        return Some(DisplayColorInfo::default());
     }
-    if std::env::var("QT_QUICK_BACKEND")
-        .ok()
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("software"))
-    {
-        return DisplayColorInfo::default();
+    qsg_rhi_hdr.and_then(parse_hdr_env_override)
+}
+
+fn detect_now() -> DisplayColorInfo {
+    let qt_quick = std::env::var("QT_QUICK_BACKEND").ok();
+    let qsg_rhi_hdr = std::env::var("QSG_RHI_HDR").ok();
+    if let Some(overridden) = detect_env_override(qt_quick.as_deref(), qsg_rhi_hdr.as_deref()) {
+        return overridden;
     }
     let Some(sock_path) = wayland_socket_path() else {
         return DisplayColorInfo::default();
@@ -225,7 +231,8 @@ impl OutputColorDesc {
         } else {
             80
         };
-        let is_hdr_lum = self.max_lum > 250 && self.max_lum * 4 > ref_white * 5;
+        let is_hdr_lum = self.max_lum > 250
+            && u64::from(self.max_lum) * 4 > u64::from(ref_white) * 5;
         let hdr_active = is_hdr_tf || is_hdr_lum;
 
         // Classify gamut from named primaries first, falling back to chromaticity coordinates.
@@ -320,6 +327,23 @@ fn read_wl_string(slice: &[u8], off: usize) -> Option<(String, usize)> {
     Some((s, off + 4 + padded))
 }
 
+/// Stack-allocated ancillary control-message buffer guaranteed to satisfy
+/// `align_of::<libc::cmsghdr>()` with `bytes` at offset 0.
+#[repr(C)]
+struct AlignedCmsgBuf<const N: usize> {
+    _align: [libc::cmsghdr; 0],
+    bytes: [u8; N],
+}
+
+impl<const N: usize> AlignedCmsgBuf<N> {
+    const fn zeroed() -> Self {
+        Self {
+            _align: [],
+            bytes: [0u8; N],
+        }
+    }
+}
+
 struct WireReader {
     buf: Vec<u8>,
     pos: usize,
@@ -372,16 +396,16 @@ impl WireReader {
             iov_base: chunk.as_mut_ptr().cast(),
             iov_len: chunk.len(),
         };
-        // Control buffer large enough for up to 16 SCM_RIGHTS FDs.
-        let mut cmsg_buf = [0u8; 256];
+        // Control buffer large enough for up to 16 SCM_RIGHTS FDs, aligned to `libc::cmsghdr`.
+        let mut cmsg_buf = AlignedCmsgBuf::<256>::zeroed();
         let mut hdr: libc::msghdr = unsafe {
             // SAFETY: zero-initializing POSIX `msghdr` is standard and all fields are set below.
             std::mem::zeroed()
         };
         hdr.msg_iov = &mut iov;
         hdr.msg_iovlen = 1;
-        hdr.msg_control = cmsg_buf.as_mut_ptr().cast();
-        hdr.msg_controllen = cmsg_buf.len() as _;
+        hdr.msg_control = cmsg_buf.bytes.as_mut_ptr().cast();
+        hdr.msg_controllen = cmsg_buf.bytes.len() as _;
 
         // SAFETY: `fd` is a valid connected Unix socket and `hdr` buffers live across `recvmsg`.
         let n = unsafe { libc::recvmsg(fd, &mut hdr, libc::MSG_CMSG_CLOEXEC) };
@@ -637,19 +661,22 @@ mod tests {
             iov_base: data.as_ptr().cast_mut().cast(),
             iov_len: data.len(),
         };
-        let mut cmsg_buf = [0u8; 64];
+        let mut cmsg_buf = AlignedCmsgBuf::<64>::zeroed();
         let mut hdr: libc::msghdr = unsafe {
             // SAFETY: zero-initialized POSIX `msghdr` populated below.
             std::mem::zeroed()
         };
         hdr.msg_iov = &mut iov;
         hdr.msg_iovlen = 1;
-        hdr.msg_control = cmsg_buf.as_mut_ptr().cast();
-        // SAFETY: `CMSG_SPACE` for one `RawFd` fits within our 64-byte stack buffer.
-        hdr.msg_controllen = unsafe { libc::CMSG_SPACE(std::mem::size_of::<RawFd>() as u32) as _ };
-        // SAFETY: `CMSG_FIRSTHDR` returns a valid aligned pointer into `cmsg_buf`.
+        hdr.msg_control = cmsg_buf.bytes.as_mut_ptr().cast();
+        // SAFETY: `CMSG_SPACE` for one `RawFd` fits within our 64-byte aligned buffer.
+        let cmsg_space = unsafe { libc::CMSG_SPACE(std::mem::size_of::<RawFd>() as u32) as usize };
+        assert!(cmsg_space <= cmsg_buf.bytes.len());
+        hdr.msg_controllen = cmsg_space as _;
+        // SAFETY: `cmsg_buf` is aligned to `libc::cmsghdr` and holds `cmsg_space` bytes.
         unsafe {
             let cmsg = libc::CMSG_FIRSTHDR(&hdr);
+            assert!(!cmsg.is_null());
             (*cmsg).cmsg_level = libc::SOL_SOCKET;
             (*cmsg).cmsg_type = libc::SCM_RIGHTS;
             (*cmsg).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<RawFd>() as u32) as _;
@@ -831,5 +858,90 @@ mod tests {
         let off = parse_hdr_env_override("off").unwrap();
         assert!(!off.hdr_active && !off.prefer_10bit);
         assert_eq!(off.color_space, "srgb");
+    }
+
+    #[test]
+    fn aligned_cmsg_buf_satisfies_cmsghdr_alignment() {
+        let req_align = std::mem::align_of::<libc::cmsghdr>();
+        assert!(std::mem::align_of::<AlignedCmsgBuf<256>>() >= req_align);
+        assert!(std::mem::align_of::<AlignedCmsgBuf<64>>() >= req_align);
+        assert_eq!(std::mem::offset_of!(AlignedCmsgBuf<256>, bytes), 0);
+        assert_eq!(std::mem::offset_of!(AlignedCmsgBuf<64>, bytes), 0);
+
+        let mut pad = 1u8;
+        let buf = AlignedCmsgBuf::<256>::zeroed();
+        let _ = &mut pad;
+        assert_eq!(buf.bytes.as_ptr().align_offset(req_align), 0);
+    }
+
+    #[test]
+    fn hdr_luminance_threshold_does_not_overflow_u32() {
+        let same_max = OutputColorDesc {
+            max_lum: u32::MAX,
+            ref_white: u32::MAX,
+            ..Default::default()
+        };
+        assert!(!same_max.to_info().hdr_active);
+
+        let high_peak = OutputColorDesc {
+            max_lum: u32::MAX,
+            ref_white: 203,
+            ..Default::default()
+        };
+        assert!(high_peak.to_info().hdr_active);
+
+        let quarter_overflow = OutputColorDesc {
+            max_lum: 1u32 << 30,
+            ref_white: 80,
+            ..Default::default()
+        };
+        assert!(quarter_overflow.to_info().hdr_active);
+
+        let huge_ref_white = OutputColorDesc {
+            max_lum: 1000,
+            ref_white: (u32::MAX / 5) + 1,
+            ..Default::default()
+        };
+        assert!(!huge_ref_white.to_info().hdr_active);
+
+        let sdr_cap = OutputColorDesc {
+            max_lum: 250,
+            ref_white: 80,
+            ..Default::default()
+        };
+        assert!(!sdr_cap.to_info().hdr_active);
+
+        let normal_hdr = OutputColorDesc {
+            max_lum: 400,
+            ref_white: 203,
+            ..Default::default()
+        };
+        assert!(normal_hdr.to_info().hdr_active);
+    }
+
+    #[test]
+    fn software_quick_backend_overrides_qsg_rhi_hdr() {
+        assert_eq!(
+            detect_env_override(Some("software"), Some("scrgb")),
+            Some(DisplayColorInfo::default())
+        );
+        assert_eq!(
+            detect_env_override(Some("  SOFTWARE "), Some("hdr10")),
+            Some(DisplayColorInfo::default())
+        );
+        assert_eq!(
+            detect_env_override(Some("software"), None),
+            Some(DisplayColorInfo::default())
+        );
+
+        let scrgb = detect_env_override(None, Some("scrgb")).unwrap();
+        assert!(scrgb.hdr_active && scrgb.prefer_hdr_float && scrgb.prefer_10bit);
+
+        let hdr10 = detect_env_override(Some("rhi"), Some("hdr10")).unwrap();
+        assert_eq!(hdr10.color_space, "bt2100_pq");
+        assert!(hdr10.hdr_active);
+
+        assert_eq!(detect_env_override(None, None), None);
+        assert_eq!(detect_env_override(None, Some("invalid")), None);
     }
 }

@@ -1,105 +1,154 @@
 #!/bin/bash -p
 set -euo pipefail
+IFS=$' \t\n'
 
 # Immediate rejection of loader injection
-if [ -n "${LD_PRELOAD:-}" ] || [ -n "${LD_LIBRARY_PATH:-}" ]; then
-    echo "Security Error: Prohibited loader control variable detected" >&2
-    exit 1
-fi
-
-# Re-exec through fixed trusted shell under sanitized environment (/usr/bin/env -i)
-if [ "${OMASTUDIO_SECURE_ENV:-0}" != "1" ]; then
-    # Desktop-session variables (D-Bus, cursor theme, HiDPI scaling) are forwarded only
-    # when set; dropping them gave the UI the wrong cursor and scale factor. So are the
-    # GPU selection variables (hybrid laptops, NVIDIA PRIME offload, Vulkan ICDs,
-    # OMASTUDIO_GPU=off|software) and the API keys the AI assistant falls back to when
-    # none is in the keyring.
-    SESSION_ENV=()
-    for var in XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_DATA_HOME DBUS_SESSION_BUS_ADDRESS HYPRLAND_INSTANCE_SIGNATURE \
-               XCURSOR_THEME XCURSOR_SIZE HYPRCURSOR_THEME HYPRCURSOR_SIZE \
-               QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME QT_SCALE_FACTOR QT_SCREEN_SCALE_FACTORS \
-               QT_AUTO_SCREEN_SCALE_FACTOR QT_WAYLAND_DISABLE_WINDOWDECORATION \
-               QSG_RHI_BACKEND QSG_RHI_HDR QT_QUICK_BACKEND GSK_RENDERER GBM_BACKEND \
-               XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID TZ BROWSER \
-               SSL_CERT_FILE SSL_CERT_DIR HTTP_PROXY HTTPS_PROXY NO_PROXY \
-               __NV_PRIME_RENDER_OFFLOAD __NV_PRIME_RENDER_OFFLOAD_PROVIDER __GLX_VENDOR_LIBRARY_NAME \
-               __VK_LAYER_NV_optimus DRI_PRIME MESA_VK_DEVICE_SELECT VK_ICD_FILENAMES VK_DRIVER_FILES \
-               VK_LOADER_DRIVERS_SELECT AMD_VULKAN_ICD RADV_PERFTEST \
-               MESA_SHADER_CACHE_MAX_SIZE __GL_SHADER_DISK_CACHE_SIZE \
-               WGPU_BACKEND WGPU_ADAPTER_NAME WGPU_POWER_PREF \
-               CUDA_VISIBLE_DEVICES HIP_VISIBLE_DEVICES ROCR_VISIBLE_DEVICES HSA_OVERRIDE_GFX_VERSION ONEAPI_DEVICE_SELECTOR \
-               LIBVA_DRIVER_NAME NVD_BACKEND \
-               OMASTUDIO_GPU OMASTUDIO_GPU_STAGES OMASTUDIO_GPU_DEVICE OMASTUDIO_GPU_TIMEOUT_MS \
-               OMASTUDIO_PREVIEW_MODE OMASTUDIO_NPU ORT_DYLIB_PATH OMASTUDIO_DEMOSAIC \
-               OMASTUDIO_LENS_CORRECTION OMASTUDIO_BASELINE_EXPOSURE OMASTUDIO_BASELINE_DEBUG \
-               OMASTUDIO_FILM_LUTS OMASTUDIO_PROFILE OMASTUDIO_QML_DIR \
-               OMARCHY_PATH OMARCHY_LANGUAGE_FILE \
-               CLAUDE_CONFIG_DIR CODEX_HOME GROK_HOME \
-               ANTHROPIC_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY GEMINI_API_KEY TYPESAFE_API_KEY; do
-        if [ -n "${!var:-}" ]; then
-            SESSION_ENV+=("${var}=${!var}")
-        fi
-    done
-    # Omarchy multi-account pins use set-even-if-empty semantics (`[[ -v VAR ]]`);
-    # an explicit empty string pins the implicit Main account.
-    for var in OMARCHY_AGENT_CLAUDE_HOME OMARCHY_AGENT_CODEX_HOME OMARCHY_AGENT_GROK_HOME; do
-        if [[ -v "$var" ]]; then
-            SESSION_ENV+=("${var}=${!var}")
-        fi
-    done
-    # The sanitized environment defaults LC_ALL to C.UTF-8, so the user's UI language and
-    # region format locale are handed over separately.
-    SYSTEM_LANG="${OMASTUDIO_SYSTEM_LANG:-${LANGUAGE:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}}"
-    if [ -n "${SYSTEM_LANG}" ]; then
-        SESSION_ENV+=("OMASTUDIO_SYSTEM_LANG=${SYSTEM_LANG}")
-    fi
-    FORMAT_LOCALE="${OMASTUDIO_FORMAT_LOCALE:-${LC_TIME:-${LC_NUMERIC:-}}}"
-    if [ -n "${FORMAT_LOCALE}" ]; then
-        SESSION_ENV+=("OMASTUDIO_FORMAT_LOCALE=${FORMAT_LOCALE}")
-    fi
-    # Omarchy's multi-account dispatchers, Omarchy commands and mise-installed tools (gh, codex)
-    # are found as in the user's shell
-    exec /usr/bin/env -i \
-        PATH="${HOME}/.local/share/omarchy/agent-accounts/bin:/usr/bin:/bin:${HOME}/.local/bin:${HOME}/.local/share/omarchy/bin:${HOME}/.local/share/mise/shims:${HOME}/.cargo/bin" \
-        HOME="${HOME}" \
-        USER="${USER:-$(/usr/bin/id -un 2>/dev/null || echo "user")}" \
-        LANG="${LANG:-C.UTF-8}" \
-        LC_ALL="${LC_ALL:-C.UTF-8}" \
-        DISPLAY="${DISPLAY:-}" \
-        WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}" \
-        XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(/usr/bin/id -u 2>/dev/null || echo 1000)}" \
-        XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" \
-        XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}" \
-        XDG_CACHE_HOME="${XDG_CACHE_HOME:-${HOME}/.cache}" \
-        XDG_STATE_HOME="${XDG_STATE_HOME:-${HOME}/.local/state}" \
-        "${SESSION_ENV[@]}" \
-        OMASTUDIO_SECURE_ENV=1 \
-        /bin/bash -p "$0" "$@"
-fi
-
-# Reject unexpected build and loader controls before building or launching
-for var in LD_PRELOAD LD_LIBRARY_PATH RUSTC_WRAPPER CARGO_BUILD_RUSTC_WRAPPER RUSTFLAGS CARGO_HOME BASH_ENV ENV; do
-    if [ -n "${!var+x}" ]; then
-        echo "Security Error: Prohibited build/loader control variable detected: ${var}" >&2
+for var in LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT LD_DYNAMIC_WEAK GCONV_PATH; do
+    if [[ -n "${!var:-}" || ( "${var}" == "LD_DYNAMIC_WEAK" && -n "${!var+x}" ) ]]; then
+        echo "Security Error: Prohibited loader control variable detected: ${var}" >&2
         exit 1
     fi
 done
 
+# Reject unexpected build, loader, and Qt plugin controls when caller asserts pre-sanitized env
+if [[ "${OMASTUDIO_SECURE_ENV:-0}" == "1" ]]; then
+    for var in LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT LD_DYNAMIC_WEAK GCONV_PATH \
+               RUSTC_WRAPPER CARGO_BUILD_RUSTC_WRAPPER RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_HOME \
+               RUSTC CC CXX BASH_ENV ENV QT_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH; do
+        if [[ -n "${!var+x}" ]]; then
+            echo "Security Error: Prohibited build/loader control variable detected: ${var}" >&2
+            exit 1
+        fi
+    done
+fi
+
+# Build a strictly sanitized environment (never skipped even if OMASTUDIO_SECURE_ENV=1).
+# Desktop-session variables (D-Bus, cursor theme, HiDPI scaling) are forwarded only
+# when set; dropping them gave the UI the wrong cursor and scale factor. So are the
+# GPU selection variables (hybrid laptops, NVIDIA PRIME offload, Vulkan ICDs,
+# OMASTUDIO_GPU=off|software) and the API keys the AI assistant falls back to when
+# none is in the keyring.
+TRUSTED_PATH="${HOME}/.local/share/omarchy/agent-accounts/bin:/usr/bin:/bin:${HOME}/.local/bin:${HOME}/.local/share/omarchy/bin:${HOME}/.local/share/mise/shims:${HOME}/.cargo/bin"
+SAN_USER="${USER:-$(/usr/bin/env -i /usr/bin/id -un 2>/dev/null || echo "user")}"
+SAN_XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(/usr/bin/env -i /usr/bin/id -u 2>/dev/null || echo 1000)}"
+SAN_XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}"
+SAN_XDG_CACHE_HOME="${XDG_CACHE_HOME:-${HOME}/.cache}"
+SAN_XDG_STATE_HOME="${XDG_STATE_HOME:-${HOME}/.local/state}"
+SAN_ENV=(
+    "PATH=${TRUSTED_PATH}"
+    "HOME=${HOME}"
+    "USER=${SAN_USER}"
+    "LANG=${LANG:-C.UTF-8}"
+    "LC_ALL=${LC_ALL:-C.UTF-8}"
+    "DISPLAY=${DISPLAY:-}"
+    "WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-}"
+    "XDG_RUNTIME_DIR=${SAN_XDG_RUNTIME_DIR}"
+    "XDG_DATA_DIRS=${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    "XDG_CONFIG_HOME=${SAN_XDG_CONFIG_HOME}"
+    "XDG_CACHE_HOME=${SAN_XDG_CACHE_HOME}"
+    "XDG_STATE_HOME=${SAN_XDG_STATE_HOME}"
+)
+for var in XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_DATA_HOME DBUS_SESSION_BUS_ADDRESS HYPRLAND_INSTANCE_SIGNATURE \
+           XCURSOR_THEME XCURSOR_SIZE HYPRCURSOR_THEME HYPRCURSOR_SIZE \
+           QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME QT_SCALE_FACTOR QT_SCREEN_SCALE_FACTORS \
+           QT_AUTO_SCREEN_SCALE_FACTOR QT_WAYLAND_DISABLE_WINDOWDECORATION \
+           QSG_RHI_BACKEND QSG_RHI_HDR QT_QUICK_BACKEND GSK_RENDERER GBM_BACKEND \
+           XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID TZ BROWSER \
+           SSL_CERT_FILE SSL_CERT_DIR HTTP_PROXY HTTPS_PROXY NO_PROXY \
+           __NV_PRIME_RENDER_OFFLOAD __NV_PRIME_RENDER_OFFLOAD_PROVIDER __GLX_VENDOR_LIBRARY_NAME \
+           __VK_LAYER_NV_optimus DRI_PRIME MESA_VK_DEVICE_SELECT VK_ICD_FILENAMES VK_DRIVER_FILES \
+           VK_LOADER_DRIVERS_SELECT AMD_VULKAN_ICD RADV_PERFTEST \
+           MESA_SHADER_CACHE_MAX_SIZE __GL_SHADER_DISK_CACHE_SIZE \
+           WGPU_BACKEND WGPU_ADAPTER_NAME WGPU_POWER_PREF \
+           CUDA_VISIBLE_DEVICES HIP_VISIBLE_DEVICES ROCR_VISIBLE_DEVICES HSA_OVERRIDE_GFX_VERSION ONEAPI_DEVICE_SELECTOR \
+           LIBVA_DRIVER_NAME NVD_BACKEND \
+           OMASTUDIO_GPU OMASTUDIO_GPU_STAGES OMASTUDIO_GPU_DEVICE OMASTUDIO_GPU_TIMEOUT_MS \
+           OMASTUDIO_PREVIEW_MODE OMASTUDIO_NPU ORT_DYLIB_PATH OMASTUDIO_DEMOSAIC \
+           OMASTUDIO_LENS_CORRECTION OMASTUDIO_BASELINE_EXPOSURE OMASTUDIO_BASELINE_DEBUG \
+           OMASTUDIO_FILM_LUTS OMASTUDIO_PROFILE OMASTUDIO_QML_DIR \
+           OMARCHY_PATH OMARCHY_LANGUAGE_FILE \
+           CLAUDE_CONFIG_DIR CODEX_HOME GROK_HOME \
+           ANTHROPIC_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY GEMINI_API_KEY TYPESAFE_API_KEY; do
+    if [[ -n "${!var:-}" ]]; then
+        SAN_ENV+=("${var}=${!var}")
+    fi
+done
+# Omarchy multi-account pins use set-even-if-empty semantics (`[[ -v VAR ]]`);
+# an explicit empty string pins the implicit Main account.
+for var in OMARCHY_AGENT_CLAUDE_HOME OMARCHY_AGENT_CODEX_HOME OMARCHY_AGENT_GROK_HOME; do
+    if [[ -v "$var" ]]; then
+        SAN_ENV+=("${var}=${!var}")
+    fi
+done
+# The sanitized environment defaults LC_ALL to C.UTF-8, so the user's UI language and
+# region format locale are handed over separately.
+SYSTEM_LANG="${OMASTUDIO_SYSTEM_LANG:-${LANGUAGE:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}}"
+if [[ -n "${SYSTEM_LANG}" ]]; then
+    SAN_ENV+=("OMASTUDIO_SYSTEM_LANG=${SYSTEM_LANG}")
+fi
+FORMAT_LOCALE="${OMASTUDIO_FORMAT_LOCALE:-${LC_TIME:-${LC_NUMERIC:-}}}"
+if [[ -n "${FORMAT_LOCALE}" ]]; then
+    SAN_ENV+=("OMASTUDIO_FORMAT_LOCALE=${FORMAT_LOCALE}")
+fi
+
+unset OMASTUDIO_SECURE_ENV BASH_ENV ENV \
+      LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT LD_DYNAMIC_WEAK GCONV_PATH \
+      RUSTC_WRAPPER CARGO_BUILD_RUSTC_WRAPPER RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_HOME \
+      RUSTC CC CXX QT_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH \
+      QT_QUICK_CONTROLS_STYLE POSIXLY_CORRECT GREP_OPTIONS LOCPATH NLSPATH GLIBC_TUNABLES
+IFS=$' \t\n'
+PATH="${TRUSTED_PATH}"
+export PATH
+
+run_sanitized() {
+    if [[ "$1" == *=* ]]; then
+        /usr/bin/env -i -- "${SAN_ENV[@]}" /bin/bash -p -c 'exec "$@"' _ "$@"
+    else
+        /usr/bin/env -i -- "${SAN_ENV[@]}" "$@"
+    fi
+}
+
+exec_sanitized() {
+    if [[ "$1" == *=* ]]; then
+        exec /usr/bin/env -i -- "${SAN_ENV[@]}" /bin/bash -p -c 'exec "$@"' _ "$@"
+    else
+        exec /usr/bin/env -i -- "${SAN_ENV[@]}" "$@"
+    fi
+}
+
 PLUGIN_STAGE_DIR=""
 PLUGIN_BACKUP_DIR=""
+PLUGIN_BACKUP_PATH=""
+PLUGIN_TARGET_DIR=""
+PLUGIN_COMMITTED=0
 
 cleanup_plugin_staging() {
-    if [[ -n "${PLUGIN_STAGE_DIR:-}" && -e "${PLUGIN_STAGE_DIR}" ]]; then
-        /usr/bin/rm -rf "${PLUGIN_STAGE_DIR}" 2>/dev/null || true
+    if [[ "${PLUGIN_COMMITTED:-0}" != "1" && -n "${PLUGIN_TARGET_DIR:-}" && -n "${PLUGIN_BACKUP_PATH:-}" && ( -e "${PLUGIN_BACKUP_PATH}" || -L "${PLUGIN_BACKUP_PATH}" ) ]]; then
+        if [[ ! -e "${PLUGIN_TARGET_DIR}" && ! -L "${PLUGIN_TARGET_DIR}" ]]; then
+            run_sanitized /usr/bin/mv -T "${PLUGIN_BACKUP_PATH}" "${PLUGIN_TARGET_DIR}" 2>/dev/null || true
+        elif [[ -z "${PLUGIN_STAGE_DIR:-}" || ( ! -e "${PLUGIN_STAGE_DIR}" && ! -L "${PLUGIN_STAGE_DIR}" ) ]]; then
+            run_sanitized /usr/bin/rm -rf "${PLUGIN_TARGET_DIR}" 2>/dev/null || true
+            if [[ ! -e "${PLUGIN_TARGET_DIR}" && ! -L "${PLUGIN_TARGET_DIR}" ]]; then
+                run_sanitized /usr/bin/mv -T "${PLUGIN_BACKUP_PATH}" "${PLUGIN_TARGET_DIR}" 2>/dev/null || true
+            fi
+        fi
     fi
-    if [[ -n "${PLUGIN_BACKUP_DIR:-}" && -e "${PLUGIN_BACKUP_DIR}" ]]; then
-        /usr/bin/rm -rf "${PLUGIN_BACKUP_DIR}" 2>/dev/null || true
+    if [[ -n "${PLUGIN_STAGE_DIR:-}" && ( -e "${PLUGIN_STAGE_DIR}" || -L "${PLUGIN_STAGE_DIR}" ) ]]; then
+        run_sanitized /usr/bin/rm -rf "${PLUGIN_STAGE_DIR}" 2>/dev/null || true
+    fi
+    if [[ -n "${PLUGIN_BACKUP_DIR:-}" && ( -e "${PLUGIN_BACKUP_DIR}" || -L "${PLUGIN_BACKUP_DIR}" ) ]]; then
+        if [[ "${PLUGIN_COMMITTED:-0}" == "1" || -z "${PLUGIN_BACKUP_PATH:-}" || ( ! -e "${PLUGIN_BACKUP_PATH}" && ! -L "${PLUGIN_BACKUP_PATH}" ) ]]; then
+            run_sanitized /usr/bin/rm -rf "${PLUGIN_BACKUP_DIR}" 2>/dev/null || true
+        fi
     fi
     PLUGIN_STAGE_DIR=""
     PLUGIN_BACKUP_DIR=""
+    PLUGIN_BACKUP_PATH=""
+    PLUGIN_TARGET_DIR=""
+    PLUGIN_COMMITTED=0
 }
 
-DIR="$(cd "$(/usr/bin/dirname "$(/usr/bin/realpath "${BASH_SOURCE[0]}")")" && /usr/bin/pwd)"
+DIR="$(cd -- "$(run_sanitized /usr/bin/dirname -- "$(run_sanitized /usr/bin/realpath -- "${BASH_SOURCE[0]}")")" && run_sanitized /usr/bin/pwd)"
 BIN="${DIR}/omastudio-engine"
 if [[ ! -x "${BIN}" ]]; then
     if [[ -x "${HOME}/.local/bin/omastudio-engine" ]]; then
@@ -122,11 +171,11 @@ fi
 # Ensure binary exists or build it using trusted absolute tools
 if [[ ! -x "${BIN}" ]]; then
     if [[ -f "${DIR}/target/release/omastudio-engine" ]]; then
-        /usr/bin/install -d -m 755 "${HOME}/.local/bin"
-        /usr/bin/install -m 755 "${DIR}/target/release/omastudio-engine" "${BIN}"
+        run_sanitized /usr/bin/install -d -m 755 "${HOME}/.local/bin"
+        run_sanitized /usr/bin/install -m 755 "${DIR}/target/release/omastudio-engine" "${BIN}"
     elif [[ -n "${CARGO_BIN}" && -f "${DIR}/Cargo.toml" ]]; then
         echo "Building omastudio-engine from source..."
-        (cd "${DIR}" && "${CARGO_BIN}" build --release --locked && /usr/bin/install -d -m 755 "${HOME}/.local/bin" && /usr/bin/install -m 755 "${DIR}/target/release/omastudio-engine" "${BIN}") || true
+        (cd "${DIR}" && run_sanitized "${CARGO_BIN}" build --release --locked && run_sanitized /usr/bin/install -d -m 755 "${HOME}/.local/bin" && run_sanitized /usr/bin/install -m 755 "${DIR}/target/release/omastudio-engine" "${BIN}") || true
     fi
 fi
 
@@ -139,12 +188,12 @@ if [[ ! -x "${APP}" ]]; then
     APP="/usr/bin/omastudio-app"
 fi
 # Tell the application which engine binary was resolved
-export OMASTUDIO_ENGINE="${BIN}"
+SAN_ENV+=("OMASTUDIO_ENGINE=${BIN}")
 
 case "${1:-}" in
     --cli)
         shift
-        exec "${BIN}" "$@"
+        exec_sanitized "${BIN}" "$@"
         ;;
     ipc)
         # `omastudio ipc [call] <method> [args...]`: talk to the running window
@@ -153,23 +202,35 @@ case "${1:-}" in
             echo "omastudio-app is not installed" >&2
             exit 1
         fi
-        exec "${APP}" ipc "$@"
+        exec_sanitized "${APP}" ipc "$@"
         ;;
     --help|-h|help)
-        exec "${BIN}" help
+        exec_sanitized "${BIN}" help
         ;;
     --version|-v|version)
-        exec "${BIN}" version
+        exec_sanitized "${BIN}" version
         ;;
     --status|status)
-        exec "${BIN}" status
+        exec_sanitized "${BIN}" status
         ;;
     theme)
         shift
         case "${1:-}" in
-            reload) exec "${APP}" ipc reloadTheme ;;
-            get) exec "${APP}" ipc getTheme ;;
-            *) exec "${BIN}" theme "$@" ;;
+            reload)
+                if [[ ! -x "${APP}" ]]; then
+                    echo "omastudio-app is not installed" >&2
+                    exit 1
+                fi
+                exec_sanitized "${APP}" ipc reloadTheme
+                ;;
+            get)
+                if [[ ! -x "${APP}" ]]; then
+                    echo "omastudio-app is not installed" >&2
+                    exit 1
+                fi
+                exec_sanitized "${APP}" ipc getTheme
+                ;;
+            *) exec_sanitized "${BIN}" theme "$@" ;;
         esac
         ;;
     skill)
@@ -198,7 +259,7 @@ case "${1:-}" in
                 echo "Refusing to overwrite non-regular file or symlink at ${TARGET_DIR}/SKILL.md" >&2
                 exit 1
             fi
-            /usr/bin/install -DTm644 -- "${SKILL_SRC}" "${TARGET_DIR}/SKILL.md"
+            run_sanitized /usr/bin/install -DTm644 -- "${SKILL_SRC}" "${TARGET_DIR}/SKILL.md"
             echo "Installed ${TARGET_DIR}/SKILL.md"
             exit 0
         fi
@@ -211,7 +272,7 @@ case "${1:-}" in
             echo "Refusing to overwrite non-regular file or symlink at ${CANON_DIR}/SKILL.md" >&2
             exit 1
         fi
-        /usr/bin/install -DTm644 -- "${SKILL_SRC}" "${CANON_DIR}/SKILL.md"
+        run_sanitized /usr/bin/install -DTm644 -- "${SKILL_SRC}" "${CANON_DIR}/SKILL.md"
         echo "Installed ${CANON_DIR}/SKILL.md"
         HARNESS_PARENTS=(
             "${HOME}/.claude"
@@ -236,7 +297,7 @@ case "${1:-}" in
             fi
             LINK="${SKILLS_DIR}/omastudio"
             if [[ -e "${LINK}" || -L "${LINK}" ]]; then
-                CUR_TARGET="$(/usr/bin/readlink "${LINK}" 2>/dev/null || true)"
+                CUR_TARGET="$(run_sanitized /usr/bin/readlink -- "${LINK}" 2>/dev/null || true)"
                 if [[ -L "${LINK}" && "${CUR_TARGET}" == "${CANON_DIR}" ]]; then
                     echo "Linked ${LINK} -> ${CANON_DIR}"
                 else
@@ -244,8 +305,8 @@ case "${1:-}" in
                 fi
                 continue
             fi
-            /usr/bin/mkdir -p "${SKILLS_DIR}"
-            /usr/bin/ln -s "${CANON_DIR}" "${LINK}"
+            run_sanitized /usr/bin/mkdir -p "${SKILLS_DIR}"
+            run_sanitized /usr/bin/ln -s "${CANON_DIR}" "${LINK}"
             echo "Linked ${LINK} -> ${CANON_DIR}"
         done
         exit 0
@@ -255,7 +316,7 @@ case "${1:-}" in
         # Omarchy bar. Omarchy 4.6 forbids symlinks inside plugin folders, so install copies
         # real files atomically into ~/.config/omarchy/plugins/ozdil.omastudio with a marker.
         PLUGIN_ID="ozdil.omastudio"
-        PLUGINS_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/omarchy/plugins"
+        PLUGINS_DIR="${SAN_XDG_CONFIG_HOME}/omarchy/plugins"
         PLUGIN_DIR="${PLUGINS_DIR}/${PLUGIN_ID}"
         MARKER_NAME=".omastudio-managed"
         PLUGIN_SRC=""
@@ -272,7 +333,7 @@ case "${1:-}" in
                     echo "The OmaStudio bar widget was not found (omarchy-plugin/manifest.json)" >&2
                     exit 1
                 fi
-                PLUGIN_SRC="$(/usr/bin/realpath -- "${PLUGIN_SRC}")"
+                PLUGIN_SRC="$(run_sanitized /usr/bin/realpath -- "${PLUGIN_SRC}")"
                 if [[ ! -L "${PLUGIN_DIR}" && -e "${PLUGIN_DIR}" ]]; then
                     if [[ ! -d "${PLUGIN_DIR}" || ! -f "${PLUGIN_DIR}/${MARKER_NAME}" || -L "${PLUGIN_DIR}/${MARKER_NAME}" ]]; then
                         echo "${PLUGIN_DIR} exists and is not managed by OmaStudio; leaving it alone" >&2
@@ -283,22 +344,22 @@ case "${1:-}" in
                     echo "Refusing to install plugin source containing symlinks: ${PLUGIN_SRC}" >&2
                     exit 1
                 fi
-                SRC_LINK="$(/usr/bin/find "${PLUGIN_SRC}" -name .git -prune -o -type l -print -quit 2>/dev/null || true)"
+                SRC_LINK="$(run_sanitized /usr/bin/find "${PLUGIN_SRC}" -name .git -prune -o -type l -print -quit 2>/dev/null || true)"
                 if [[ -n "${SRC_LINK}" ]]; then
                     echo "Refusing to install plugin source containing symlink: ${SRC_LINK}" >&2
                     exit 1
                 fi
                 if command -v omarchy-plugin-validate >/dev/null 2>&1; then
-                    omarchy-plugin-validate "${PLUGIN_SRC}" || exit 1
+                    run_sanitized omarchy-plugin-validate "${PLUGIN_SRC}" || exit 1
                 fi
-                /usr/bin/mkdir -p "${PLUGINS_DIR}"
+                run_sanitized /usr/bin/mkdir -p "${PLUGINS_DIR}"
                 trap cleanup_plugin_staging EXIT
                 trap 'exit 130' INT
                 trap 'exit 143' TERM
-                PLUGIN_STAGE_DIR="$(/usr/bin/mktemp -d "${PLUGINS_DIR}/.${PLUGIN_ID}.staging.$$.XXXXXX")"
-                /usr/bin/chmod 755 "${PLUGIN_STAGE_DIR}"
-                /usr/bin/install -m 644 "${PLUGIN_SRC}/manifest.json" "${PLUGIN_STAGE_DIR}/manifest.json"
-                /usr/bin/install -m 644 "${PLUGIN_SRC}/Panel.qml" "${PLUGIN_STAGE_DIR}/Panel.qml"
+                PLUGIN_STAGE_DIR="$(run_sanitized /usr/bin/mktemp -d "${PLUGINS_DIR}/.${PLUGIN_ID}.staging.$$.XXXXXX")"
+                run_sanitized /usr/bin/chmod 755 "${PLUGIN_STAGE_DIR}"
+                run_sanitized /usr/bin/install -m 644 "${PLUGIN_SRC}/manifest.json" "${PLUGIN_STAGE_DIR}/manifest.json"
+                run_sanitized /usr/bin/install -m 644 "${PLUGIN_SRC}/Panel.qml" "${PLUGIN_STAGE_DIR}/Panel.qml"
                 if [[ -d "${PLUGIN_SRC}/i18n" ]]; then
                     if [[ -L "${PLUGIN_SRC}/i18n" ]]; then
                         echo "Refusing to install symlinked i18n directory: ${PLUGIN_SRC}/i18n" >&2
@@ -315,86 +376,91 @@ case "${1:-}" in
                         fi
                     done
                     if (( ${#I18N_FILES[@]} > 0 )); then
-                        /usr/bin/install -d -m 755 "${PLUGIN_STAGE_DIR}/i18n"
-                        /usr/bin/install -m 644 -t "${PLUGIN_STAGE_DIR}/i18n" -- "${I18N_FILES[@]}"
+                        run_sanitized /usr/bin/install -d -m 755 "${PLUGIN_STAGE_DIR}/i18n"
+                        run_sanitized /usr/bin/install -m 644 -t "${PLUGIN_STAGE_DIR}/i18n" -- "${I18N_FILES[@]}"
                     fi
                 fi
                 printf 'managed-by=omastudio\n' > "${PLUGIN_STAGE_DIR}/${MARKER_NAME}"
-                /usr/bin/chmod 644 "${PLUGIN_STAGE_DIR}/${MARKER_NAME}"
-                STAGED_LINK="$(/usr/bin/find "${PLUGIN_STAGE_DIR}" -type l -print -quit 2>/dev/null || true)"
+                run_sanitized /usr/bin/chmod 644 "${PLUGIN_STAGE_DIR}/${MARKER_NAME}"
+                STAGED_LINK="$(run_sanitized /usr/bin/find "${PLUGIN_STAGE_DIR}" -type l -print -quit 2>/dev/null || true)"
                 if [[ -n "${STAGED_LINK}" ]]; then
                     echo "Internal error: staged plugin directory contains symlink: ${STAGED_LINK}" >&2
                     exit 1
                 fi
                 if command -v omarchy-plugin-validate >/dev/null 2>&1; then
-                    omarchy-plugin-validate "${PLUGIN_STAGE_DIR}" || exit 1
+                    run_sanitized omarchy-plugin-validate "${PLUGIN_STAGE_DIR}" || exit 1
                 fi
                 WAS_SYMLINK=0
                 if [[ -L "${PLUGIN_DIR}" ]]; then
                     WAS_SYMLINK=1
                 fi
-                BACKUP_PATH=""
+                PLUGIN_TARGET_DIR="${PLUGIN_DIR}"
+                PLUGIN_COMMITTED=0
+                PLUGIN_BACKUP_PATH=""
                 if [[ -L "${PLUGIN_DIR}" || -d "${PLUGIN_DIR}" ]]; then
-                    PLUGIN_BACKUP_DIR="$(/usr/bin/mktemp -d "${PLUGINS_DIR}/.${PLUGIN_ID}.backup.$$.XXXXXX")"
-                    BACKUP_PATH="${PLUGIN_BACKUP_DIR}/prev"
-                    /usr/bin/mv -T "${PLUGIN_DIR}" "${BACKUP_PATH}"
+                    PLUGIN_BACKUP_DIR="$(run_sanitized /usr/bin/mktemp -d "${PLUGINS_DIR}/.${PLUGIN_ID}.backup.$$.XXXXXX")"
+                    PLUGIN_BACKUP_PATH="${PLUGIN_BACKUP_DIR}/prev"
+                    run_sanitized /usr/bin/mv -T "${PLUGIN_DIR}" "${PLUGIN_BACKUP_PATH}"
                 fi
-                if ! /usr/bin/mv -T "${PLUGIN_STAGE_DIR}" "${PLUGIN_DIR}"; then
-                    if [[ -n "${BACKUP_PATH}" && ( -e "${BACKUP_PATH}" || -L "${BACKUP_PATH}" ) ]]; then
-                        /usr/bin/mv -T "${BACKUP_PATH}" "${PLUGIN_DIR}" 2>/dev/null || true
+                if ! run_sanitized /usr/bin/mv -T "${PLUGIN_STAGE_DIR}" "${PLUGIN_DIR}"; then
+                    if [[ -n "${PLUGIN_BACKUP_PATH}" && ( -e "${PLUGIN_BACKUP_PATH}" || -L "${PLUGIN_BACKUP_PATH}" ) ]]; then
+                        run_sanitized /usr/bin/mv -T "${PLUGIN_BACKUP_PATH}" "${PLUGIN_DIR}" 2>/dev/null || true
                     fi
                     echo "Failed to install ${PLUGIN_DIR}" >&2
                     exit 1
                 fi
                 PLUGIN_STAGE_DIR=""
                 if command -v omarchy-plugin-validate >/dev/null 2>&1; then
-                    if ! omarchy-plugin-validate "${PLUGIN_DIR}"; then
-                        /usr/bin/rm -rf "${PLUGIN_DIR}"
-                        if [[ -n "${BACKUP_PATH}" && ( -e "${BACKUP_PATH}" || -L "${BACKUP_PATH}" ) ]]; then
-                            /usr/bin/mv -T "${BACKUP_PATH}" "${PLUGIN_DIR}" 2>/dev/null || true
+                    if ! run_sanitized omarchy-plugin-validate "${PLUGIN_DIR}"; then
+                        run_sanitized /usr/bin/rm -rf "${PLUGIN_DIR}"
+                        if [[ -n "${PLUGIN_BACKUP_PATH}" && ( -e "${PLUGIN_BACKUP_PATH}" || -L "${PLUGIN_BACKUP_PATH}" ) ]]; then
+                            run_sanitized /usr/bin/mv -T "${PLUGIN_BACKUP_PATH}" "${PLUGIN_DIR}" 2>/dev/null || true
                         fi
                         exit 1
                     fi
                 fi
+                PLUGIN_COMMITTED=1
                 cleanup_plugin_staging
+                trap - EXIT INT TERM
                 if [[ "${WAS_SYMLINK}" == "1" ]]; then
                     echo "Migrated ${PLUGIN_DIR} from legacy symlink to managed copy"
                 else
                     echo "Installed ${PLUGIN_DIR}"
                 fi
                 if command -v omarchy-shell >/dev/null 2>&1; then
-                    omarchy-shell -q shell rescanPlugins >/dev/null 2>&1 || true
+                    run_sanitized omarchy-shell -q shell rescanPlugins >/dev/null 2>&1 || true
                 fi
                 if command -v omarchy-plugin-enable >/dev/null 2>&1; then
                     if command -v omarchy-plugin-list >/dev/null 2>&1; then
                         for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-                            PLUGIN_LIST_JSON="$(omarchy-plugin-list --json 2>/dev/null || true)"
+                            PLUGIN_LIST_JSON="$(run_sanitized omarchy-plugin-list --json 2>/dev/null || true)"
                             if [[ -n "${PLUGIN_LIST_JSON}" ]]; then
                                 if command -v jq >/dev/null 2>&1; then
-                                    if jq -e --arg id "${PLUGIN_ID}" 'any(.[]; .id == $id)' <<<"${PLUGIN_LIST_JSON}" >/dev/null 2>&1; then
+                                    # shellcheck disable=SC2016
+                                    if run_sanitized jq -e --arg id "${PLUGIN_ID}" 'any(.[]; .id == $id)' <<<"${PLUGIN_LIST_JSON}" >/dev/null 2>&1; then
                                         break
                                     fi
-                                elif /usr/bin/grep -Fq "\"${PLUGIN_ID}\"" <<<"${PLUGIN_LIST_JSON}"; then
+                                elif run_sanitized /usr/bin/grep -Fq "\"${PLUGIN_ID}\"" <<<"${PLUGIN_LIST_JSON}"; then
                                     break
                                 fi
                             fi
-                            /usr/bin/sleep 0.1
+                            run_sanitized /usr/bin/sleep 0.1
                         done
                     fi
                     # The shell rescans in the background, so the new plugin can take a
                     # moment to become known; try for up to five seconds
                     ENABLED=0
                     for _ in 1 2 3 4 5 6 7 8 9 10; do
-                        if omarchy-plugin-enable "${PLUGIN_ID}" >/dev/null 2>&1; then
+                        if run_sanitized omarchy-plugin-enable "${PLUGIN_ID}" >/dev/null 2>&1; then
                             ENABLED=1
                             break
                         fi
-                        /usr/bin/sleep 0.5
+                        run_sanitized /usr/bin/sleep 0.5
                     done
                     if [[ "${ENABLED}" == "1" ]]; then
                         echo "Enabled ${PLUGIN_ID} in the Omarchy bar"
                     else
-                        omarchy-plugin-enable "${PLUGIN_ID}" || exit 1
+                        run_sanitized omarchy-plugin-enable "${PLUGIN_ID}" || exit 1
                     fi
                 else
                     echo "Enable it in the Omarchy bar settings, or: omarchy plugin enable ${PLUGIN_ID}"
@@ -408,22 +474,22 @@ case "${1:-}" in
                     fi
                 fi
                 if command -v omarchy-plugin-disable >/dev/null 2>&1; then
-                    omarchy-plugin-disable "${PLUGIN_ID}" >/dev/null 2>&1 || true
+                    run_sanitized omarchy-plugin-disable "${PLUGIN_ID}" >/dev/null 2>&1 || true
                 fi
                 if [[ -L "${PLUGIN_DIR}" ]]; then
-                    /usr/bin/rm -f "${PLUGIN_DIR}"
+                    run_sanitized /usr/bin/rm -f "${PLUGIN_DIR}"
                     echo "Removed ${PLUGIN_DIR}"
                 elif [[ -d "${PLUGIN_DIR}" && -f "${PLUGIN_DIR}/${MARKER_NAME}" && ! -L "${PLUGIN_DIR}/${MARKER_NAME}" ]]; then
-                    /usr/bin/rm -rf "${PLUGIN_DIR}"
+                    run_sanitized /usr/bin/rm -rf "${PLUGIN_DIR}"
                     echo "Removed ${PLUGIN_DIR}"
                 fi
                 if command -v omarchy-shell >/dev/null 2>&1; then
-                    omarchy-shell -q shell rescanPlugins >/dev/null 2>&1 || true
+                    run_sanitized omarchy-shell -q shell rescanPlugins >/dev/null 2>&1 || true
                 fi
                 ;;
             status)
                 if [[ -L "${PLUGIN_DIR}" ]]; then
-                    echo "installed (legacy symlink): ${PLUGIN_DIR} -> $(/usr/bin/readlink "${PLUGIN_DIR}") (run 'omastudio omarchy-plugin install' to migrate)"
+                    echo "installed (legacy symlink): ${PLUGIN_DIR} -> $(run_sanitized /usr/bin/readlink -- "${PLUGIN_DIR}") (run 'omastudio omarchy-plugin install' to migrate)"
                 elif [[ -d "${PLUGIN_DIR}" && -f "${PLUGIN_DIR}/${MARKER_NAME}" && ! -L "${PLUGIN_DIR}/${MARKER_NAME}" ]]; then
                     echo "installed (managed copy): ${PLUGIN_DIR}"
                 elif [[ -e "${PLUGIN_DIR}" ]]; then
@@ -440,13 +506,13 @@ case "${1:-}" in
         exit 0
         ;;
     inspect|render|export|ai-auto|ai-social|ai-jev|icc|scan|catalog|dag|daemon|gpu|npu|bench|ai-mask|mcp|ai|xmp|cloud|cameras|medium-format|fuji-*)
-        exec "${BIN}" "$@"
+        exec_sanitized "${BIN}" "$@"
         ;;
 esac
 
 if [[ ! -x "${APP}" ]]; then
     echo "omastudio-app is not installed. Falling back to the omastudio-engine CLI." >&2
-    exec "${BIN}" help
+    exec_sanitized "${BIN}" help
 fi
 # Opens the window, or hands the photo to the one already running
-exec "${APP}" "$@"
+exec_sanitized "${APP}" "$@"

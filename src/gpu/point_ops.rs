@@ -335,8 +335,18 @@ struct CachedLut3D {
 
 impl CachedLut3D {
     fn upload(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, lut: Option<&Lut3D>, key: u64) -> Self {
+        let max_dim = device.limits().max_texture_dimension_3d as usize;
         let (n, raw_texels): (u32, Vec<[f32; 3]>) = match lut {
-            Some(l) if l.size >= 2 && l.table.len() >= l.size * l.size * l.size => (l.size as u32, l.table.clone()),
+            Some(l)
+                if l.size >= 2
+                    && l.size <= max_dim
+                    && l.size
+                        .checked_mul(l.size)
+                        .and_then(|v| v.checked_mul(l.size))
+                        .is_some_and(|total| l.table.len() >= total) =>
+            {
+                (l.size as u32, l.table.clone())
+            }
             _ => (1, vec![[0.0, 0.0, 0.0]]),
         };
         let tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -704,7 +714,20 @@ pub fn run_checked(
     recipe: &Recipe,
     inputs: &PointInputs,
 ) -> super::StageOutcome<Vec<f32>> {
-    if (y1 - y0) * w < MIN_PIXELS {
+    if w == 0 || y1 <= y0 || !(3..=4).contains(&ch) {
+        return super::StageOutcome::Skipped;
+    }
+    let rows = y1 - y0;
+    let Some(pixels) = rows.checked_mul(w) else {
+        return super::StageOutcome::Skipped;
+    };
+    if pixels < MIN_PIXELS {
+        return super::StageOutcome::Skipped;
+    }
+    let Some(needed) = y1.checked_mul(w).and_then(|v| v.checked_mul(ch)) else {
+        return super::StageOutcome::Skipped;
+    };
+    if input.len() < needed || pixels.checked_mul(3).is_none() {
         return super::StageOutcome::Skipped;
     }
     let Some(gpu) = super::acquire().filter(|g| super::stages_worthwhile(g)) else {
@@ -780,26 +803,59 @@ fn run_bands(
     max_rows: usize,
     sink: Option<&wgpu::Buffer>,
 ) -> Result<Vec<f32>, String> {
-    if !(3..=4).contains(&ch) || y1 <= y0 || input.len() < y1 * w * ch {
+    if w == 0 || !(3..=4).contains(&ch) || y1 <= y0 {
         return Err("unsupported buffer".to_string());
+    }
+    let total_rows = y1 - y0;
+    let Some(row_samples) = w.checked_mul(ch) else {
+        return Err("unsupported buffer".to_string());
+    };
+    let Some(needed_input) = y1.checked_mul(row_samples) else {
+        return Err("unsupported buffer".to_string());
+    };
+    if input.len() < needed_input {
+        return Err("unsupported buffer".to_string());
+    }
+    let Some(total_out_f32) = total_rows.checked_mul(w).and_then(|v| v.checked_mul(3)) else {
+        return Err("unsupported buffer".to_string());
+    };
+    if let Some(dst) = sink {
+        let Some(total_out_bytes) = u64::try_from(total_out_f32).ok().and_then(|v| v.checked_mul(4)) else {
+            return Err("unsupported buffer".to_string());
+        };
+        if dst.size() < total_out_bytes {
+            return Err("unsupported buffer".to_string());
+        }
     }
     let pipeline = pipeline(gpu)?;
     let (mut params, tables) = pack(recipe, inputs);
 
     // Band height from the largest buffer: RGB f32 out per pixel
+    let wu = u32::try_from(w).map_err(|_| format!("image {w} px wide exceeds the GPU's buffer limits"))?;
+    let max_groups = gpu.limits.max_compute_workgroups_per_dimension;
+    if wu.div_ceil(WG) > max_groups {
+        return Err(format!("image {w} px wide exceeds the GPU's workgroup limits"));
+    }
     let limit = gpu.limits.max_storage_buffer_binding_size.min(gpu.limits.max_buffer_size).min(MAX_BUFFER);
-    let rows = (limit / (w as u64 * 12)) as usize;
-    if rows < 1 || (tables.len() * 4) as u64 > limit {
+    let row_out_bytes = (w as u64)
+        .checked_mul(12)
+        .ok_or_else(|| format!("image {w} px wide exceeds the GPU's buffer limits"))?;
+    let max_rows_by_mem = usize::try_from(limit / row_out_bytes).unwrap_or(usize::MAX);
+    let table_size = (tables.len() as u64)
+        .checked_mul(4)
+        .ok_or_else(|| "table buffer exceeds GPU limits".to_string())?;
+    let max_rows_by_wg = (max_groups as usize).saturating_mul(WG as usize);
+    let rows = max_rows_by_mem.min(max_rows).min(total_rows).min(max_rows_by_wg);
+    if rows < 1 || table_size > limit {
         return Err(format!("image {w} px wide exceeds the GPU's buffer limits"));
     }
-    let rows = rows.min(max_rows).min(y1 - y0).min(65535 * WG as usize);
 
     let device = &gpu.device;
     let timeout = gpu.poll_timeout(crate::pipeline::interactive());
     // Reuse a GPU-resident full-frame source buffer when an interactive preview key is
     // active, avoiding ~59 MB PCIe pixel re-uploads on every slider tick.
     let resident = super::current_preview_source_key().and_then(|key| {
-        let frame_h = input.len() / (w * ch);
+        let frame_h = input.len() / row_samples;
         if frame_h >= y1 {
             gpu.get_or_upload_preview_source(key, input, w, frame_h, ch, limit)
         } else {
@@ -808,8 +864,23 @@ fn run_bands(
     });
     // One spare sample in front for bands that start on an odd sample, one behind for
     // an odd count
-    let src_size = if resident.is_some() { 4u64 } else { ((rows * w * ch + 2) * 2) as u64 };
-    let (out_size, table_size) = ((rows * w * 12) as u64, (tables.len() * 4) as u64);
+    let band_samples = rows
+        .checked_mul(row_samples)
+        .ok_or_else(|| "unsupported buffer".to_string())?;
+    let src_size = if resident.is_some() {
+        4u64
+    } else {
+        (band_samples as u64)
+            .checked_add(2)
+            .and_then(|v| v.checked_mul(2))
+            .ok_or_else(|| "unsupported buffer".to_string())?
+    };
+    let out_size = (rows as u64)
+        .checked_mul(row_out_bytes)
+        .ok_or_else(|| "unsupported buffer".to_string())?;
+    if src_size > limit || out_size > limit {
+        return Err(format!("image {w} px wide exceeds the GPU's buffer limits"));
+    }
     let mut cache = pipeline.buffers.lock().map_err(|_| "GPU buffer lock poisoned")?;
     if cache
         .as_ref()
@@ -852,7 +923,7 @@ fn run_bands(
         };
         gpu.queue.write_buffer(&bufs.tables, 0, as_bytes(&tables));
 
-        let mut result = if sink.is_some() { Vec::new() } else { vec![0.0f32; (y1 - y0) * w * 3] };
+        let mut result = if sink.is_some() { Vec::new() } else { vec![0.0f32; total_out_f32] };
         let mut pending: Option<InFlight<'_>> = None;
         let collect = |mut p: InFlight<'_>, result: &mut Vec<f32>| -> Result<(), String> {
             gpu.wait_submission(Some(p.idx), timeout)?;
@@ -872,10 +943,10 @@ fn run_bands(
             Ok(())
         };
         for (i, by0) in (y0..y1).step_by(rows).enumerate() {
-            let by1 = (by0 + rows).min(y1);
-            let (s0, s1) = (by0 * w * ch, by1 * w * ch);
+            let by1 = by0.saturating_add(rows).min(y1);
+            let (s0, s1) = (by0 * row_samples, by1 * row_samples);
 
-            params.u("WIDTH", w as u32);
+            params.u("WIDTH", wu);
             params.u("ROWS", (by1 - by0) as u32);
             params.u("CHANNELS", ch as u32);
             if resident.is_some() {
@@ -904,11 +975,11 @@ fn run_bands(
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes: None });
                 pass.set_pipeline(&pipeline.pipeline);
                 pass.set_bind_group(0, active_bind, &[]);
-                pass.dispatch_workgroups((w as u32).div_ceil(WG), ((by1 - by0) as u32).div_ceil(WG), 1);
+                pass.dispatch_workgroups(wu.div_ceil(WG), ((by1 - by0) as u32).div_ceil(WG), 1);
             }
-            let out_len = ((by1 - by0) * w * 12) as u64;
+            let out_len = ((by1 - by0) as u64) * row_out_bytes;
             if let Some(dst) = sink {
-                enc.copy_buffer_to_buffer(&bufs.out, 0, dst, ((by0 - y0) * w * 12) as u64, out_len);
+                enc.copy_buffer_to_buffer(&bufs.out, 0, dst, ((by0 - y0) as u64) * row_out_bytes, out_len);
                 gpu.queue.submit([enc.finish()]);
                 continue;
             }
@@ -1232,5 +1303,108 @@ mod tests {
         assert_ne!(id2, id3, "new photo key must invalidate and replace GPU-resident buffer");
 
         gpu.clear_preview_source();
+    }
+
+    #[test]
+    fn run_checked_rejects_invalid_dims_channels_and_short_buffers() {
+        let recipe = Recipe::default();
+        let ops = PointOps::new(&recipe);
+        let inputs = ops.gpu_inputs([1.0, 1.0, 1.0], Transfer::bt709());
+        let valid_slice = vec![0u16; 1024 * 512 * 3];
+
+        let check_skipped = |slice: &[u16], w: usize, ch: usize, y0: usize, y1: usize| {
+            assert!(
+                matches!(
+                    run_checked(slice, w, ch, y0, y1, &recipe, &inputs),
+                    super::super::StageOutcome::Skipped
+                ),
+                "expected Skipped for w={w} ch={ch} y0={y0} y1={y1} len={}",
+                slice.len()
+            );
+            assert!(run(slice, w, ch, y0, y1, &recipe, &inputs).is_none());
+        };
+
+        // Zero width, empty range, and underflowing y1 < y0
+        check_skipped(&valid_slice, 0, 3, 0, 1000);
+        check_skipped(&valid_slice, 0, 3, 0, 0);
+        check_skipped(&valid_slice, 1024, 3, 500, 500);
+        check_skipped(&valid_slice, 1024, 3, 600, 100);
+        check_skipped(&valid_slice, 1024, 3, usize::MAX, 0);
+
+        // Unsupported channel counts
+        for ch in [0, 1, 2, 5, usize::MAX] {
+            check_skipped(&valid_slice, 1024, ch, 0, 512);
+        }
+
+        // Overflowing dimensions
+        check_skipped(&valid_slice, usize::MAX, 3, 0, 2);
+        check_skipped(&valid_slice, 1usize << 40, 3, 0, 1usize << 40);
+        check_skipped(&valid_slice, 1024, 3, usize::MAX - 512, usize::MAX);
+        check_skipped(&valid_slice, usize::MAX / 2, 3, 0, 1);
+
+        // Short input and y1/y0 past inferred frame height
+        check_skipped(&[], 1024, 3, 0, 512);
+        check_skipped(&valid_slice[..valid_slice.len() - 1], 1024, 3, 0, 512);
+        check_skipped(&valid_slice, 1024, 3, 10, 513);
+        check_skipped(&valid_slice, 1024, 3, 600, 1200);
+    }
+
+    #[test]
+    fn run_bands_rejects_invalid_inputs_on_gpu() {
+        let _test_lock = super::super::TEST_GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(gpu) = super::super::acquire() else {
+            eprintln!("no GPU, skipped");
+            return;
+        };
+        let recipe = Recipe::default();
+        let ops = PointOps::new(&recipe);
+        let inputs = ops.gpu_inputs([1.0, 1.0, 1.0], Transfer::bt709());
+        let buf = frame(64, 16, 3);
+
+        // w == 0 both directly and with resident preview source key active (no divide-by-zero!)
+        assert!(run_on(&gpu, &buf, 0, 3, 0, 16, &recipe, &inputs, 16).is_err());
+        super::super::with_preview_source_key(99, || {
+            assert!(run_on(&gpu, &buf, 0, 3, 0, 16, &recipe, &inputs, 16).is_err());
+        });
+
+        // Empty/underflowing row ranges
+        assert!(run_on(&gpu, &buf, 64, 3, 8, 8, &recipe, &inputs, 16).is_err());
+        assert!(run_on(&gpu, &buf, 64, 3, 10, 5, &recipe, &inputs, 16).is_err());
+
+        // Unsupported channels
+        for ch in [0, 1, 2, 5] {
+            assert!(run_on(&gpu, &buf, 64, ch, 0, 16, &recipe, &inputs, 16).is_err());
+        }
+
+        // max_rows == 0 must return Err instead of panicking in step_by(0)
+        assert!(run_on(&gpu, &buf, 64, 3, 0, 16, &recipe, &inputs, 0).is_err());
+
+        // Overflowing / > u32::MAX widths
+        assert!(run_on(&gpu, &buf, usize::MAX, 3, 0, 2, &recipe, &inputs, 16).is_err());
+        assert!(run_on(&gpu, &buf, 1usize << 40, 3, 0, 1usize << 40, &recipe, &inputs, 16).is_err());
+        assert!(run_on(&gpu, &buf, (u32::MAX as usize).saturating_add(1), 3, 0, 1, &recipe, &inputs, 16).is_err());
+
+        // Short input and y1 > frame_h
+        assert!(run_on(&gpu, &buf[..buf.len() - 1], 64, 3, 0, 16, &recipe, &inputs, 16).is_err());
+        assert!(run_on(&gpu, &buf, 64, 3, 0, 17, &recipe, &inputs, 16).is_err());
+
+        // Undersized sink passed to run_into
+        {
+            let _job = gpu.lock_job(true);
+            let tiny_sink = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("tiny sink"),
+                size: 16,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let small = frame(16, 16, 3);
+            let err = run_into(&gpu, &small, 16, 3, 0, 16, &recipe, &inputs, &tiny_sink)
+                .expect_err("undersized sink must be rejected");
+            assert_eq!(err, "unsupported buffer");
+        }
+
+        // Subsequent valid run_on must succeed cleanly (no poisoned cache or scopes).
+        let ok = run_on(&gpu, &buf, 64, 3, 0, 16, &recipe, &inputs, 16).expect("valid run_on after errors");
+        assert_eq!(ok.len(), 64 * 16 * 3);
     }
 }

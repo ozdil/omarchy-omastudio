@@ -1,16 +1,33 @@
 #!/bin/bash -p
 set -euo pipefail
+IFS=$' \t\n'
 
 # Immediate rejection of loader injection
-if [ -n "${LD_PRELOAD:-}" ] || [ -n "${LD_LIBRARY_PATH:-}" ]; then
-    echo "Security Error: Prohibited loader control variable detected" >&2
-    exit 1
+for var in LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT LD_DYNAMIC_WEAK GCONV_PATH; do
+    if [[ -n "${!var:-}" || ( "${var}" == "LD_DYNAMIC_WEAK" && -n "${!var+x}" ) ]]; then
+        echo "Security Error: Prohibited loader control variable detected: ${var}" >&2
+        exit 1
+    fi
+done
+
+# Reject unexpected build, loader, and Qt plugin controls when caller asserts pre-sanitized env
+if [[ "${OMASTUDIO_SECURE_ENV:-0}" == "1" ]]; then
+    for var in LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT LD_DYNAMIC_WEAK GCONV_PATH \
+               RUSTC_WRAPPER CARGO_BUILD_RUSTC_WRAPPER RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_HOME \
+               RUSTC CC CXX BASH_ENV ENV QT_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH; do
+        if [[ -n "${!var+x}" ]]; then
+            echo "Security Error: Prohibited build/loader control variable detected: ${var}" >&2
+            exit 1
+        fi
+    done
 fi
 
-DIR="$(cd "$(/usr/bin/dirname "$(/usr/bin/realpath "${BASH_SOURCE[0]}")")" && /usr/bin/pwd)"
+unset OMASTUDIO_SECURE_ENV BASH_ENV ENV
+DIR="$(cd -- "$(/usr/bin/env -i /usr/bin/dirname -- "$(/usr/bin/env -i /usr/bin/realpath -- "${BASH_SOURCE[0]}")")" && /usr/bin/env -i /usr/bin/pwd)"
 
-# Show or hide the running window through the sanitized launcher; start it when none is running
-if [[ "${1:-}" != "--cli" ]]; then
+# Show or hide the running window through the sanitized launcher only when invoked with no arguments;
+# start it when none is running, and always forward arguments directly to `omastudio`.
+if [[ $# -eq 0 ]]; then
     if "${DIR}/omastudio" ipc toggle >/dev/null 2>&1; then
         exit 0
     fi

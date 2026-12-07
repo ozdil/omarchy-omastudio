@@ -71,9 +71,28 @@ impl Default for BrushStroke {
     }
 }
 
+struct CachedBrush {
+    bitmap: Arc<MaskBitmap>,
+    cell_ops: usize,
+}
+
 /// The rasterised strokes of a brush mask, built on first use for each recipe.
 #[derive(Default)]
-pub struct BrushCache(OnceLock<Arc<MaskBitmap>>);
+pub struct BrushCache(OnceLock<CachedBrush>);
+
+impl BrushCache {
+    fn get_or_rasterize(
+        &self,
+        strokes: &[BrushStroke],
+        aspect: f32,
+        remaining_ops: usize,
+    ) -> &CachedBrush {
+        self.0.get_or_init(|| {
+            let (bitmap, cell_ops) = rasterize_brush_with_budget(strokes, aspect, remaining_ops);
+            CachedBrush { bitmap: Arc::new(bitmap), cell_ops }
+        })
+    }
+}
 
 impl Clone for BrushCache {
     fn clone(&self) -> Self {
@@ -118,86 +137,222 @@ impl Default for MaskComponent {
     }
 }
 
-/// Grid width of a rasterised brush mask; the height follows the frame's aspect.
+/// Longest edge of a rasterised brush mask grid; the shorter edge follows the frame's aspect.
 const BRUSH_GRID: usize = 1024;
+/// Maximum brush strokes rasterized per brush mask (also enforced in XMP sanitization).
+pub const MAX_BRUSH_STROKES: usize = 256;
+/// Maximum vertices rasterized per brush stroke (also enforced in XMP sanitization).
+pub const MAX_POINTS_PER_STROKE: usize = 4096;
+/// Maximum cumulative grid-cell evaluations per brush mask rasterization.
+pub const MAX_BRUSH_CELL_OPS: usize = 4_000_000;
+/// Maximum non-empty brush masks rasterized across an entire recipe (layers + components).
+pub const MAX_BRUSH_MASKS_PER_RECIPE: usize = 16;
+/// Maximum cumulative brush rasterization cell evaluations across an entire recipe.
+pub const MAX_RECIPE_BRUSH_CELL_OPS: usize = 16_000_000;
+/// Maximum adjustment layers applied per recipe.
+pub const MAX_LAYERS: usize = 64;
+/// Maximum mask components combined per adjustment layer.
+pub const MAX_MASK_COMPONENTS: usize = 32;
 
 fn smoothstep(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Paints the strokes into a grid: painting adds coverage (a + (1 - a) * s), erasing
-/// removes it (a * (1 - s)), stroke by stroke in order.
+#[cfg(test)]
 fn rasterize_brush(strokes: &[BrushStroke], aspect: f32) -> MaskBitmap {
+    rasterize_brush_with_budget(strokes, aspect, MAX_BRUSH_CELL_OPS).0
+}
+
+/// Paints the strokes into a grid: painting adds coverage (a + (1 - a) * s), erasing
+/// removes it (a * (1 - s)), stroke by stroke in order, bounded by `budget` cell ops.
+fn rasterize_brush_with_budget(strokes: &[BrushStroke], aspect: f32, budget: usize) -> (MaskBitmap, usize) {
     let aspect = if aspect.is_finite() && aspect > 0.0 { aspect.clamp(0.05, 20.0) } else { 1.0 };
-    let w = BRUSH_GRID;
-    let h = ((BRUSH_GRID as f32 * aspect).round() as usize).clamp(8, 4 * BRUSH_GRID);
+    let (w, h) = if aspect >= 1.0 {
+        (
+            ((BRUSH_GRID as f32 / aspect).round() as usize).clamp(8, BRUSH_GRID),
+            BRUSH_GRID,
+        )
+    } else {
+        (
+            BRUSH_GRID,
+            ((BRUSH_GRID as f32 * aspect).round() as usize).clamp(8, BRUSH_GRID),
+        )
+    };
+    let limit = budget.min(MAX_BRUSH_CELL_OPS);
     let mut mask = vec![0.0f32; w * h];
     let mut cover = vec![0.0f32; w * h];
-    for stroke in strokes {
-        if stroke.points.is_empty() || stroke.size <= 0.0 || stroke.flow <= 0.0 {
+    // Charge baseline grid initialization/finalization cost so repeated small brushes count toward the budget.
+    let mut cell_ops: usize = (w * h) / 8;
+    let inv_w = 1.0 / w as f64;
+    let inv_h_aspect = f64::from(aspect) / h as f64;
+    for stroke in strokes.iter().take(MAX_BRUSH_STROKES) {
+        if cell_ops >= limit {
+            break;
+        }
+        if !stroke.size.is_finite()
+            || stroke.size <= 0.0
+            || !stroke.flow.is_finite()
+            || stroke.flow <= 0.0
+        {
             continue;
         }
-        let radius = stroke.size;
-        let inner = radius * (1.0 - stroke.feather.clamp(0.0, 1.0));
+        // Bound iteration BEFORE filtering so millions of NaN points cannot DoS.
+        let mut pts: Vec<[f32; 2]> = stroke
+            .points
+            .iter()
+            .take(MAX_POINTS_PER_STROKE)
+            .copied()
+            .filter(|p| p[0].is_finite() && p[1].is_finite() && (p[1] * aspect).is_finite())
+            .collect();
+        pts.dedup();
+        if pts.is_empty() {
+            continue;
+        }
+        let radius = stroke.size.clamp(0.001, 1.0);
+        let feather = if stroke.feather.is_finite() { stroke.feather.clamp(0.0, 1.0) } else { 0.5 };
+        let inner = radius * (1.0 - feather);
+        let flow = stroke.flow.clamp(0.0, 1.0);
         // Bounding box in grid cells; x in frame widths, y in frame heights
-        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for p in &stroke.points {
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for p in &pts {
             x0 = x0.min(p[0]);
             x1 = x1.max(p[0]);
             y0 = y0.min(p[1]);
             y1 = y1.max(p[1]);
         }
-        let gx0 = (((x0 - radius) * w as f32).floor().max(0.0)) as usize;
+        let gx0 = (((x0 - radius) * w as f32).floor().max(0.0) as usize).min(w);
         let gx1 = (((x1 + radius) * w as f32).ceil().max(0.0) as usize).min(w);
-        let gy0 = (((y0 - radius / aspect) * h as f32).floor().max(0.0)) as usize;
+        let gy0 = (((y0 - radius / aspect) * h as f32).floor().max(0.0) as usize).min(h);
         let gy1 = (((y1 + radius / aspect) * h as f32).ceil().max(0.0) as usize).min(h);
         if gx0 >= gx1 || gy0 >= gy1 {
             continue;
         }
+        // Charge bbox clear + blend overhead so large L-shaped strokes cannot bypass the budget.
+        let bbox_cells = (gx1 - gx0).saturating_mul(gy1 - gy0);
+        cell_ops = cell_ops.saturating_add(bbox_cells.div_ceil(2));
+        if cell_ops >= limit {
+            break;
+        }
         for gy in gy0..gy1 {
             cover[gy * w + gx0..gy * w + gx1].fill(0.0);
         }
+        let radius64 = f64::from(radius);
+        let radius_sq = radius64 * radius64;
+        let inner64 = f64::from(inner);
+        let inner_sq = inner64 * inner64;
+        let inv_feather = 1.0 / (radius - inner).max(1e-6);
+        let seg_count = if pts.len() == 1 { 1 } else { pts.len() - 1 };
+        let mut budget_exhausted = false;
+        let mut did_paint = false;
         // Distance in frame widths from each cell to each segment
-        let segs: Vec<([f32; 2], [f32; 2])> = if stroke.points.len() == 1 {
-            vec![(stroke.points[0], stroke.points[0])]
-        } else {
-            stroke.points.windows(2).map(|s| (s[0], s[1])).collect()
-        };
-        for (a, b) in segs {
+        'segments: for si in 0..seg_count {
+            let (a, b) = if pts.len() == 1 { (pts[0], pts[0]) } else { (pts[si], pts[si + 1]) };
             let (ax, ay, bx, by) = (a[0], a[1] * aspect, b[0], b[1] * aspect);
-            let sx0 = (((ax.min(bx) - radius) * w as f32).floor().max(gx0 as f32)) as usize;
+            if ![ax, ay, bx, by].iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            let sx0 = (((ax.min(bx) - radius) * w as f32).floor().max(gx0 as f32) as usize).min(gx1);
             let sx1 = (((ax.max(bx) + radius) * w as f32).ceil().max(0.0) as usize).min(gx1);
-            let sy0 = (((ay.min(by) - radius) / aspect * h as f32).floor().max(gy0 as f32)) as usize;
+            let sy0 = (((ay.min(by) - radius) / aspect * h as f32).floor().max(gy0 as f32) as usize).min(gy1);
             let sy1 = (((ay.max(by) + radius) / aspect * h as f32).ceil().max(0.0) as usize).min(gy1);
-            let (dx, dy) = (bx - ax, by - ay);
-            let len_sq = dx * dx + dy * dy;
+            if sx0 >= sx1 || sy0 >= sy1 {
+                continue;
+            }
+            // Use f64 for segment projection so extreme finite f32 coords never overflow len_sq to Inf.
+            let (ax64, ay64) = (f64::from(ax), f64::from(ay));
+            let (dx64, dy64) = (f64::from(bx) - ax64, f64::from(by) - ay64);
+            let len_sq = dx64 * dx64 + dy64 * dy64;
+            let inv_len_sq = if len_sq > 0.0 && len_sq.is_finite() {
+                let inv = 1.0 / len_sq;
+                if inv.is_finite() { inv } else { 0.0 }
+            } else {
+                0.0
+            };
+            let row_w = sx1 - sx0;
             for gy in sy0..sy1 {
-                let py = (gy as f32 + 0.5) / h as f32 * aspect;
-                for gx in sx0..sx1 {
-                    let px = (gx as f32 + 0.5) / w as f32;
-                    let t = if len_sq > 0.0 { (((px - ax) * dx + (py - ay) * dy) / len_sq).clamp(0.0, 1.0) } else { 0.0 };
-                    let (qx, qy) = (px - (ax + t * dx), py - (ay + t * dy));
-                    let d = (qx * qx + qy * qy).sqrt();
-                    if d >= radius {
+                if cell_ops >= limit {
+                    budget_exhausted = true;
+                    break 'segments;
+                }
+                cell_ops = cell_ops.saturating_add(row_w);
+                did_paint = true;
+                let py = (gy as f64 + 0.5) * inv_h_aspect;
+                let py_ay = py - ay64;
+                let py_dy = py_ay * dy64;
+                let row_off = gy * w;
+                for (dx_idx, c) in cover[row_off + sx0..row_off + sx1].iter_mut().enumerate() {
+                    if *c >= 1.0 {
                         continue;
                     }
-                    let a = if d <= inner { 1.0 } else { smoothstep((radius - d) / (radius - inner).max(1e-6)) };
-                    let c = &mut cover[gy * w + gx];
-                    *c = c.max(a);
+                    let px = ((sx0 + dx_idx) as f64 + 0.5) * inv_w;
+                    let px_ax = px - ax64;
+                    let t = if inv_len_sq > 0.0 {
+                        let raw = (px_ax * dx64 + py_dy) * inv_len_sq;
+                        if raw.is_finite() { raw.clamp(0.0, 1.0) } else { 0.0 }
+                    } else {
+                        0.0
+                    };
+                    let (qx, qy) = (px_ax - t * dx64, py_ay - t * dy64);
+                    let d_sq = qx * qx + qy * qy;
+                    if !d_sq.is_finite() || d_sq >= radius_sq {
+                        continue;
+                    }
+                    let a_val = if d_sq <= inner_sq {
+                        1.0
+                    } else {
+                        let d = d_sq.sqrt() as f32;
+                        smoothstep((radius - d) * inv_feather)
+                    };
+                    if a_val > *c {
+                        *c = a_val;
+                    }
                 }
             }
         }
-        let flow = stroke.flow.clamp(0.0, 1.0);
-        for gy in gy0..gy1 {
-            for gx in gx0..gx1 {
-                let i = gy * w + gx;
-                let s = cover[i] * flow;
-                mask[i] = if stroke.erase { mask[i] * (1.0 - s) } else { mask[i] + (1.0 - mask[i]) * s };
+        if did_paint {
+            for gy in gy0..gy1 {
+                let row_off = gy * w;
+                let m_row = &mut mask[row_off + gx0..row_off + gx1];
+                let c_row = &cover[row_off + gx0..row_off + gx1];
+                if stroke.erase {
+                    for (m, &c) in m_row.iter_mut().zip(c_row) {
+                        if c > 0.0 {
+                            *m *= 1.0 - c * flow;
+                        }
+                    }
+                } else {
+                    for (m, &c) in m_row.iter_mut().zip(c_row) {
+                        if c > 0.0 {
+                            *m += (1.0 - *m) * (c * flow);
+                        }
+                    }
+                }
             }
         }
+        if budget_exhausted {
+            break;
+        }
     }
-    MaskBitmap { width: w, height: h, data: mask.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect() }
+    (
+        MaskBitmap {
+            width: w,
+            height: h,
+            data: mask
+                .iter()
+                .map(|&v| {
+                    if !v.is_finite() || v <= 0.0 {
+                        0
+                    } else if v >= 1.0 {
+                        255
+                    } else {
+                        (v * 255.0).round() as u8
+                    }
+                })
+                .collect(),
+        },
+        cell_ops,
+    )
 }
 
 /// Display-encoded sRGB to OKLab (decoded with a 2.2 power).
@@ -228,11 +383,19 @@ pub struct MaskBitmap {
 impl MaskBitmap {
     /// Bilinear weight at normalised frame coordinates
     fn sample(&self, u: f32, v: f32) -> f32 {
-        let x = (u.clamp(0.0, 1.0) * (self.width - 1) as f32).max(0.0);
-        let y = (v.clamp(0.0, 1.0) * (self.height - 1) as f32).max(0.0);
-        let (x0, y0) = (x as usize, y as usize);
+        if self.width == 0
+            || self.height == 0
+            || self.width.checked_mul(self.height).is_none_or(|n| self.data.len() < n)
+        {
+            return 0.0;
+        }
+        let u = if u.is_finite() { u.clamp(0.0, 1.0) } else { 0.0 };
+        let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+        let x = (u * (self.width - 1) as f32).max(0.0);
+        let y = (v * (self.height - 1) as f32).max(0.0);
+        let (x0, y0) = ((x as usize).min(self.width - 1), (y as usize).min(self.height - 1));
         let (x1, y1) = ((x0 + 1).min(self.width - 1), (y0 + 1).min(self.height - 1));
-        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+        let (fx, fy) = ((x - x0 as f32).clamp(0.0, 1.0), (y - y0 as f32).clamp(0.0, 1.0));
         let at = |x: usize, y: usize| self.data[y * self.width + x] as f32;
         let top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * fx;
         let bottom = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * fx;
@@ -240,7 +403,42 @@ impl MaskBitmap {
     }
 }
 
+fn is_valid_mask_bitmap_path_in(path: &str, root: &Path) -> bool {
+    if path.is_empty() || path.contains('\0') {
+        return false;
+    }
+    let file = Path::new(path);
+    if !file.is_absolute()
+        || file.components().any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(file) else {
+        return false;
+    };
+    if !meta.is_file() {
+        // `symlink_metadata().is_file()` is false for symlinks, dirs, FIFOs, devices.
+        return false;
+    }
+    let Ok(dir) = std::fs::canonicalize(root) else {
+        return false;
+    };
+    std::fs::canonicalize(file)
+        .ok()
+        .is_some_and(|canon| canon.starts_with(&dir))
+}
+
+/// Returns true iff `path` is an existing regular (non-symlink) file whose
+/// canonical location lies strictly inside canonical [`masks_dir`], with no NUL
+/// or `..` traversal components.
+pub(crate) fn is_valid_mask_bitmap_path(path: &str) -> bool {
+    is_valid_mask_bitmap_path_in(path, &masks_dir())
+}
+
 fn load_bitmap(path: &str) -> Option<Arc<MaskBitmap>> {
+    if path.is_empty() {
+        return None;
+    }
     let file = Path::new(path);
     let dir = std::fs::canonicalize(masks_dir()).ok()?;
     if !std::fs::canonicalize(file).ok()?.starts_with(&dir) {
@@ -411,12 +609,26 @@ impl Default for AdjustmentLayer {
 }
 
 /// The image behind a bitmap or brush shape, as `shape_weight` samples it; None for
-/// the other shapes and for a bitmap that can't be loaded or an empty brush.
-pub(crate) fn shape_bitmap(shape: &MaskShape) -> Option<Arc<MaskBitmap>> {
+/// the other shapes, a bitmap that can't be loaded, an empty brush, or once the
+/// recipe-wide brush rasterization budget is exhausted.
+pub(crate) fn shape_bitmap_with_budget(
+    shape: &MaskShape,
+    brush_masks_used: &mut usize,
+    brush_ops_used: &mut usize,
+) -> Option<Arc<MaskBitmap>> {
     match shape {
         MaskShape::Bitmap { path } => bitmap(path),
         MaskShape::Brush { strokes, aspect, cache } if !strokes.is_empty() => {
-            Some(cache.0.get_or_init(|| Arc::new(rasterize_brush(strokes, *aspect))).clone())
+            if *brush_masks_used >= MAX_BRUSH_MASKS_PER_RECIPE
+                || *brush_ops_used >= MAX_RECIPE_BRUSH_CELL_OPS
+            {
+                return None;
+            }
+            *brush_masks_used += 1;
+            let remaining = MAX_RECIPE_BRUSH_CELL_OPS.saturating_sub(*brush_ops_used);
+            let entry = cache.get_or_rasterize(strokes, *aspect, remaining);
+            *brush_ops_used = brush_ops_used.saturating_add(entry.cell_ops);
+            Some(Arc::clone(&entry.bitmap))
         }
         _ => None,
     }
@@ -440,16 +652,30 @@ pub fn sample_mask_weight(
 ) -> f32 {
     let raw_weight = shape_weight(shape, u, v, (luma, luma, luma));
     let w = if invert { 1.0 - raw_weight } else { raw_weight };
-    (w * opacity).clamp(0.0, 1.0)
+    if opacity.is_finite() && w.is_finite() { (w * opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0) } else { 0.0 }
 }
 
 /// A layer's mask at one pixel: the main shape combined with each component in
 /// order, then the layer's invert and opacity.
 #[inline]
 pub fn layer_mask_weight(layer: &AdjustmentLayer, u: f32, v: f32, rgb: (f32, f32, f32)) -> f32 {
-    let mut w = shape_weight(&layer.shape, u, v, rgb);
-    for c in &layer.components {
-        let cw = shape_weight(&c.shape, u, v, rgb);
+    let mut brush_masks_used = 0usize;
+    let mut brush_ops_used = 0usize;
+    layer_mask_weight_with_budget(layer, u, v, rgb, &mut brush_masks_used, &mut brush_ops_used)
+}
+
+#[inline]
+fn layer_mask_weight_with_budget(
+    layer: &AdjustmentLayer,
+    u: f32,
+    v: f32,
+    rgb: (f32, f32, f32),
+    brush_masks_used: &mut usize,
+    brush_ops_used: &mut usize,
+) -> f32 {
+    let mut w = shape_weight_with_budget(&layer.shape, u, v, rgb, brush_masks_used, brush_ops_used);
+    for c in layer.components.iter().take(MAX_MASK_COMPONENTS) {
+        let cw = shape_weight_with_budget(&c.shape, u, v, rgb, brush_masks_used, brush_ops_used);
         let cw = if c.invert { 1.0 - cw } else { cw };
         w = match c.mode {
             MaskMode::Add => w.max(cw),
@@ -458,30 +684,55 @@ pub fn layer_mask_weight(layer: &AdjustmentLayer, u: f32, v: f32, rgb: (f32, f32
         };
     }
     let w = if layer.invert { 1.0 - w } else { w };
-    (w * layer.opacity).clamp(0.0, 1.0)
+    if layer.opacity.is_finite() && w.is_finite() { (w * layer.opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0) } else { 0.0 }
 }
 
 /// The weight of one shape (0..1) at normalised frame coordinates for a pixel colour.
 #[inline]
 pub fn shape_weight(shape: &MaskShape, u: f32, v: f32, rgb: (f32, f32, f32)) -> f32 {
+    let mut brush_masks_used = 0usize;
+    let mut brush_ops_used = 0usize;
+    shape_weight_with_budget(shape, u, v, rgb, &mut brush_masks_used, &mut brush_ops_used)
+}
+
+#[inline]
+fn shape_weight_with_budget(
+    shape: &MaskShape,
+    u: f32,
+    v: f32,
+    rgb: (f32, f32, f32),
+    brush_masks_used: &mut usize,
+    brush_ops_used: &mut usize,
+) -> f32 {
     let luma = 0.2126 * rgb.0 + 0.7152 * rgb.1 + 0.0722 * rgb.2;
     match shape {
         MaskShape::LinearGradient { start_x, start_y, end_x, end_y } => {
+            if ![*start_x, *start_y, *end_x, *end_y, u, v].iter().all(|x| x.is_finite()) {
+                return 0.0;
+            }
             let dx = end_x - start_x;
             let dy = end_y - start_y;
             let len_sq = dx * dx + dy * dy;
-            if len_sq <= 1e-6 {
+            if !len_sq.is_finite() {
+                0.0
+            } else if len_sq <= 1e-6 {
                 1.0
             } else {
                 let px = u - start_x;
                 let py = v - start_y;
                 let proj = (px * dx + py * dy) / len_sq;
+                if !proj.is_finite() {
+                    return 0.0;
+                }
                 // Raised-cosine / smoothstep transition along the vector
                 let clamped = proj.clamp(0.0, 1.0);
                 clamped * clamped * (3.0 - 2.0 * clamped)
             }
         }
         MaskShape::RadialGradient { center_x, center_y, radius_x, radius_y, feather } => {
+            if ![*center_x, *center_y, *radius_x, *radius_y, *feather, u, v].iter().all(|x| x.is_finite()) {
+                return 0.0;
+            }
             let rx = radius_x.max(1e-4);
             let ry = radius_y.max(1e-4);
             let f = feather.clamp(0.01, 1.0);
@@ -490,7 +741,7 @@ pub fn shape_weight(shape: &MaskShape, u: f32, v: f32, rgb: (f32, f32, f32)) -> 
             let ny = (v - center_y) / ry;
             let dist = (nx * nx + ny * ny).sqrt();
 
-            if dist >= 1.0 {
+            if !dist.is_finite() || dist >= 1.0 {
                 0.0
             } else if dist <= (1.0 - f) {
                 1.0
@@ -501,6 +752,9 @@ pub fn shape_weight(shape: &MaskShape, u: f32, v: f32, rgb: (f32, f32, f32)) -> 
             }
         }
         MaskShape::LumaRange { min_luma, max_luma, falloff } => {
+            if ![*min_luma, *max_luma, *falloff, luma].iter().all(|x| x.is_finite()) {
+                return 0.0;
+            }
             let f = falloff.clamp(0.001, 0.5);
             let min_in = (min_luma - f).max(0.0);
             let max_in = (max_luma + f).min(1.0);
@@ -519,17 +773,30 @@ pub fn shape_weight(shape: &MaskShape, u: f32, v: f32, rgb: (f32, f32, f32)) -> 
         }
         MaskShape::Bitmap { path } => bitmap(path).map(|m| m.sample(u, v)).unwrap_or(0.0),
         MaskShape::Brush { strokes, aspect, cache } => {
-            if strokes.is_empty() {
+            if strokes.is_empty()
+                || *brush_masks_used >= MAX_BRUSH_MASKS_PER_RECIPE
+                || *brush_ops_used >= MAX_RECIPE_BRUSH_CELL_OPS
+            {
                 0.0
             } else {
-                cache.0.get_or_init(|| Arc::new(rasterize_brush(strokes, *aspect))).sample(u, v)
+                *brush_masks_used += 1;
+                let remaining = MAX_RECIPE_BRUSH_CELL_OPS.saturating_sub(*brush_ops_used);
+                let entry = cache.get_or_rasterize(strokes, *aspect, remaining);
+                *brush_ops_used = brush_ops_used.saturating_add(entry.cell_ops);
+                entry.bitmap.sample(u, v)
             }
         }
         MaskShape::ColorRange { r, g, b, range, feather } => {
+            if ![*r, *g, *b, *range, *feather, rgb.0, rgb.1, rgb.2].iter().all(|x| x.is_finite()) {
+                return 0.0;
+            }
             let t = oklab(*r, *g, *b);
             let p = oklab(rgb.0, rgb.1, rgb.2);
             // Lightness counts half as much as hue and chroma
             let d = (0.5 * (p[0] - t[0]).powi(2) + (p[1] - t[1]).powi(2) + (p[2] - t[2]).powi(2)).sqrt();
+            if !d.is_finite() {
+                return 0.0;
+            }
             let inner = range.clamp(0.0, 1.0) * 0.3;
             let soft = feather.clamp(0.0, 1.0) * 0.3;
             if d <= inner {
@@ -549,6 +816,11 @@ static DISPLAY: std::sync::LazyLock<crate::pipeline::transfer::Transfer> =
 /// Middle grey (18 % reflectance) on the display-encoded scale the layers work on.
 const MID_GREY: f32 = 0.41;
 
+#[inline]
+fn finite_or(v: f32, default: f32) -> f32 {
+    if v.is_finite() { v } else { default }
+}
+
 /// Applies active adjustment layers to a display-encoded RGB pixel (0.0..1.0).
 #[inline]
 pub fn apply_layers_pixel(
@@ -559,73 +831,106 @@ pub fn apply_layers_pixel(
     u: f32,
     v: f32,
 ) -> (f32, f32, f32) {
+    r = finite_or(r, 0.0);
+    g = finite_or(g, 0.0);
+    b = finite_or(b, 0.0);
     if layers.is_empty() {
         return (r, g, b);
     }
 
-    for layer in layers {
-        if !layer.enabled || layer.opacity <= 1e-4 {
+    let mut brush_masks_used = 0usize;
+    let mut brush_ops_used = 0usize;
+    for layer in layers.iter().take(MAX_LAYERS) {
+        if !layer.enabled || !layer.opacity.is_finite() || layer.opacity <= 1e-4 {
             continue;
         }
 
-        let weight = layer_mask_weight(layer, u, v, (r, g, b));
-        if weight <= 1e-4 {
+        let weight = layer_mask_weight_with_budget(
+            layer,
+            u,
+            v,
+            (r, g, b),
+            &mut brush_masks_used,
+            &mut brush_ops_used,
+        );
+        if !weight.is_finite() || weight <= 1e-4 {
             continue;
         }
+
+        let exposure = finite_or(layer.exposure, 0.0).clamp(-5.0, 5.0);
+        let highlights = finite_or(layer.highlights, 0.0).clamp(-100.0, 100.0);
+        let shadows = finite_or(layer.shadows, 0.0).clamp(-100.0, 100.0);
+        let whites = finite_or(layer.whites, 0.0).clamp(-100.0, 100.0);
+        let blacks = finite_or(layer.blacks, 0.0).clamp(-100.0, 100.0);
+        let contrast = finite_or(layer.contrast, 0.0).clamp(-100.0, 100.0);
+        let saturation = finite_or(layer.saturation, 0.0).clamp(-100.0, 100.0);
+        let tint_r = finite_or(layer.tint_r, 0.0).clamp(-1.0, 1.0);
+        let tint_g = finite_or(layer.tint_g, 0.0).clamp(-1.0, 1.0);
+        let tint_b = finite_or(layer.tint_b, 0.0).clamp(-1.0, 1.0);
 
         // Layer exposure acts on light: the values here are display-encoded, so they
         // are decoded, scaled by 2^EV and encoded again
-        let (mut lr, mut lg, mut lb) = if layer.exposure.abs() > 1e-4 {
+        let (mut lr, mut lg, mut lb) = if exposure.abs() > 1e-4 {
             let t = &*DISPLAY;
-            let exp_mul = 2.0f32.powf(layer.exposure * weight);
-            (t.encode(t.decode(r) * exp_mul), t.encode(t.decode(g) * exp_mul), t.encode(t.decode(b) * exp_mul))
+            let exp_mul = 2.0f32.powf(exposure * weight);
+            let nr = t.encode(t.decode(r) * exp_mul);
+            let ng = t.encode(t.decode(g) * exp_mul);
+            let nb = t.encode(t.decode(b) * exp_mul);
+            (
+                if nr.is_finite() { nr } else { r },
+                if ng.is_finite() { ng } else { g },
+                if nb.is_finite() { nb } else { b },
+            )
         } else {
             (r, g, b)
         };
 
         // Layer highlights, shadows, whites and blacks: the global tone controls'
         // luminance zones, applied as a shift that keeps the colour
-        if layer.highlights != 0.0 || layer.shadows != 0.0 || layer.whites != 0.0 || layer.blacks != 0.0 {
-            let l = (0.2126 * lr + 0.7152 * lg + 0.0722 * lb).max(0.0);
+        if highlights != 0.0 || shadows != 0.0 || whites != 0.0 || blacks != 0.0 {
+            let l_raw = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+            let l = if l_raw.is_finite() { l_raw.max(0.0) } else { 1.0 };
             let mut shift = 0.0;
             let h = ((l - 0.35).max(0.0) / 0.65).min(1.0);
-            shift += layer.highlights / 100.0 * h * h * (3.0 - 2.0 * h) * 0.35;
+            shift += highlights / 100.0 * h * h * (3.0 - 2.0 * h) * 0.35;
             let fall = (1.0 - (l / 0.60).min(1.0)).powi(2);
-            shift += layer.shadows / 100.0 * fall * (l / (l + 0.03)) * 0.35;
-            shift += layer.whites / 100.0 * (((l - 0.60).max(0.0) / 0.40).min(1.0)).powi(2) * 0.25;
-            shift += layer.blacks / 100.0 * (((0.30 - l).max(0.0) / 0.30).min(1.0)).powi(2) * 0.20;
+            shift += shadows / 100.0 * fall * (l / (l + 0.03)) * 0.35;
+            shift += whites / 100.0 * (((l - 0.60).max(0.0) / 0.40).min(1.0)).powi(2) * 0.25;
+            shift += blacks / 100.0 * (((0.30 - l).max(0.0) / 0.30).min(1.0)).powi(2) * 0.20;
             lr += shift * weight;
             lg += shift * weight;
             lb += shift * weight;
         }
 
         // Layer contrast around middle grey (0.18 linear is about 0.41 encoded)
-        if layer.contrast.abs() > 1e-3 {
-            let c_factor = 1.0 + (layer.contrast / 100.0) * weight;
+        if contrast.abs() > 1e-3 {
+            let c_factor = 1.0 + (contrast / 100.0) * weight;
             lr = MID_GREY + (lr - MID_GREY) * c_factor;
             lg = MID_GREY + (lg - MID_GREY) * c_factor;
             lb = MID_GREY + (lb - MID_GREY) * c_factor;
         }
 
         // Layer saturation
-        if layer.saturation.abs() > 1e-3 {
-            let sat_mul = 1.0 + (layer.saturation / 100.0) * weight;
+        if saturation.abs() > 1e-3 {
+            let sat_mul = 1.0 + (saturation / 100.0) * weight;
             let l = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
-            lr = l + (lr - l) * sat_mul;
-            lg = l + (lg - l) * sat_mul;
-            lb = l + (lb - l) * sat_mul;
+            if l.is_finite() {
+                lr = l + (lr - l) * sat_mul;
+                lg = l + (lg - l) * sat_mul;
+                lb = l + (lb - l) * sat_mul;
+            }
         }
 
         // Layer tint
-        if layer.tint_r.abs() > 1e-4 || layer.tint_g.abs() > 1e-4 || layer.tint_b.abs() > 1e-4 {
-            lr += layer.tint_r * weight * 0.2;
-            lg += layer.tint_g * weight * 0.2;
-            lb += layer.tint_b * weight * 0.2;
+        if tint_r.abs() > 1e-4 || tint_g.abs() > 1e-4 || tint_b.abs() > 1e-4 {
+            lr += tint_r * weight * 0.2;
+            lg += tint_g * weight * 0.2;
+            lb += tint_b * weight * 0.2;
         }
 
-        r = lr.max(0.0);
-        g = lg.max(0.0);
-        b = lb.max(0.0);
+        r = if lr.is_finite() { lr.max(0.0) } else { r.max(0.0) };
+        g = if lg.is_finite() { lg.max(0.0) } else { g.max(0.0) };
+        b = if lb.is_finite() { lb.max(0.0) } else { b.max(0.0) };
     }
 
     (r, g, b)
@@ -811,5 +1116,403 @@ mod tests {
         let layer: AdjustmentLayer = serde_json::from_str(legacy).expect("legacy clarity field should be ignored");
         assert_eq!(layer.id, "l1");
         assert_eq!(layer.exposure, 0.5);
+    }
+
+    #[test]
+    fn rasterize_brush_caps_strokes_points_size_and_rejects_non_finite() {
+        // Non-finite and extreme parameters must complete cleanly without NaN or panic.
+        let bad_strokes = vec![
+            BrushStroke { points: vec![[0.5, 0.5]], size: f32::INFINITY, flow: 1.0, feather: 0.5, erase: false },
+            BrushStroke { points: vec![[0.5, 0.5]], size: f32::NAN, flow: 1.0, feather: 0.5, erase: false },
+            BrushStroke { points: vec![[0.5, 0.5]], size: -1.0, flow: 1.0, feather: 0.5, erase: false },
+            BrushStroke { points: vec![[0.5, 0.5]], size: 1e9, flow: 1.0, feather: f32::NAN, erase: false },
+            BrushStroke { points: vec![[0.5, 0.5]], size: 0.1, flow: f32::NAN, feather: 0.5, erase: false },
+            BrushStroke {
+                points: vec![[f32::NAN, 0.5], [-1e38, 0.5], [1e38, 0.5]],
+                size: 0.05,
+                flow: 1.0,
+                feather: 0.5,
+                erase: false,
+            },
+        ];
+        let bm = rasterize_brush(&bad_strokes, f32::NAN);
+        assert_eq!(bm.width, BRUSH_GRID);
+        assert!(bm.sample(0.5, 0.5).is_finite());
+
+        // Enforce MAX_BRUSH_STROKES: stroke #256 (the 257th) paints [0.9, 0.9] and must be ignored.
+        let mut many_strokes: Vec<BrushStroke> = (0..MAX_BRUSH_STROKES)
+            .map(|_| BrushStroke { points: vec![[0.1, 0.1]], size: 0.01, feather: 0.0, flow: 1.0, erase: false })
+            .collect();
+        for _ in 0..50 {
+            many_strokes.push(BrushStroke { points: vec![[0.9, 0.9]], size: 0.05, feather: 0.0, flow: 1.0, erase: false });
+        }
+        let capped_strokes = rasterize_brush(&many_strokes, 1.0);
+        assert!(capped_strokes.sample(0.1, 0.1) > 0.99);
+        assert_eq!(capped_strokes.sample(0.9, 0.9), 0.0);
+
+        // Enforce MAX_POINTS_PER_STROKE: points after index 4095 jump to [0.9, 0.9] and must be ignored.
+        let mut pts = vec![[0.1, 0.1]; MAX_POINTS_PER_STROKE];
+        pts.extend(std::iter::repeat_n([0.9, 0.9], 500));
+        let capped_pts = rasterize_brush(
+            &[BrushStroke { points: pts, size: 0.02, feather: 0.0, flow: 1.0, erase: false }],
+            1.0,
+        );
+        assert!(capped_pts.sample(0.1, 0.1) > 0.99);
+        assert_eq!(capped_pts.sample(0.9, 0.9), 0.0);
+
+        // Zero-dim / short-data MaskBitmap and non-finite (u, v) / shape params never panic or yield NaN.
+        let empty = MaskBitmap { width: 0, height: 0, data: vec![] };
+        assert_eq!(empty.sample(0.5, 0.5), 0.0);
+        let short = MaskBitmap { width: 4, height: 4, data: vec![255; 3] };
+        assert_eq!(short.sample(0.5, 0.5), 0.0);
+        let non_finite_sample = capped_pts.sample(f32::NAN, f32::INFINITY);
+        assert!(non_finite_sample.is_finite() && (0.0..=1.0).contains(&non_finite_sample));
+
+        let nan_shapes = [
+            MaskShape::LinearGradient { start_x: f32::NAN, start_y: 0.0, end_x: 1.0, end_y: 0.0 },
+            MaskShape::RadialGradient { center_x: 0.5, center_y: 0.5, radius_x: f32::INFINITY, radius_y: 0.2, feather: f32::NAN },
+            MaskShape::LumaRange { min_luma: f32::NAN, max_luma: 1.0, falloff: 0.1 },
+            MaskShape::ColorRange { r: f32::NAN, g: 0.5, b: 0.5, range: 0.2, feather: 0.2 },
+        ];
+        for s in &nan_shapes {
+            let w = shape_weight(s, 0.5, 0.5, (0.5, 0.5, 0.5));
+            assert_eq!(w, 0.0);
+        }
+
+        // Enforce MAX_LAYERS and MAX_MASK_COMPONENTS caps.
+        let mut layer = AdjustmentLayer {
+            shape: MaskShape::LumaRange { min_luma: 0.9, max_luma: 1.0, falloff: 0.0 },
+            components: (0..MAX_MASK_COMPONENTS)
+                .map(|_| MaskComponent {
+                    mode: MaskMode::Add,
+                    invert: false,
+                    shape: MaskShape::LumaRange { min_luma: 0.9, max_luma: 1.0, falloff: 0.0 },
+                })
+                .collect(),
+            ..Default::default()
+        };
+        // Component at index MAX_MASK_COMPONENTS would match luma 0.5, but must be ignored.
+        layer.components.push(MaskComponent {
+            mode: MaskMode::Add,
+            invert: false,
+            shape: MaskShape::LumaRange { min_luma: 0.0, max_luma: 1.0, falloff: 0.0 },
+        });
+        assert_eq!(layer_mask_weight(&layer, 0.5, 0.5, (0.5, 0.5, 0.5)), 0.0);
+
+        let mut layers: Vec<AdjustmentLayer> = (0..MAX_LAYERS)
+            .map(|_| AdjustmentLayer { enabled: false, ..Default::default() })
+            .collect();
+        layers.push(AdjustmentLayer {
+            enabled: true,
+            opacity: 1.0,
+            exposure: 2.0,
+            shape: MaskShape::LumaRange { min_luma: 0.0, max_luma: 1.0, falloff: 0.01 },
+            ..Default::default()
+        });
+        let (r, g, b) = apply_layers_pixel(0.4, 0.4, 0.4, &layers, 0.5, 0.5);
+        assert_eq!((r, g, b), (0.4, 0.4, 0.4));
+    }
+
+    #[test]
+    fn is_valid_mask_bitmap_path_rejects_traversal_symlinks_and_foreign_paths() {
+        let base = std::env::temp_dir().join(format!("omastudio_mask_valid_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("masks");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let good = root.join("ok.png");
+        let foreign = outside.join("secret.png");
+        let link = root.join("link.png");
+        std::fs::write(&good, b"png").unwrap();
+        std::fs::write(&foreign, b"secret").unwrap();
+        std::os::unix::fs::symlink(&foreign, &link).unwrap();
+
+        assert!(is_valid_mask_bitmap_path_in(good.to_str().unwrap(), &root));
+        assert!(!is_valid_mask_bitmap_path_in(foreign.to_str().unwrap(), &root));
+        assert!(!is_valid_mask_bitmap_path_in(link.to_str().unwrap(), &root));
+        assert!(!is_valid_mask_bitmap_path_in("", &root));
+        assert!(!is_valid_mask_bitmap_path_in("relative/ok.png", &root));
+        let traversal = format!("{}/../outside/secret.png", root.display());
+        assert!(!is_valid_mask_bitmap_path_in(&traversal, &root));
+        let with_nul = format!("{}\0", good.display());
+        assert!(!is_valid_mask_bitmap_path_in(&with_nul, &root));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rasterize_brush_enforces_cell_op_budget_on_adversarial_strokes() {
+        // Case A: 46 KB sanitized XMP attack — 1 stroke x 4,096 alternating [0,0],[1,1] points,
+        // size=1.0, feather=1.0, aspect=20.0. Must complete rapidly and flush partial paint cleanly.
+        let alternating: Vec<[f32; 2]> = (0..MAX_POINTS_PER_STROKE)
+            .map(|i| if i % 2 == 0 { [0.0, 0.0] } else { [1.0, 1.0] })
+            .collect();
+        let t0 = std::time::Instant::now();
+        let bm_a = rasterize_brush(
+            &[BrushStroke { points: alternating, size: 1.0, feather: 1.0, flow: 1.0, erase: false }],
+            20.0,
+        );
+        assert!(t0.elapsed().as_secs_f32() < 5.0, "Case A exceeded budget: {:?}", t0.elapsed());
+        let wa = bm_a.sample(0.0, 0.0);
+        assert!(wa.is_finite() && wa > 0.0, "partial stroke flush must preserve painted coverage: {wa}");
+
+        // Case B: 5,000 huge strokes (size=1e9, aspect=1e9).
+        let huge_strokes = vec![
+            BrushStroke { points: vec![[0.0, 0.0], [1.0, 1.0]], size: 1e9, feather: 0.5, flow: 1.0, erase: false };
+            5_000
+        ];
+        let t1 = std::time::Instant::now();
+        let bm_b = rasterize_brush(&huge_strokes, 1e9);
+        assert!(t1.elapsed().as_secs_f32() < 5.0, "Case B exceeded budget: {:?}", t1.elapsed());
+        let wb = bm_b.sample(0.5, 0.5);
+        assert!(wb.is_finite() && (0.0..=1.0).contains(&wb));
+
+        // Case C: 256 L-shaped strokes spanning full canvas bbox with tiny radius (tests bbox budget).
+        let l_strokes = vec![
+            BrushStroke {
+                points: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+                size: 0.001,
+                feather: 0.5,
+                flow: 1.0,
+                erase: false,
+            };
+            MAX_BRUSH_STROKES
+        ];
+        let t2 = std::time::Instant::now();
+        let bm_c = rasterize_brush(&l_strokes, 20.0);
+        assert!(t2.elapsed().as_secs_f32() < 5.0, "Case C exceeded budget: {:?}", t2.elapsed());
+        assert!(bm_c.sample(0.0, 0.0).is_finite());
+
+        // Case D: aspect-overflow coordinates (p[1] * aspect overflows f32) must be filtered out cleanly.
+        let overflow_strokes = vec![
+            BrushStroke {
+                points: vec![[-1e38, -1e38], [1e38, 1e38]],
+                size: 0.5,
+                feather: 0.5,
+                flow: 1.0,
+                erase: false,
+            };
+            MAX_BRUSH_STROKES
+        ];
+        let bm_d = rasterize_brush(&overflow_strokes, 20.0);
+        assert_eq!(bm_d.sample(0.5, 0.5), 0.0);
+
+        // Case E: Normal multi-stroke human brush mask on a 3:2 frame stays 100% unaffected.
+        let normal_strokes: Vec<BrushStroke> = (0..10)
+            .map(|i| {
+                let y = 0.08 + i as f32 * 0.09;
+                let pts: Vec<[f32; 2]> = (0..20).map(|j| [0.1 + j as f32 * 0.04, y]).collect();
+                BrushStroke { points: pts, size: 0.025, feather: 0.3, flow: 1.0, erase: false }
+            })
+            .collect();
+        let bm_normal = rasterize_brush(&normal_strokes, 2.0 / 3.0);
+        // First and last (10th) stroke must both paint full coverage.
+        assert!(bm_normal.sample(0.5, 0.08) > 0.99);
+        assert!(bm_normal.sample(0.5, 0.08 + 9.0 * 0.09) > 0.99);
+        assert_eq!(bm_normal.sample(0.01, 0.5), 0.0);
+    }
+
+    #[test]
+    fn apply_layers_pixel_guards_non_finite_sliders_and_inputs() {
+        let base_layer = AdjustmentLayer {
+            enabled: true,
+            opacity: 1.0,
+            shape: MaskShape::LumaRange { min_luma: 0.0, max_luma: 1.0, falloff: 0.01 },
+            ..Default::default()
+        };
+        let bad_vals = [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 1e38, -1e38];
+        for v in bad_vals {
+            let variants = [
+                AdjustmentLayer { opacity: v, ..base_layer.clone() },
+                AdjustmentLayer { exposure: v, ..base_layer.clone() },
+                AdjustmentLayer { contrast: v, ..base_layer.clone() },
+                AdjustmentLayer { highlights: v, ..base_layer.clone() },
+                AdjustmentLayer { shadows: v, ..base_layer.clone() },
+                AdjustmentLayer { whites: v, ..base_layer.clone() },
+                AdjustmentLayer { blacks: v, ..base_layer.clone() },
+                AdjustmentLayer { saturation: v, ..base_layer.clone() },
+                AdjustmentLayer { tint_r: v, ..base_layer.clone() },
+                AdjustmentLayer { tint_g: v, ..base_layer.clone() },
+                AdjustmentLayer { tint_b: v, ..base_layer.clone() },
+            ];
+            for layer in &variants {
+                let (r, g, b) = apply_layers_pixel(0.5, 0.5, 0.5, std::slice::from_ref(layer), 0.5, 0.5);
+                assert!(
+                    r.is_finite() && g.is_finite() && b.is_finite() && r >= 0.0 && g >= 0.0 && b >= 0.0,
+                    "non-finite output ({r}, {g}, {b}) for slider val {v}"
+                );
+            }
+        }
+
+        // Non-finite and f32::MAX inputs with both empty and active layers stay strictly finite.
+        let (r0, g0, b0) = apply_layers_pixel(f32::NAN, f32::INFINITY, f32::NEG_INFINITY, &[], 0.5, 0.5);
+        assert!(r0.is_finite() && g0.is_finite() && b0.is_finite());
+
+        let strong = AdjustmentLayer {
+            enabled: true,
+            opacity: 1.0,
+            exposure: 5.0,
+            contrast: 100.0,
+            highlights: 100.0,
+            shadows: 100.0,
+            saturation: 100.0,
+            tint_r: 1.0,
+            shape: MaskShape::LinearGradient { start_x: 0.0, start_y: 0.0, end_x: 1.0, end_y: 0.0 },
+            ..Default::default()
+        };
+        for px in [
+            (f32::NAN, f32::INFINITY, f32::NEG_INFINITY),
+            (f32::MAX, f32::MAX, f32::MAX),
+        ] {
+            let (r, g, b) = apply_layers_pixel(px.0, px.1, px.2, std::slice::from_ref(&strong), 0.5, 0.5);
+            assert!(r.is_finite() && g.is_finite() && b.is_finite(), "got ({r}, {g}, {b}) for {px:?}");
+        }
+    }
+
+    #[test]
+    fn mask_bitmap_sample_clamps_f32_rounding_edge_at_16m() {
+        let wide = MaskBitmap { width: 16_777_220, height: 1, data: vec![200u8; 16_777_220] };
+        assert!((wide.sample(1.0, 0.0) - 200.0 / 255.0).abs() < 1e-4);
+
+        let tall = MaskBitmap { width: 1, height: 16_777_220, data: vec![200u8; 16_777_220] };
+        assert!((tall.sample(0.0, 1.0) - 200.0 / 255.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn rasterize_brush_caps_longest_edge_and_preserves_portrait_circle_geometry() {
+        let dot = vec![BrushStroke {
+            points: vec![[0.5, 0.5]],
+            size: 0.1,
+            feather: 0.0,
+            flow: 1.0,
+            erase: false,
+        }];
+        // Symmetric 3:2 landscape (aspect = 2/3) vs 2:3 portrait (aspect = 3/2).
+        let bm_land = rasterize_brush(&dot, 2.0 / 3.0);
+        let bm_port = rasterize_brush(&dot, 3.0 / 2.0);
+        assert_eq!((bm_land.width, bm_land.height), (BRUSH_GRID, 683));
+        assert_eq!((bm_port.width, bm_port.height), (683, BRUSH_GRID));
+
+        // Tall portrait aspect = 2.0: w = 512, h = 1024; radius 0.1 in frame widths spans
+        // +-0.10 in u and +-0.05 in v (because v * aspect = 0.05 * 2.0 = 0.10).
+        let bm_tall = rasterize_brush(&dot, 2.0);
+        assert_eq!((bm_tall.width, bm_tall.height), (512, BRUSH_GRID));
+        assert!(bm_tall.sample(0.58, 0.5) > 0.99, "inside horizontally");
+        assert!(bm_tall.sample(0.5, 0.54) > 0.99, "inside vertically");
+        assert!(bm_tall.sample(0.62, 0.5) < 0.01, "outside horizontally");
+        assert!(bm_tall.sample(0.5, 0.56) < 0.01, "outside vertically");
+
+        // Extreme narrow/wide aspects never exceed BRUSH_GRID on either edge.
+        let bm_narrow = rasterize_brush(&dot, 20.0);
+        assert_eq!((bm_narrow.width, bm_narrow.height), (51, BRUSH_GRID));
+        assert_eq!(bm_narrow.data.len(), 51 * BRUSH_GRID);
+        let bm_wide = rasterize_brush(&dot, 0.05);
+        assert_eq!((bm_wide.width, bm_wide.height), (BRUSH_GRID, 51));
+        assert_eq!(bm_wide.data.len(), BRUSH_GRID * 51);
+    }
+
+    #[test]
+    fn apply_layers_pixel_caps_recipe_wide_brush_count_and_cell_ops() {
+        let count_initialized = |layers: &[AdjustmentLayer]| -> usize {
+            layers
+                .iter()
+                .flat_map(|l| {
+                    std::iter::once(&l.shape).chain(l.components.iter().map(|c| &c.shape))
+                })
+                .filter(|s| matches!(s, MaskShape::Brush { cache, .. } if cache.0.get().is_some()))
+                .count()
+        };
+
+        // 1. Memory-bomb: 64 layers x 33 1-point brushes at aspect=20.0 (2,112 brushes).
+        let make_mem_brush = || MaskShape::Brush {
+            strokes: vec![BrushStroke {
+                points: vec![[0.5, 0.5]],
+                size: 0.001,
+                feather: 0.5,
+                flow: 1.0,
+                erase: false,
+            }],
+            aspect: 20.0,
+            cache: BrushCache::default(),
+        };
+        let mem_layers: Vec<AdjustmentLayer> = (0..MAX_LAYERS)
+            .map(|_| AdjustmentLayer {
+                enabled: true,
+                opacity: 1.0,
+                exposure: 0.5,
+                shape: make_mem_brush(),
+                components: (0..MAX_MASK_COMPONENTS)
+                    .map(|_| MaskComponent {
+                        mode: MaskMode::Add,
+                        invert: false,
+                        shape: make_mem_brush(),
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+            .collect();
+        let t0 = std::time::Instant::now();
+        let (r, g, b) = apply_layers_pixel(0.5, 0.5, 0.5, &mem_layers, 0.5, 0.5);
+        assert!(t0.elapsed().as_secs_f32() < 5.0, "64x33 mem bomb took {:?}", t0.elapsed());
+        assert!(r.is_finite() && g.is_finite() && b.is_finite());
+        assert_eq!(
+            count_initialized(&mem_layers),
+            MAX_BRUSH_MASKS_PER_RECIPE,
+            "excess brush masks past MAX_BRUSH_MASKS_PER_RECIPE must never initialize"
+        );
+
+        // 2. CPU-bomb: 64 layers x 33 alternating full-canvas 5-point brushes at aspect=20.0.
+        let make_cpu_brush = || MaskShape::Brush {
+            strokes: vec![BrushStroke {
+                points: vec![[0.0, 0.0], [1.0, 1.0], [0.0, 0.0], [1.0, 1.0], [0.0, 0.0]],
+                size: 1.0,
+                feather: 1.0,
+                flow: 1.0,
+                erase: false,
+            }],
+            aspect: 20.0,
+            cache: BrushCache::default(),
+        };
+        let cpu_layers: Vec<AdjustmentLayer> = (0..MAX_LAYERS)
+            .map(|_| AdjustmentLayer {
+                enabled: true,
+                opacity: 1.0,
+                exposure: 0.5,
+                shape: make_cpu_brush(),
+                components: (0..MAX_MASK_COMPONENTS)
+                    .map(|_| MaskComponent {
+                        mode: MaskMode::Add,
+                        invert: false,
+                        shape: make_cpu_brush(),
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+            .collect();
+        let t1 = std::time::Instant::now();
+        let (r2, g2, b2) = apply_layers_pixel(0.5, 0.5, 0.5, &cpu_layers, 0.5, 0.5);
+        assert!(t1.elapsed().as_secs_f32() < 5.0, "64x33 CPU bomb took {:?}", t1.elapsed());
+        assert!(r2.is_finite() && g2.is_finite() && b2.is_finite());
+        assert!(count_initialized(&cpu_layers) <= MAX_BRUSH_MASKS_PER_RECIPE);
+
+        // 3. Direct layer_mask_weight call on a single layer with 33 brush components caps at 16.
+        let single_layer = AdjustmentLayer {
+            enabled: true,
+            opacity: 1.0,
+            shape: make_mem_brush(),
+            components: (0..MAX_MASK_COMPONENTS)
+                .map(|_| MaskComponent {
+                    mode: MaskMode::Add,
+                    invert: false,
+                    shape: make_mem_brush(),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let w = layer_mask_weight(&single_layer, 0.5, 0.5, (0.5, 0.5, 0.5));
+        assert!(w.is_finite() && (0.0..=1.0).contains(&w));
+        assert_eq!(count_initialized(std::slice::from_ref(&single_layer)), MAX_BRUSH_MASKS_PER_RECIPE);
     }
 }

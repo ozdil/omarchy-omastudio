@@ -1,41 +1,125 @@
 #!/bin/bash -p
 set -euo pipefail
+IFS=$' \t\n'
 
 # Immediate rejection of loader injection
-if [ -n "${LD_PRELOAD:-}" ] || [ -n "${LD_LIBRARY_PATH:-}" ]; then
-    echo "Security Error: Prohibited loader control variable detected" >&2
-    exit 1
-fi
-
-# Re-exec through fixed trusted shell under sanitized environment (/usr/bin/env -i)
-if [ "${OMASTUDIO_SECURE_ENV:-0}" != "1" ]; then
-    exec /usr/bin/env -i \
-        PATH="/usr/bin:/bin:${HOME}/.local/bin:${HOME}/.cargo/bin" \
-        HOME="${HOME}" \
-        USER="${USER:-$(/usr/bin/id -un 2>/dev/null || echo "user")}" \
-        LANG="${LANG:-C.UTF-8}" \
-        LC_ALL="${LC_ALL:-C.UTF-8}" \
-        XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(/usr/bin/id -u 2>/dev/null || echo 1000)}" \
-        XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}" \
-        XDG_CACHE_HOME="${XDG_CACHE_HOME:-${HOME}/.cache}" \
-        OMASTUDIO_SECURE_ENV=1 \
-        /bin/bash -p "$0" "$@"
-fi
-
-# Reject unexpected build and loader controls before building or launching
-for var in LD_PRELOAD LD_LIBRARY_PATH RUSTC_WRAPPER CARGO_BUILD_RUSTC_WRAPPER RUSTFLAGS CARGO_HOME BASH_ENV ENV; do
-    if [ -n "${!var+x}" ]; then
-        echo "Security Error: Prohibited build/loader control variable detected: ${var}" >&2
+for var in LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT LD_DYNAMIC_WEAK GCONV_PATH; do
+    if [[ -n "${!var:-}" || ( "${var}" == "LD_DYNAMIC_WEAK" && -n "${!var+x}" ) ]]; then
+        echo "Security Error: Prohibited loader control variable detected: ${var}" >&2
         exit 1
     fi
 done
 
-DIR="$(cd "$(/usr/bin/dirname "$(/usr/bin/realpath "${BASH_SOURCE[0]}")")" && /usr/bin/pwd)"
+# Reject unexpected build, loader, and Qt plugin controls when caller asserts pre-sanitized env
+if [[ "${OMASTUDIO_SECURE_ENV:-0}" == "1" ]]; then
+    for var in LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT LD_DYNAMIC_WEAK GCONV_PATH \
+               RUSTC_WRAPPER CARGO_BUILD_RUSTC_WRAPPER RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_HOME \
+               RUSTC CC CXX BASH_ENV ENV QT_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH; do
+        if [[ -n "${!var+x}" ]]; then
+            echo "Security Error: Prohibited build/loader control variable detected: ${var}" >&2
+            exit 1
+        fi
+    done
+fi
 
-# Check standard install paths first: sibling (tarball / /usr/bin), ~/.local/bin, /usr/bin
+DIR="$(cd -- "$(/usr/bin/env -i /usr/bin/dirname -- "$(/usr/bin/env -i /usr/bin/realpath -- "${BASH_SOURCE[0]}")")" && /usr/bin/env -i /usr/bin/pwd)"
+
+# Delegate to sibling `omastudio status` when an installed engine binary exists so
+# environment forwarding, GPU/Vulkan selection, and XDG paths stay 100% identical.
+if [[ -x "${DIR}/omastudio" ]]; then
+    if [[ -x "${DIR}/omastudio-engine" || -x "${HOME}/.local/bin/omastudio-engine" || -x /usr/bin/omastudio-engine ]]; then
+        unset OMASTUDIO_SECURE_ENV BASH_ENV ENV
+        exec "${DIR}/omastudio" status
+    fi
+fi
+
+# Standalone / local-build / offline fallback: build the exact same sanitized env as `omastudio`
+TRUSTED_PATH="${HOME}/.local/share/omarchy/agent-accounts/bin:/usr/bin:/bin:${HOME}/.local/bin:${HOME}/.local/share/omarchy/bin:${HOME}/.local/share/mise/shims:${HOME}/.cargo/bin"
+SAN_USER="${USER:-$(/usr/bin/env -i /usr/bin/id -un 2>/dev/null || echo "user")}"
+SAN_XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(/usr/bin/env -i /usr/bin/id -u 2>/dev/null || echo 1000)}"
+SAN_ENV=(
+    "PATH=${TRUSTED_PATH}"
+    "HOME=${HOME}"
+    "USER=${SAN_USER}"
+    "LANG=${LANG:-C.UTF-8}"
+    "LC_ALL=${LC_ALL:-C.UTF-8}"
+    "DISPLAY=${DISPLAY:-}"
+    "WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-}"
+    "XDG_RUNTIME_DIR=${SAN_XDG_RUNTIME_DIR}"
+    "XDG_DATA_DIRS=${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    "XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-${HOME}/.config}"
+    "XDG_CACHE_HOME=${XDG_CACHE_HOME:-${HOME}/.cache}"
+    "XDG_STATE_HOME=${XDG_STATE_HOME:-${HOME}/.local/state}"
+)
+for var in XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_DATA_HOME DBUS_SESSION_BUS_ADDRESS HYPRLAND_INSTANCE_SIGNATURE \
+           XCURSOR_THEME XCURSOR_SIZE HYPRCURSOR_THEME HYPRCURSOR_SIZE \
+           QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME QT_SCALE_FACTOR QT_SCREEN_SCALE_FACTORS \
+           QT_AUTO_SCREEN_SCALE_FACTOR QT_WAYLAND_DISABLE_WINDOWDECORATION \
+           QSG_RHI_BACKEND QSG_RHI_HDR QT_QUICK_BACKEND GSK_RENDERER GBM_BACKEND \
+           XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID TZ BROWSER \
+           SSL_CERT_FILE SSL_CERT_DIR HTTP_PROXY HTTPS_PROXY NO_PROXY \
+           __NV_PRIME_RENDER_OFFLOAD __NV_PRIME_RENDER_OFFLOAD_PROVIDER __GLX_VENDOR_LIBRARY_NAME \
+           __VK_LAYER_NV_optimus DRI_PRIME MESA_VK_DEVICE_SELECT VK_ICD_FILENAMES VK_DRIVER_FILES \
+           VK_LOADER_DRIVERS_SELECT AMD_VULKAN_ICD RADV_PERFTEST \
+           MESA_SHADER_CACHE_MAX_SIZE __GL_SHADER_DISK_CACHE_SIZE \
+           WGPU_BACKEND WGPU_ADAPTER_NAME WGPU_POWER_PREF \
+           CUDA_VISIBLE_DEVICES HIP_VISIBLE_DEVICES ROCR_VISIBLE_DEVICES HSA_OVERRIDE_GFX_VERSION ONEAPI_DEVICE_SELECTOR \
+           LIBVA_DRIVER_NAME NVD_BACKEND \
+           OMASTUDIO_GPU OMASTUDIO_GPU_STAGES OMASTUDIO_GPU_DEVICE OMASTUDIO_GPU_TIMEOUT_MS \
+           OMASTUDIO_PREVIEW_MODE OMASTUDIO_NPU ORT_DYLIB_PATH OMASTUDIO_DEMOSAIC \
+           OMASTUDIO_LENS_CORRECTION OMASTUDIO_BASELINE_EXPOSURE OMASTUDIO_BASELINE_DEBUG \
+           OMASTUDIO_FILM_LUTS OMASTUDIO_PROFILE OMASTUDIO_QML_DIR \
+           OMARCHY_PATH OMARCHY_LANGUAGE_FILE \
+           CLAUDE_CONFIG_DIR CODEX_HOME GROK_HOME \
+           ANTHROPIC_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY GEMINI_API_KEY TYPESAFE_API_KEY; do
+    if [[ -n "${!var:-}" ]]; then
+        SAN_ENV+=("${var}=${!var}")
+    fi
+done
+for var in OMARCHY_AGENT_CLAUDE_HOME OMARCHY_AGENT_CODEX_HOME OMARCHY_AGENT_GROK_HOME; do
+    if [[ -v "$var" ]]; then
+        SAN_ENV+=("${var}=${!var}")
+    fi
+done
+SYSTEM_LANG="${OMASTUDIO_SYSTEM_LANG:-${LANGUAGE:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}}"
+if [[ -n "${SYSTEM_LANG}" ]]; then
+    SAN_ENV+=("OMASTUDIO_SYSTEM_LANG=${SYSTEM_LANG}")
+fi
+FORMAT_LOCALE="${OMASTUDIO_FORMAT_LOCALE:-${LC_TIME:-${LC_NUMERIC:-}}}"
+if [[ -n "${FORMAT_LOCALE}" ]]; then
+    SAN_ENV+=("OMASTUDIO_FORMAT_LOCALE=${FORMAT_LOCALE}")
+fi
+
+unset OMASTUDIO_SECURE_ENV BASH_ENV ENV \
+      LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT LD_DYNAMIC_WEAK GCONV_PATH \
+      RUSTC_WRAPPER CARGO_BUILD_RUSTC_WRAPPER RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_HOME \
+      RUSTC CC CXX QT_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH \
+      QT_QUICK_CONTROLS_STYLE POSIXLY_CORRECT GREP_OPTIONS LOCPATH NLSPATH GLIBC_TUNABLES
+IFS=$' \t\n'
+PATH="${TRUSTED_PATH}"
+export PATH
+
+run_sanitized() {
+    if [[ "$1" == *=* ]]; then
+        /usr/bin/env -i -- "${SAN_ENV[@]}" /bin/bash -p -c 'exec "$@"' _ "$@"
+    else
+        /usr/bin/env -i -- "${SAN_ENV[@]}" "$@"
+    fi
+}
+
+exec_sanitized() {
+    if [[ "$1" == *=* ]]; then
+        exec /usr/bin/env -i -- "${SAN_ENV[@]}" /bin/bash -p -c 'exec "$@"' _ "$@"
+    else
+        exec /usr/bin/env -i -- "${SAN_ENV[@]}" "$@"
+    fi
+}
+
+# Check standard install paths first (for standalone invocation without sibling `omastudio`)
 for CANDIDATE in "${DIR}/omastudio-engine" "${HOME}/.local/bin/omastudio-engine" "/usr/bin/omastudio-engine"; do
     if [[ -x "${CANDIDATE}" ]]; then
-        exec "${CANDIDATE}" status
+        SAN_ENV+=("OMASTUDIO_ENGINE=${CANDIDATE}")
+        exec_sanitized "${CANDIDATE}" status
     fi
 done
 
@@ -53,14 +137,17 @@ fi
 LOCAL_BIN="${DIR}/target/release/omastudio-engine"
 if [[ ! -x "${LOCAL_BIN}" ]]; then
     if [[ -n "${CARGO_BIN}" && -f "${DIR}/Cargo.toml" ]]; then
-        (cd "${DIR}" && "${CARGO_BIN}" build --release --locked && /usr/bin/install -d -m 755 "${HOME}/.local/bin" && /usr/bin/install -m 755 "${LOCAL_BIN}" "${BIN}") >/dev/null 2>&1 || true
+        (cd "${DIR}" && run_sanitized "${CARGO_BIN}" build --release --locked && run_sanitized /usr/bin/install -d -m 755 "${HOME}/.local/bin" && run_sanitized /usr/bin/install -m 755 "${LOCAL_BIN}" "${BIN}") >/dev/null 2>&1 || true
     fi
 fi
 
 if [[ -x "${BIN}" ]]; then
-    exec "${BIN}" status
+    SAN_ENV+=("OMASTUDIO_ENGINE=${BIN}")
+    exec_sanitized "${BIN}" status
 elif [[ -x "${LOCAL_BIN}" ]]; then
-    exec "${LOCAL_BIN}" status
+    SAN_ENV+=("OMASTUDIO_ENGINE=${LOCAL_BIN}")
+    exec_sanitized "${LOCAL_BIN}" status
 else
-    echo '{"text":"OMASTUDIO: OFFLINE","tooltip":"Engine binary not found (run cargo build --release)","class":"alert"}'
+    echo '{"success":false,"error":"Engine binary not found (run cargo build --release)"}'
+    exit 1
 fi

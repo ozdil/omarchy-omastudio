@@ -231,7 +231,7 @@ Rectangle {
                 }
                 ToolTip.visible: segMouse.containsMouse && modelData.tip !== undefined
                 ToolTip.delay: 400
-                ToolTip.text: modelData.tip || ""
+                ToolTip.text: Theme.safeToolTip(modelData.tip || "")
             }
         }
     }
@@ -525,7 +525,7 @@ Rectangle {
                                 }
                                 ToolTip.visible: iccMouse.containsMouse && (modelData.desc || "") !== ""
                                 ToolTip.delay: 400
-                                ToolTip.text: modelData.name + (modelData.desc ? (" — " + modelData.desc) : "")
+                                ToolTip.text: Theme.safeToolTip(modelData.name + (modelData.desc ? (" — " + modelData.desc) : ""))
                             }
                         }
                     }
@@ -737,7 +737,7 @@ Rectangle {
                                 }
                                 ToolTip.visible: upMouse.containsMouse && (modelData.user || "") !== ""
                                 ToolTip.delay: 400
-                                ToolTip.text: modelData.user || ""
+                                ToolTip.text: Theme.safeToolTip(modelData.user || "")
                             }
                         }
                     }

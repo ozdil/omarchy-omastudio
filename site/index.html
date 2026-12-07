@@ -3,16 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'self'; object-src 'none'; require-trusted-types-for 'script'">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="text-scale" content="scale">
   <meta name="color-scheme" content="light dark">
-  <script>
-    try {
-      const saved = localStorage.getItem("color-scheme");
-      if (saved === "light" || saved === "dark") {
-        document.querySelector('meta[name="color-scheme"]').content = saved;
-      }
-    } catch {}
-  </script>
+  <script src="theme-init.js"></script>
   <title>OmaStudio — Medium-Format RAW Editor for Omarchy Linux</title>
   <meta name="description" content="Non-destructive 16-bit medium-format RAW editor for Omarchy Linux (x86_64 & ARM64). Rust + zero-copy Vulkan engine, Qt 6 Wayland UI, Fujifilm & Hasselblad support, 10-bit HDR, local AI and MCP.">
   <link rel="canonical" href="https://ozdil.github.io/omarchy-omastudio/">
@@ -30,9 +25,9 @@
   <meta name="twitter:description" content="16-bit Rust + Vulkan RAW editor built natively for Omarchy Linux on x86_64 and ARM64.">
   <meta name="twitter:image" content="https://ozdil.github.io/omarchy-omastudio/og-preview.png">
 
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@1,6..72,400&display=swap" rel="stylesheet">
+  <link rel="preconnect" href="https://fonts.googleapis.com" referrerpolicy="no-referrer">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin referrerpolicy="no-referrer">
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@1,6..72,400&display=swap" rel="stylesheet" referrerpolicy="no-referrer">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -569,26 +564,31 @@ omastudio status &amp;&amp; omastudio gpu &amp;&amp; omastudio npu</code></pre>
                 <div class="code-block">
                   <div class="code-header">
                     <span>bash</span>
-                    <button type="button" class="copy-btn" data-copy='ARCH=$(uname -m)
-VER=3.4.0
-curl -LO "https://github.com/ozdil/omarchy-omastudio/releases/download/v${VER}/omastudio-${VER}-${ARCH}-linux.tar.gz"
-curl -LO "https://github.com/ozdil/omarchy-omastudio/releases/download/v${VER}/checksums.txt"
-sha256sum --ignore-missing -c checksums.txt
-tar -xzf "omastudio-${VER}-${ARCH}-linux.tar.gz"
-install -Dm755 "omastudio-${VER}-${ARCH}-linux/bin/"* -t ~/.local/bin/
-mkdir -p ~/.local/share/omastudio
-cp -r "omastudio-${VER}-${ARCH}-linux/share/omastudio/"* ~/.local/share/omastudio/'>Copy</button>
+                    <button type="button" class="copy-btn" data-copy='(
+  set -euo pipefail
+  ARCH=$(uname -m)
+  VER=3.4.0
+  curl -fsSLO "https://github.com/ozdil/omarchy-omastudio/releases/download/v${VER}/omastudio-${VER}-${ARCH}-linux.tar.gz"
+  curl -fsSLO "https://github.com/ozdil/omarchy-omastudio/releases/download/v${VER}/checksums.txt"
+  sha256sum --ignore-missing -c checksums.txt
+  tar -xzf "omastudio-${VER}-${ARCH}-linux.tar.gz"
+  install -Dm755 "omastudio-${VER}-${ARCH}-linux/bin/"* -t ~/.local/bin/
+  mkdir -p ~/.local/share/omastudio
+  cp -r "omastudio-${VER}-${ARCH}-linux/share/omastudio/"* ~/.local/share/omastudio/
+)'>Copy</button>
                   </div>
-                  <pre><code>ARCH=$(uname -m)  <span class="comment"># x86_64 or aarch64</span>
-VER=3.4.0
-curl -LO "https://github.com/ozdil/omarchy-omastudio/releases/download/v${VER}/omastudio-${VER}-${ARCH}-linux.tar.gz"
-curl -LO "https://github.com/ozdil/omarchy-omastudio/releases/download/v${VER}/checksums.txt"
-sha256sum --ignore-missing -c checksums.txt
-
-tar -xzf "omastudio-${VER}-${ARCH}-linux.tar.gz"
-install -Dm755 "omastudio-${VER}-${ARCH}-linux/bin/"* -t ~/.local/bin/
-mkdir -p ~/.local/share/omastudio
-cp -r "omastudio-${VER}-${ARCH}-linux/share/omastudio/"* ~/.local/share/omastudio/</code></pre>
+                  <pre><code>(
+  set -euo pipefail
+  ARCH=$(uname -m)
+  VER=3.4.0
+  curl -fsSLO "https://github.com/ozdil/omarchy-omastudio/releases/download/v${VER}/omastudio-${VER}-${ARCH}-linux.tar.gz"
+  curl -fsSLO "https://github.com/ozdil/omarchy-omastudio/releases/download/v${VER}/checksums.txt"
+  sha256sum --ignore-missing -c checksums.txt
+  tar -xzf "omastudio-${VER}-${ARCH}-linux.tar.gz"
+  install -Dm755 "omastudio-${VER}-${ARCH}-linux/bin/"* -t ~/.local/bin/
+  mkdir -p ~/.local/share/omastudio
+  cp -r "omastudio-${VER}-${ARCH}-linux/share/omastudio/"* ~/.local/share/omastudio/
+)</code></pre>
                 </div>
               </div>
             </div>

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
+import OmaStudio.Host
 
 Rectangle {
     id: root
@@ -385,7 +386,7 @@ Rectangle {
                             Image {
                                 anchors.fill: parent
                                 fillMode: Image.PreserveAspectCrop
-                                source: (modelData.thumbnail && modelData.thumbnail !== "") ? ("file://" + modelData.thumbnail) : ""
+                                source: (modelData.thumbnail && modelData.thumbnail !== "") ? Host.localFileUrl(modelData.thumbnail) : ""
                                 sourceSize: Qt.size(180, 140)
                                 asynchronous: true
                                 cache: true

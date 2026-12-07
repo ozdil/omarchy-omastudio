@@ -20,7 +20,8 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: read
-    container: archlinux:latest
+    # Digest-pinned Arch Linux base-devel image (Docker Hub Registry v2 verified)
+    container: archlinux:base-devel@sha256:25f10772416c8021a1a6bbdc2598c76b71645cc405335b52c02d13bdf37059a3
     steps:
       - name: Install build, Qt, and Mesa lavapipe dependencies
         run: >
@@ -91,7 +92,8 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-    container: archlinux:latest
+    # Digest-pinned Arch Linux base-devel image (Docker Hub Registry v2 verified)
+    container: archlinux:base-devel@sha256:25f10772416c8021a1a6bbdc2598c76b71645cc405335b52c02d13bdf37059a3
     steps:
       - name: Install lint, audit & build dependencies
         run: >

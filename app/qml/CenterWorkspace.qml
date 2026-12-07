@@ -178,8 +178,7 @@ ColumnLayout {
         }
         onFolderDropped: function(folderPath) {
             if (!centerColumn.host) return;
-            if (centerColumn.filmstrip) centerColumn.filmstrip.currentFolder = folderPath;
-            centerColumn.host.scanLocalFolder(folderPath);
+            centerColumn.host.openLocalFolder(folderPath);
             centerColumn.host.showToast(qsTr("Scanning folder %1").arg(folderPath.split("/").pop()), Theme.accentCyan);
         }
         onDmaBufFailed: if (centerColumn.host) centerColumn.host.onDmaBufFailed()

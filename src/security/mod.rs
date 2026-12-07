@@ -63,11 +63,13 @@ pub fn escape_curl_config_value(s: &str) -> Result<String, String> {
 
 /// Cleans and configures a Command according to Omarchy security standards:
 /// - Isolated process group (cmd.process_group(0))
+/// - Standard input closed (`Stdio::null()`) by default so children cannot steal parent IPC stdin
 /// - Cleared environment variables with whitelist only
 /// - Optional virtual memory limit (RLIMIT_AS / address space cap) via pre_exec
 pub fn secure_command_with_mem_limit(program: &str, max_memory_bytes: Option<u64>) -> Command {
     let mut cmd = Command::new(program);
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    cmd.stdin(std::process::Stdio::null());
     cmd.env_clear();
 
     for &var in WHITELISTED_ENV_VARS {
@@ -207,6 +209,8 @@ fn run_bounded_command_inner(
 
     if stdin_data.is_some() {
         cmd.stdin(std::process::Stdio::piped());
+    } else {
+        cmd.stdin(std::process::Stdio::null());
     }
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
@@ -603,6 +607,78 @@ fn step_dir_component(cur_fd: RawFd, name: &std::ffi::OsStr, current_uid: libc::
     Ok(next_fd)
 }
 
+/// Linux `NAME_MAX` filename byte ceiling (excluding NUL terminator).
+const LINUX_NAME_MAX: usize = 255;
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Builds a valid single-component staging `CString` strictly `<= LINUX_NAME_MAX` (255) bytes,
+/// preserving raw bytes for short names (including non-UTF-8 Linux filenames) and hashing/bounding
+/// long names so 240–255 byte target filenames never fail with `ENAMETOOLONG`.
+fn build_staging_name_bytes(
+    prefix: &str,
+    pid: u32,
+    seq: u64,
+    suffix_bytes: &[u8],
+) -> io::Result<std::ffi::CString> {
+    use std::ffi::CString;
+
+    if prefix.as_bytes().contains(&0)
+        || prefix.as_bytes().contains(&b'/')
+        || suffix_bytes.contains(&0)
+        || suffix_bytes.contains(&b'/')
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Staging filename contains NUL or path separator",
+        ));
+    }
+
+    let head = format!("{prefix}_{pid}_{seq}_");
+    if head.len() + suffix_bytes.len() <= LINUX_NAME_MAX {
+        let mut name = Vec::with_capacity(head.len() + suffix_bytes.len());
+        name.extend_from_slice(head.as_bytes());
+        name.extend_from_slice(suffix_bytes);
+        return CString::new(name)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e));
+    }
+
+    // Target filename + staging header exceeds Linux NAME_MAX (255 bytes):
+    // hash the suffix into 16 hex chars and append a short ASCII-safe tail when room allows.
+    let hash = fnv1a_64(suffix_bytes);
+    let hashed = if head.len() + 16 <= LINUX_NAME_MAX {
+        let max_tail = (LINUX_NAME_MAX - head.len() - 16).saturating_sub(1).min(32);
+        // Take the trailing contiguous ASCII-safe run (e.g. `.jpg` / `.omastudio`) so we never
+        // slice mid-UTF-8 codepoint or emit invalid characters.
+        let safe_tail_len = suffix_bytes
+            .iter()
+            .rev()
+            .take(max_tail)
+            .take_while(|&&b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+            .count();
+        if safe_tail_len > 0 {
+            let tail_start = suffix_bytes.len() - safe_tail_len;
+            let tail = std::str::from_utf8(&suffix_bytes[tail_start..]).unwrap_or("");
+            format!("{head}{hash:016x}_{tail}")
+        } else {
+            format!("{head}{hash:016x}")
+        }
+    } else {
+        // Extreme caller-provided prefix (> 239 bytes): fall back to compact fixed prefix (<= 53B).
+        format!(".tmp_{pid}_{seq}_{hash:016x}")
+    };
+    debug_assert!(hashed.len() <= LINUX_NAME_MAX);
+    CString::new(hashed.into_bytes())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
+}
+
 impl SecureDir {
     /// Opens or creates each component of a directory hierarchy without following symlinks
     /// (`O_NOFOLLOW`) inside the application subtree, while resolving trusted existing
@@ -613,7 +689,34 @@ impl SecureDir {
         Self::open_or_create_with_roots(path, &roots)
     }
 
+    /// Opens each component of an *existing* directory hierarchy without creating missing
+    /// directories, without altering permissions, and without following symlinks (`O_NOFOLLOW`)
+    /// below trusted system/XDG base roots. Returns `ErrorKind::NotFound` if any directory
+    /// component does not exist.
+    pub fn open_existing_hierarchy(path: &Path) -> io::Result<Self> {
+        let roots = trusted_base_roots();
+        Self::open_existing_with_roots(path, &roots)
+    }
+
     fn open_or_create_with_roots(path: &Path, roots: &[std::path::PathBuf]) -> io::Result<Self> {
+        Self::open_hierarchy_with_roots(path, roots, true)
+    }
+
+    fn open_existing_with_roots(path: &Path, roots: &[std::path::PathBuf]) -> io::Result<Self> {
+        Self::open_hierarchy_with_roots(path, roots, false)
+    }
+
+    fn open_hierarchy_with_roots(
+        path: &Path,
+        roots: &[std::path::PathBuf],
+        allow_create: bool,
+    ) -> io::Result<Self> {
+        if path.as_os_str().is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Directory path must not be empty",
+            ));
+        }
         if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -668,7 +771,9 @@ impl SecureDir {
 
         for comp in suffix.components() {
             match comp {
-                std::path::Component::RootDir | std::path::Component::Prefix(_) | std::path::Component::CurDir => continue,
+                std::path::Component::RootDir
+                | std::path::Component::Prefix(_)
+                | std::path::Component::CurDir => continue,
                 std::path::Component::ParentDir => {
                     // SAFETY: cur_fd is an open descriptor owned by this function.
                     unsafe { libc::close(cur_fd) };
@@ -678,7 +783,7 @@ impl SecureDir {
                     ));
                 }
                 std::path::Component::Normal(c_name) => {
-                    match step_dir_component(cur_fd, c_name, current_uid, true) {
+                    match step_dir_component(cur_fd, c_name, current_uid, allow_create) {
                         Ok(next_fd) => {
                             // SAFETY: cur_fd is an open descriptor owned by this function.
                             unsafe { libc::close(cur_fd) };
@@ -736,18 +841,20 @@ impl SecureDir {
         suffix: &str,
         mode: libc::mode_t,
     ) -> io::Result<(fs::File, std::ffi::CString)> {
-        use std::ffi::CString;
+        self.open_staging_file_bytes_with_mode(prefix, suffix.as_bytes(), mode)
+    }
+
+    fn open_staging_file_bytes_with_mode(
+        &self,
+        prefix: &str,
+        suffix_bytes: &[u8],
+        mode: libc::mode_t,
+    ) -> io::Result<(fs::File, std::ffi::CString)> {
         use std::os::unix::io::FromRawFd;
 
-        let temp_name = format!(
-            "{}_{}_{}_{}",
-            prefix,
-            std::process::id(),
-            STAGING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            suffix
-        );
-        let c_name = CString::new(temp_name.as_bytes())
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        let pid = std::process::id();
+        let seq = STAGING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let c_name = build_staging_name_bytes(prefix, pid, seq, suffix_bytes)?;
 
         // SAFETY: self.fd is an open directory FD and c_name is NUL-terminated.
         let fd = unsafe {
@@ -785,6 +892,77 @@ impl SecureDir {
         }
         // SAFETY: fd was just opened and is owned solely by the returned File.
         Ok(unsafe { fs::File::from_raw_fd(fd) })
+    }
+
+    /// Reads an existing regular file owned by the current user relative to this directory
+    /// without following symlinks (`O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK`) and enforces a hard
+    /// byte ceiling (`max_bytes`).
+    ///
+    /// Unlike [`verify_secure_open_file`], group/world-readable modes such as `0o640`/`0o644`
+    /// are accepted (for externally managed files like Omarchy Local keys), while symlinks,
+    /// non-regular files (FIFOs, directories, devices), foreign UIDs, and oversized files are
+    /// strictly rejected.
+    pub fn read_owned_file(&self, c_name: &std::ffi::CStr, max_bytes: usize) -> io::Result<Vec<u8>> {
+        use std::os::unix::io::{AsRawFd, FromRawFd};
+
+        let name_bytes = c_name.to_bytes();
+        if name_bytes.is_empty()
+            || name_bytes == b"."
+            || name_bytes == b".."
+            || name_bytes.contains(&b'/')
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "File name must be a single path component",
+            ));
+        }
+
+        // SAFETY: self.fd is an open directory FD and c_name is a valid NUL-terminated CStr.
+        // O_NOFOLLOW rejects symlinks; O_NONBLOCK prevents blocking on FIFOs before fstat().
+        let fd = unsafe {
+            libc::openat(
+                self.fd,
+                c_name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: fd was just opened and is owned exclusively by file.
+        let file = unsafe { fs::File::from_raw_fd(fd) };
+
+        // SAFETY: libc::stat is plain old data; fstat initializes it for the open descriptor.
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: file.as_raw_fd() is valid and stat is a valid mutable pointer.
+        if unsafe { libc::fstat(file.as_raw_fd(), &mut stat) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+
+        if (stat.st_mode & libc::S_IFMT) != libc::S_IFREG {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Target is not a regular file",
+            ));
+        }
+
+        if stat.st_uid != current_uid() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Target file is not owned by current user",
+            ));
+        }
+
+        let mut buf = Vec::new();
+        file.take((max_bytes as u64).saturating_add(1))
+            .read_to_end(&mut buf)?;
+        if buf.len() > max_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                format!("File exceeded maximum allowed size of {} bytes", max_bytes),
+            ));
+        }
+        Ok(buf)
     }
 
     /// Unlinks a file relative to this directory
@@ -828,17 +1006,25 @@ impl<'a> Drop for SecureDirCleanupGuard<'a> {
 /// Ensures directory exists with strict Mode 0700 permissions without following symbolic links
 pub fn ensure_secure_dir(path: &Path) -> io::Result<()> {
     let dir = SecureDir::open_or_create_hierarchy(path)?;
-    // The leaf is an engine-owned private directory: tighten it to 0700 even if it
-    // pre-existed with looser permissions (ancestors are left untouched).
+    // The leaf is an engine-owned private directory: verify ownership and tighten to 0700
+    // even if it pre-existed with looser permissions (ancestors are left untouched).
     // SAFETY: libc::stat is plain old data; fstat initializes it for valid dir.fd.
     let mut stat: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: dir.fd is an open directory descriptor and stat is a valid mutable pointer.
-    if unsafe { libc::fstat(dir.fd, &mut stat) } == 0
-        && stat.st_uid == current_uid()
-        && (stat.st_mode & 0o777) != 0o700
-    {
+    if unsafe { libc::fstat(dir.fd, &mut stat) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if stat.st_uid != current_uid() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Secure directory is not owned by current user",
+        ));
+    }
+    if (stat.st_mode & 0o777) != 0o700 {
         // SAFETY: dir.fd is an open directory owned by the current user.
-        let _ = unsafe { libc::fchmod(dir.fd, 0o700) };
+        if unsafe { libc::fchmod(dir.fd, 0o700) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
     }
     Ok(())
 }
@@ -912,7 +1098,10 @@ pub fn read_secure_file(path: &Path, max_bytes: usize) -> io::Result<Vec<u8>> {
 
 /// Atomically writes sensitive data to a file with Mode 0600 permissions using descriptor-bound staging
 pub fn atomic_write_secure(target: &Path, data: &[u8]) -> io::Result<()> {
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let parent = match target.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
     let secure_dir = SecureDir::open_or_create_hierarchy(parent)?;
     atomic_write_parts_in(&secure_dir, target, &[data], 0o600)
 }
@@ -943,16 +1132,19 @@ fn atomic_write_parts_in(
     mode: libc::mode_t,
 ) -> io::Result<()> {
     use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
 
-    let filename = target
+    let filename_bytes = target
         .file_name()
-        .and_then(|s| s.to_str())
+        .map(OsStrExt::as_bytes)
+        .filter(|b| !b.is_empty())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid target filename"))?;
 
-    let c_dest_name = CString::new(filename.as_bytes())
+    let c_dest_name = CString::new(filename_bytes)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
 
-    let (mut stage_file, c_stage_name) = secure_dir.open_staging_file_with_mode(".tmp_atomic", filename, mode)?;
+    let (mut stage_file, c_stage_name) =
+        secure_dir.open_staging_file_bytes_with_mode(".tmp_atomic", filename_bytes, mode)?;
     let mut guard = SecureDirCleanupGuard {
         secure_dir,
         filename: c_stage_name.clone(),
@@ -980,6 +1172,7 @@ pub fn run_bounded_command_stream_to_file(
 ) -> io::Result<usize> {
     use std::os::unix::io::AsRawFd;
 
+    cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
 
@@ -1413,6 +1606,313 @@ mod tests {
         let reg_path = base.join("ok.txt");
         fs::write(&reg_path, b"hello").unwrap();
         assert_eq!(read_secure_file(&reg_path, 4096).unwrap(), b"hello");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn y03_subprocess_stdin_defaults_to_dev_null_and_explicit_stdin_still_works() {
+        // 1. secure_command() itself defaults stdin to /dev/null even when spawned directly.
+        let mut direct = secure_command("sh");
+        direct.args(["-c", "readlink /proc/self/fd/0"]);
+        let direct_out = direct.output().expect("spawn direct sh");
+        assert!(direct_out.status.success());
+        assert_eq!(String::from_utf8_lossy(&direct_out.stdout).trim(), "/dev/null");
+
+        // 2. Raw Command::new (not secure_command) passed to run_bounded_command_with_stdin(..., None)
+        let mut raw_none = Command::new("sh");
+        raw_none.args(["-c", "readlink /proc/self/fd/0"]);
+        let (code, out, _) =
+            run_bounded_command_with_stdin(raw_none, Duration::from_secs(5), None).unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(String::from_utf8_lossy(&out).trim(), "/dev/null");
+
+        // 3. Raw Command::new passed to run_bounded_command_streaming
+        let mut raw_stream = Command::new("sh");
+        raw_stream.args(["-c", "readlink /proc/self/fd/0"]);
+        let mut lines = Vec::new();
+        let (code, out, _) =
+            run_bounded_command_streaming(raw_stream, Duration::from_secs(5), &mut |line| {
+                lines.push(line.to_string());
+            })
+            .unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(String::from_utf8_lossy(&out).trim(), "/dev/null");
+
+        // 4. Raw Command::new passed to run_bounded_command_stream_to_file
+        let base = std::path::PathBuf::from(format!(
+            "/tmp/omastudio_y03_stream_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let out_path = base.join("fd0.txt");
+        let mut out_file = fs::File::create(&out_path).unwrap();
+        let mut raw_file = Command::new("sh");
+        raw_file.args(["-c", "readlink /proc/self/fd/0"]);
+        let written =
+            run_bounded_command_stream_to_file(raw_file, &mut out_file, Duration::from_secs(5), 4096)
+                .unwrap();
+        assert!(written > 0);
+        drop(out_file);
+        assert_eq!(fs::read_to_string(&out_path).unwrap().trim(), "/dev/null");
+        let _ = fs::remove_dir_all(&base);
+
+        // 5. Explicit Some(b"ping") overrides Stdio::null() and feeds child stdin
+        let (code, out, _) = run_bounded_command_with_stdin(
+            secure_command("cat"),
+            Duration::from_secs(5),
+            Some(b"ping"),
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(out, b"ping");
+
+        // 6. Explicit Some(b"") yields immediate EOF and exits 0
+        let (code, out, _) = run_bounded_command_with_stdin(
+            secure_command("cat"),
+            Duration::from_secs(5),
+            Some(b""),
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn d11_open_existing_hierarchy_and_read_owned_file_and_ensure_secure_dir() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::path::PathBuf::from(format!(
+            "/tmp/omastudio_d11_secdir_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        // 1. open_existing_hierarchy returns NotFound and NEVER creates missing dirs
+        let missing = base.join("does_not_exist/sub");
+        let err = SecureDir::open_existing_hierarchy(&missing).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(!base.join("does_not_exist").exists());
+
+        // 2. Empty path & '..' rejected; '/' succeeds
+        assert_eq!(
+            SecureDir::open_existing_hierarchy(Path::new("")).err().unwrap().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            SecureDir::open_existing_hierarchy(&base.join("../escape"))
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert!(SecureDir::open_existing_hierarchy(Path::new("/")).is_ok());
+
+        // 3. Intermediate symlink rejected with ELOOP or ENOTDIR per POSIX openat(O_DIRECTORY|O_NOFOLLOW) (never NotFound)
+        let real_sub = base.join("real_sub");
+        fs::create_dir_all(&real_sub).unwrap();
+        let sym_sub = base.join("sym_sub");
+        std::os::unix::fs::symlink(&real_sub, &sym_sub).unwrap();
+        let sym_err = SecureDir::open_existing_hierarchy(&sym_sub).err().unwrap();
+        assert_ne!(sym_err.kind(), io::ErrorKind::NotFound);
+        assert!(
+            matches!(sym_err.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)),
+            "expected ELOOP or ENOTDIR, got {sym_err:?}"
+        );
+
+        // 4. open_existing_with_roots allows symlinked trusted base root, rejects app-subtree symlink,
+        //    and does not create missing subdirs
+        let real_root = base.join("real_root");
+        let link_root = base.join("link_root");
+        fs::create_dir_all(real_root.join("app")).unwrap();
+        std::os::unix::fs::symlink(&real_root, &link_root).unwrap();
+        let roots = [link_root.clone(), std::path::PathBuf::from("/tmp")];
+        assert!(SecureDir::open_existing_with_roots(&link_root.join("app"), &roots).is_ok());
+        assert_eq!(
+            SecureDir::open_existing_with_roots(&link_root.join("app/missing"), &roots)
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(!real_root.join("app/missing").exists());
+        std::os::unix::fs::symlink(&real_sub, real_root.join("app/link_in_app")).unwrap();
+        let app_sym_err = SecureDir::open_existing_with_roots(&link_root.join("app/link_in_app"), &roots)
+            .err()
+            .unwrap();
+        assert_ne!(app_sym_err.kind(), io::ErrorKind::NotFound);
+        assert!(
+            matches!(app_sym_err.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)),
+            "expected ELOOP or ENOTDIR, got {app_sym_err:?}"
+        );
+
+        // 5. read_owned_file accepts 0600, 0640, 0644 own files; rejects symlink, FIFO, dir,
+        //    oversized, invalid component names, and foreign UID
+        let sec = SecureDir::open_existing_hierarchy(&real_sub).unwrap();
+        for (fname, mode) in [("k600", 0o600), ("k640", 0o640), ("k644", 0o644)] {
+            let p = real_sub.join(fname);
+            fs::write(&p, b"secret-key").unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
+            let c_name = CString::new(fname).unwrap();
+            assert_eq!(sec.read_owned_file(&c_name, 64).unwrap(), b"secret-key");
+        }
+
+        // Leaf symlink
+        std::os::unix::fs::symlink(real_sub.join("k600"), real_sub.join("sym_leaf")).unwrap();
+        assert_eq!(
+            sec.read_owned_file(c"sym_leaf", 64).err().unwrap().raw_os_error(),
+            Some(libc::ELOOP)
+        );
+
+        // FIFO (must not block)
+        let fifo = real_sub.join("fifo_leaf");
+        let c_fifo = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+        assert_eq!(
+            sec.read_owned_file(c"fifo_leaf", 64).err().unwrap().kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        // Subdirectory
+        fs::create_dir(real_sub.join("subdir")).unwrap();
+        assert_eq!(
+            sec.read_owned_file(c"subdir", 64).err().unwrap().kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        // Oversized
+        fs::write(real_sub.join("big"), vec![b'x'; 65]).unwrap();
+        assert_eq!(
+            sec.read_owned_file(c"big", 64).err().unwrap().kind(),
+            io::ErrorKind::OutOfMemory
+        );
+
+        // Invalid component names
+        for bad in [c"", c".", c"..", c"sub/a"] {
+            assert_eq!(
+                sec.read_owned_file(bad, 64).err().unwrap().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+
+        // 6. ensure_secure_dir tightens own 0755 -> 0700 and rejects foreign-owned dir when non-root
+        let loose = base.join("loose_dir");
+        fs::create_dir(&loose).unwrap();
+        fs::set_permissions(&loose, fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_secure_dir(&loose).unwrap();
+        assert_eq!(fs::symlink_metadata(&loose).unwrap().permissions().mode() & 0o777, 0o700);
+
+        if current_uid() != 0 {
+            let etc = SecureDir::open_existing_hierarchy(Path::new("/etc")).unwrap();
+            assert_eq!(
+                etc.read_owned_file(c"hosts", 65536).err().unwrap().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+            assert_eq!(
+                ensure_secure_dir(Path::new("/tmp")).err().unwrap().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn d15_staging_names_bounded_to_name_max_and_non_utf8_atomic_writes_succeed() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        // 1. Unit-test build_staging_name_bytes boundaries
+        for len in [220usize, 230, 240, 254, 255] {
+            let ascii_suffix = vec![b'a'; len];
+            let n1 = build_staging_name_bytes(".tmp_atomic", 12345, 1, &ascii_suffix).unwrap();
+            let n2 = build_staging_name_bytes(".tmp_atomic", 12345, 2, &ascii_suffix).unwrap();
+            assert!(n1.as_bytes().len() <= LINUX_NAME_MAX, "len={len} produced {}B", n1.as_bytes().len());
+            assert!(n2.as_bytes().len() <= LINUX_NAME_MAX);
+            assert_ne!(n1, n2, "different seq must yield distinct staging names");
+
+            let mut non_utf8 = vec![0xffu8; len];
+            non_utf8[len - 4..].copy_from_slice(b".jpg");
+            let nu = build_staging_name_bytes(".tmp_atomic", 12345, 3, &non_utf8).unwrap();
+            assert!(nu.as_bytes().len() <= LINUX_NAME_MAX);
+        }
+
+        // Extreme 250-byte prefix
+        let long_prefix = "p".repeat(250);
+        let lp = build_staging_name_bytes(&long_prefix, 12345, 7, b"file.jpg").unwrap();
+        assert!(lp.as_bytes().len() <= LINUX_NAME_MAX);
+
+        // Reject NUL and '/'
+        assert_eq!(
+            build_staging_name_bytes(".tmp", 1, 1, b"bad/name").err().unwrap().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            build_staging_name_bytes(".tmp", 1, 1, b"bad\0name").err().unwrap().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            build_staging_name_bytes("bad/pre", 1, 1, b"ok").err().unwrap().kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        // 2. Live atomic_write_user & atomic_write_secure on 240B, 255B, and non-UTF-8 filenames
+        let base = std::path::PathBuf::from(format!(
+            "/tmp/omastudio_d15_atomic_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let name_240 = format!("{}.jpg", "x".repeat(236));
+        assert_eq!(name_240.len(), 240);
+        let name_255 = format!("{}.jpg", "y".repeat(251));
+        assert_eq!(name_255.len(), 255);
+        let short_non_utf8 = OsString::from_vec(b"img_\xff\xfe.jpg".to_vec());
+        let mut long_non_utf8_bytes = vec![b'z'; 249];
+        long_non_utf8_bytes.extend_from_slice(b"\xff\xfe.jpg");
+        assert_eq!(long_non_utf8_bytes.len(), 255);
+        let long_non_utf8 = OsString::from_vec(long_non_utf8_bytes);
+
+        for (idx, fname) in [
+            OsString::from(name_240),
+            OsString::from(name_255),
+            short_non_utf8,
+            long_non_utf8,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let target_user = base.join(&fname);
+            let payload_user = format!("user-payload-{idx}").into_bytes();
+            atomic_write_user(&target_user, &payload_user).expect("atomic_write_user must succeed");
+            assert_eq!(fs::read(&target_user).unwrap(), payload_user);
+
+            let sec_dir = base.join("sec");
+            let target_sec = sec_dir.join(&fname);
+            let payload_sec = format!("sec-payload-{idx}").into_bytes();
+            atomic_write_secure(&target_sec, &payload_sec)
+                .expect("atomic_write_secure must succeed");
+            assert_eq!(fs::read(&target_sec).unwrap(), payload_sec);
+        }
+
+        // Ensure zero leftover .tmp_atomic_* staging files remain
+        for dir in [&base, &base.join("sec")] {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let raw = entry.file_name();
+                let bytes = std::os::unix::ffi::OsStrExt::as_bytes(raw.as_os_str());
+                assert!(
+                    !bytes.starts_with(b".tmp_atomic"),
+                    "leftover staging file found: {:?}",
+                    raw
+                );
+            }
+        }
 
         let _ = fs::remove_dir_all(&base);
     }

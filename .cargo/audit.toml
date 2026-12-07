@@ -1,5 +1,3 @@
 [advisories]
-ignore = [
-  # paste 1.0.15 unmaintained warning (transitive via pulp 0.22.3); remove once pulp drops paste
-  "RUSTSEC-2024-0436",
-]
+# Keep this allowlist empty unless a transitive advisory has no upstream fix yet.
+ignore = []

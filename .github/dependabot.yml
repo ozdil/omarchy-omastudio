@@ -21,3 +21,14 @@ updates:
     groups:
       rust-minor-patch:
         update-types: ["minor", "patch"]
+
+  - package-ecosystem: cargo
+    directory: /fuzz
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "Deps(fuzz):"
+    groups:
+      fuzz-minor-patch:
+        update-types: ["minor", "patch"]

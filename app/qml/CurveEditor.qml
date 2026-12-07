@@ -42,7 +42,10 @@ ColumnLayout {
     // Fritsch–Carlson tangents, mirrored from src/pipeline/curves.rs
     function tangents(p) {
         var n = p.length, d = [], m = [];
-        for (var i = 0; i < n - 1; ++i) d.push((p[i + 1][1] - p[i][1]) / (p[i + 1][0] - p[i][0]));
+        for (var i = 0; i < n - 1; ++i) {
+            var dx = p[i + 1][0] - p[i][0];
+            d.push(dx > 1e-6 ? ((p[i + 1][1] - p[i][1]) / dx) : 0);
+        }
         m.push(d[0]);
         for (i = 1; i < n - 1; ++i) m.push(d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2);
         m.push(d[n - 2]);
@@ -56,14 +59,16 @@ ColumnLayout {
 
     function valueAt(p, m, x) {
         var n = p.length;
-        if (x <= p[0][0]) return p[0][1];
-        if (x >= p[n - 1][0]) return p[n - 1][1];
+        if (x <= p[0][0]) return Math.max(0, Math.min(1, p[0][1]));
+        if (x >= p[n - 1][0]) return Math.max(0, Math.min(1, p[n - 1][1]));
         var i = 0;
         while (i < n - 2 && x >= p[i + 1][0]) ++i;
-        var h = p[i + 1][0] - p[i][0], t = (x - p[i][0]) / h, t2 = t * t, t3 = t2 * t;
+        var h = p[i + 1][0] - p[i][0];
+        if (!(h > 1e-6)) return Math.max(0, Math.min(1, p[i][1]));
+        var t = (x - p[i][0]) / h, t2 = t * t, t3 = t2 * t;
         var y = (2 * t3 - 3 * t2 + 1) * p[i][1] + (t3 - 2 * t2 + t) * h * m[i]
               + (-2 * t3 + 3 * t2) * p[i + 1][1] + (t3 - t2) * h * m[i + 1];
-        return Math.max(0, Math.min(1, y));
+        return isFinite(y) ? Math.max(0, Math.min(1, y)) : 0;
     }
 
     // Channel buttons and reset

@@ -9,10 +9,10 @@
 
 use crate::icc::{self, RenderingIntent};
 use crate::raw::OutputColorSpace;
-use crate::security::{run_bounded_command, secure_command_with_mem_limit};
+use crate::security::{TempDirGuard, run_bounded_command, secure_command_with_mem_limit};
 use image::{DynamicImage, ImageDecoder, ImageReader};
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::Path;
+use std::time::Duration;
 
 pub use crate::raw::RASTER_EXTENSIONS;
 
@@ -50,14 +50,19 @@ pub fn decode(path: &Path) -> Result<DynamicImage, String> {
     }
 }
 
+fn create_decode_temp_dir(parent: &Path) -> Result<TempDirGuard, String> {
+    TempDirGuard::create_private(parent, "omastudio-decode")
+        .map_err(|e| format!("Could not create a temporary directory: {}", e))
+}
+
 /// Runs the first available external decoder into a temporary PNG and reads it.
 fn via_png(
     path: &Path,
     tools: &[&str],
     build: impl Fn(&str, &Path, &Path) -> std::process::Command,
 ) -> Result<DynamicImage, String> {
-    let dir = TempDir::new()?;
-    let out = dir.0.join("decoded.png");
+    let dir = create_decode_temp_dir(&crate::paths::app_cache_dir())?;
+    let out = dir.path().join("decoded.png");
     let mut last_err = String::new();
     for tool in tools {
         match run_bounded_command(build(tool, path, &out), Duration::from_secs(120)) {
@@ -71,7 +76,7 @@ fn via_png(
     Err(format!("Could not decode {}: {}", path.display(), last_err))
 }
 
-fn decode_with_image(path: &Path) -> Result<DynamicImage, String> {
+pub(super) fn decode_with_image(path: &Path) -> Result<DynamicImage, String> {
     let reader = ImageReader::open(path)
         .and_then(|r| r.with_guessed_format())
         .map_err(|e| format!("Failed to open image {}: {}", path.display(), e))?;
@@ -110,28 +115,6 @@ pub fn to_srgb(img: DynamicImage, icc: Option<&[u8]>) -> DynamicImage {
     DynamicImage::ImageRgb16(rgb)
 }
 
-/// A private (0700) temporary directory, removed with its contents when dropped.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new() -> Result<Self, String> {
-        use std::os::unix::fs::DirBuilderExt;
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let dir = std::env::temp_dir().join(format!("omastudio-decode-{}-{}", std::process::id(), nanos));
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&dir)
-            .map_err(|e| format!("Could not create a temporary directory: {}", e))?;
-        Ok(Self(dir))
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,5 +149,52 @@ mod tests {
         assert!(is_raster(Path::new("a/IMG_0001.HEIC")));
         assert!(is_raster(Path::new("x.jxl")));
         assert!(!is_raster(Path::new("x.raf")));
+    }
+
+    #[test]
+    fn concurrent_decode_temp_dirs_are_unique_private_and_cleaned_up() {
+        use std::collections::HashSet;
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::PathBuf;
+        use std::sync::{Arc, Barrier};
+
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let parent = std::env::temp_dir().join(format!("omastudio_raster_d13_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&parent);
+        std::fs::create_dir_all(&parent).unwrap();
+        let _cleanup = Cleanup(parent.clone());
+
+        let n = 32usize;
+        let barrier = Arc::new(Barrier::new(n));
+        let mut handles = Vec::with_capacity(n);
+        for _ in 0..n {
+            let p = parent.clone();
+            let b = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                let guard = create_decode_temp_dir(&p).expect("TempDirGuard creation must succeed");
+                assert!(guard.path().is_dir());
+                let mode = std::fs::metadata(guard.path()).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o700, "decode temp dir must be 0700");
+                std::fs::write(guard.path().join("probe.txt"), b"ok").unwrap();
+                guard
+            }));
+        }
+
+        let guards: Vec<TempDirGuard> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let paths: Vec<PathBuf> = guards.iter().map(|g| g.path().to_path_buf()).collect();
+        let unique: HashSet<&PathBuf> = paths.iter().collect();
+        assert_eq!(unique.len(), n, "all concurrent decode temp dirs must be unique");
+
+        drop(guards);
+        for p in &paths {
+            assert!(!p.exists(), "dropped TempDirGuard must remove {}", p.display());
+        }
     }
 }

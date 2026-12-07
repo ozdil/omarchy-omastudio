@@ -254,9 +254,9 @@ Rectangle {
                     RowLayout {
                         spacing: Theme.px(8)
                         SmallButton {
-                            visible: root.signInUrl !== ""
+                            visible: /^https?:\/\//i.test(root.signInUrl)
                             label: qsTr("Open the page again")
-                            onClicked: Qt.openUrlExternally(root.signInUrl)
+                            onClicked: if (/^https?:\/\//i.test(root.signInUrl)) Qt.openUrlExternally(root.signInUrl)
                         }
                         SmallButton {
                             label: qsTr("Cancel")
@@ -423,7 +423,7 @@ Rectangle {
                         }
                         ToolTip.visible: provMouse.containsMouse && !available
                         ToolTip.delay: 300
-                        ToolTip.text: qsTr("Install it with: sudo pacman -S %1").arg(modelData.package || "")
+                        ToolTip.text: Theme.safeToolTip(qsTr("Install it with: sudo pacman -S %1").arg(modelData.package || ""))
                     }
                 }
             }

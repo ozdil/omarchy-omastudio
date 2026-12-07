@@ -146,6 +146,19 @@ fn decide_rhi_startup(env: RhiEnv<'_>, probe: VulkanProbe) -> RhiStartupDecision
     }
 }
 
+/// Returns `(prefer_hdr_float, prefer_10bit, color_space_code)` for `QSurfaceFormat`
+/// configuration, forcing standard 8-bit sRGB `(false, false, 0)` when `QT_QUICK_BACKEND=software`.
+fn window_surface_params(
+    env: RhiEnv<'_>,
+    info: &crate::wayland_color::DisplayColorInfo,
+) -> (bool, bool, i32) {
+    if env.is_software() {
+        (false, false, 0)
+    } else {
+        (info.prefer_hdr_float, info.prefer_10bit, info.color_space_code)
+    }
+}
+
 /// Configures Qt Quick to use the Vulkan RHI backend and 10-bit/FP16 `QSurfaceFormat`
 /// prior to `QGuiApplication::new()` unless overridden by `QSG_RHI_BACKEND`, software mode,
 /// or absence of a non-CPU hardware Vulkan physical device.
@@ -168,8 +181,9 @@ pub fn configure_graphics_api() {
     let decision = decide_rhi_startup(env, probe);
     ffi::configure_vulkan_graphics_api(decision.request_vulkan_api);
     if !env.is_software() {
-        let info = crate::wayland_color::detected();
-        ffi::configure_surface_format(info.prefer_hdr_float, info.prefer_10bit, info.color_space_code);
+        let (prefer_hdr_float, prefer_10bit, color_space_code) =
+            window_surface_params(env, crate::wayland_color::detected());
+        ffi::configure_surface_format(prefer_hdr_float, prefer_10bit, color_space_code);
     }
 }
 
@@ -194,13 +208,14 @@ pub fn configure_window_and_show(engine: Pin<&mut QQmlApplicationEngine>) {
         VulkanProbe::default()
     };
     let decision = decide_rhi_startup(env, probe);
-    let info = crate::wayland_color::detected();
+    let (prefer_hdr_float, prefer_10bit, color_space_code) =
+        window_surface_params(env, crate::wayland_color::detected());
     ffi::configure_window_and_show(
         engine,
         decision.enable_dmabuf_extensions,
-        info.prefer_hdr_float,
-        info.prefer_10bit,
-        info.color_space_code,
+        prefer_hdr_float,
+        prefer_10bit,
+        color_space_code,
     );
 }
 
@@ -529,5 +544,48 @@ mod tests {
         }
         // Cached OnceLock probe must be idempotent.
         assert_eq!(vulkan_probe(), vulkan_probe());
+    }
+
+    #[test]
+    fn window_surface_params_forces_sdr_for_software_backend() {
+        let hdr_info = crate::wayland_color::DisplayColorInfo {
+            prefer_hdr_float: true,
+            prefer_10bit: true,
+            color_space_code: 2,
+            hdr_active: true,
+            ..Default::default()
+        };
+
+        assert_eq!(
+            window_surface_params(
+                RhiEnv {
+                    qt_quick_backend: Some("software"),
+                    ..RhiEnv::default()
+                },
+                &hdr_info,
+            ),
+            (false, false, 0)
+        );
+        assert_eq!(
+            window_surface_params(
+                RhiEnv {
+                    qt_quick_backend: Some("  SOFTWARE "),
+                    ..RhiEnv::default()
+                },
+                &hdr_info,
+            ),
+            (false, false, 0)
+        );
+        assert_eq!(window_surface_params(RhiEnv::default(), &hdr_info), (true, true, 2));
+        assert_eq!(
+            window_surface_params(
+                RhiEnv {
+                    qsg_rhi_backend: Some("vulkan"),
+                    ..RhiEnv::default()
+                },
+                &hdr_info,
+            ),
+            (true, true, 2)
+        );
     }
 }

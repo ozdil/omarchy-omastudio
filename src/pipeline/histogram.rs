@@ -131,27 +131,41 @@ impl Default for HistogramData {
 }
 
 pub fn compute_histogram(rgb_buffer: &[u8], channels: usize) -> HistogramData {
+    if channels < 3 || rgb_buffer.len() < channels {
+        return HistogramData::default();
+    }
     let total_pixels = rgb_buffer.len() / channels;
-    let w = (total_pixels as f32).sqrt().round() as usize;
-    let h = total_pixels.checked_div(w).unwrap_or(1);
+    let w = (total_pixels as f64).sqrt().round().max(1.0) as usize;
+    let h = total_pixels.div_ceil(w);
     compute_histogram_with_dimensions(rgb_buffer, w, h, channels)
 }
 
 pub fn compute_histogram_with_dimensions(
     rgb_buffer: &[u8],
     width: usize,
-    _height: usize,
+    height: usize,
     channels: usize,
 ) -> HistogramData {
-    let total_pixels = rgb_buffer.len() / channels.max(1);
-    let w_safe = width.max(1);
-    // Waveform and parade columns depend only on x
-    let wf_col: Vec<usize> = (0..w_safe).map(|x| ((x * 64) / w_safe).min(63)).collect();
-    let par_col: Vec<usize> = (0..w_safe).map(|x| ((x * 32) / w_safe).min(31)).collect();
+    if width == 0 || height == 0 || channels < 3 || rgb_buffer.len() < channels {
+        return HistogramData::default();
+    }
+    let Some(row_stride) = width.checked_mul(channels) else {
+        return HistogramData::default();
+    };
+    let total_pixels = rgb_buffer.len() / channels;
+    // Waveform and parade columns depend only on x; bound allocation to actual pixel count.
+    let col_len = width.min(total_pixels);
+    let width_u64 = width as u64;
+    let wf_col: Vec<usize> = (0..col_len)
+        .map(|x| (((x as u64) * 64) / width_u64).min(63) as usize)
+        .collect();
+    let par_col: Vec<usize> = (0..col_len)
+        .map(|x| (((x as u64) * 32) / width_u64).min(31) as usize)
+        .collect();
 
     // Rows are counted in parallel and the partial counts added up
     let acc = rgb_buffer
-        .par_chunks(w_safe * channels)
+        .par_chunks(row_stride)
         .fold(ScopeCounts::new, |mut acc, row| {
             for (x, chunk) in row.chunks_exact(channels).enumerate() {
                 acc.add(chunk[0], chunk[1], chunk[2], wf_col[x], par_col[x]);
@@ -169,6 +183,9 @@ pub const SCOPE_WORDS: usize = 8450;
 
 /// [`HistogramData`] from counts laid out as [`SCOPE_WORDS`] says, for `total_pixels`.
 pub fn histogram_from_scope_words(words: &[u32], total_pixels: usize) -> HistogramData {
+    if words.len() < SCOPE_WORDS {
+        return HistogramData::default();
+    }
     let take = |at: usize, len: usize| words[at..at + len].to_vec();
     let acc = ScopeCounts {
         red: take(0, 256),
@@ -249,25 +266,39 @@ fn histogram_from_counts(acc: ScopeCounts, total_pixels: usize) -> HistogramData
 }
 
 pub fn compute_histogram_16(rgb_buffer: &[u16], channels: usize) -> HistogramData {
+    if channels < 3 || rgb_buffer.len() < channels {
+        return HistogramData::default();
+    }
     let total_pixels = rgb_buffer.len() / channels;
-    let w = (total_pixels as f32).sqrt().round() as usize;
-    let h = total_pixels.checked_div(w).unwrap_or(1);
+    let w = (total_pixels as f64).sqrt().round().max(1.0) as usize;
+    let h = total_pixels.div_ceil(w);
     compute_histogram_16_with_dimensions(rgb_buffer, w, h, channels)
 }
 
 pub fn compute_histogram_16_with_dimensions(
     rgb_buffer: &[u16],
     width: usize,
-    _height: usize,
+    height: usize,
     channels: usize,
 ) -> HistogramData {
-    let total_pixels = rgb_buffer.len() / channels.max(1);
-    let w_safe = width.max(1);
-    let wf_col: Vec<usize> = (0..w_safe).map(|x| ((x * 64) / w_safe).min(63)).collect();
-    let par_col: Vec<usize> = (0..w_safe).map(|x| ((x * 32) / w_safe).min(31)).collect();
+    if width == 0 || height == 0 || channels < 3 || rgb_buffer.len() < channels {
+        return HistogramData::default();
+    }
+    let Some(row_stride) = width.checked_mul(channels) else {
+        return HistogramData::default();
+    };
+    let total_pixels = rgb_buffer.len() / channels;
+    let col_len = width.min(total_pixels);
+    let width_u64 = width as u64;
+    let wf_col: Vec<usize> = (0..col_len)
+        .map(|x| (((x as u64) * 64) / width_u64).min(63) as usize)
+        .collect();
+    let par_col: Vec<usize> = (0..col_len)
+        .map(|x| (((x as u64) * 32) / width_u64).min(31) as usize)
+        .collect();
     // The 8-bit scopes of the 16-bit values, rows counted in parallel
     let acc = rgb_buffer
-        .par_chunks(w_safe * channels)
+        .par_chunks(row_stride)
         .fold(ScopeCounts::new, |mut acc, row| {
             for (x, chunk) in row.chunks_exact(channels).enumerate() {
                 acc.add((chunk[0] >> 8) as u8, (chunk[1] >> 8) as u8, (chunk[2] >> 8) as u8, wf_col[x], par_col[x]);
@@ -276,4 +307,46 @@ pub fn compute_histogram_16_with_dimensions(
         })
         .reduce(ScopeCounts::new, ScopeCounts::merge);
     histogram_from_counts(acc, total_pixels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_apis_guard_zero_dims_low_channels_overflow_and_short_words() {
+        for ch in [0usize, 1, 2] {
+            let h8 = compute_histogram(&[10, 20, 30, 40], ch);
+            assert_eq!(h8.max_count, 1);
+            assert_eq!(h8.luma.iter().sum::<u32>(), 0);
+
+            let h8d = compute_histogram_with_dimensions(&[10, 20, 30, 40], 1, 1, ch);
+            assert_eq!(h8d.luma.iter().sum::<u32>(), 0);
+
+            let h16 = compute_histogram_16(&[1000, 2000, 3000, 4000], ch);
+            assert_eq!(h16.luma.iter().sum::<u32>(), 0);
+
+            let h16d = compute_histogram_16_with_dimensions(&[1000, 2000, 3000, 4000], 1, 1, ch);
+            assert_eq!(h16d.luma.iter().sum::<u32>(), 0);
+        }
+
+        assert_eq!(compute_histogram(&[], 3).luma.iter().sum::<u32>(), 0);
+        assert_eq!(compute_histogram_16(&[], 3).luma.iter().sum::<u32>(), 0);
+        assert_eq!(compute_histogram_with_dimensions(&[1, 2, 3], 0, 1, 3).luma.iter().sum::<u32>(), 0);
+        assert_eq!(compute_histogram_with_dimensions(&[1, 2, 3], 1, 0, 3).luma.iter().sum::<u32>(), 0);
+        assert_eq!(compute_histogram_with_dimensions(&[1, 2, 3], usize::MAX, 1, 3).luma.iter().sum::<u32>(), 0);
+        assert_eq!(compute_histogram_16_with_dimensions(&[1, 2, 3], 0, 1, 3).luma.iter().sum::<u32>(), 0);
+        assert_eq!(compute_histogram_16_with_dimensions(&[1, 2, 3], 1, 0, 3).luma.iter().sum::<u32>(), 0);
+        assert_eq!(compute_histogram_16_with_dimensions(&[1, 2, 3], usize::MAX, 1, 3).luma.iter().sum::<u32>(), 0);
+
+        // Huge declared width with tiny buffer must not allocate gigabytes or overflow x * 64.
+        let h_wide = compute_histogram_with_dimensions(&[10, 20, 30], 1_000_000_000, 1, 3);
+        assert_eq!(h_wide.red[10], 1);
+        let h_wide16 = compute_histogram_16_with_dimensions(&[10 << 8, 20 << 8, 30 << 8], 1_000_000_000, 1, 3);
+        assert_eq!(h_wide16.red[10], 1);
+
+        // Short scope words slices must return default without panicking.
+        assert_eq!(histogram_from_scope_words(&[], 100).luma.iter().sum::<u32>(), 0);
+        assert_eq!(histogram_from_scope_words(&vec![0u32; SCOPE_WORDS - 1], 100).luma.iter().sum::<u32>(), 0);
+    }
 }

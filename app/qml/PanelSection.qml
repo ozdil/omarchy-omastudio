@@ -128,7 +128,7 @@ ColumnLayout {
                     onClicked: sec.reset()
                     ToolTip.visible: containsMouse
                     ToolTip.delay: 500
-                    ToolTip.text: qsTr("Reset %1").arg(sec.title)
+                    ToolTip.text: Theme.safeToolTip(qsTr("Reset %1").arg(sec.title))
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("Reset %1").arg(sec.title)
                 }
