@@ -13,7 +13,6 @@ Rectangle {
 
     // State Variables
     property string activePhotoPath: ""
-    property string currentRenderPath: "/dev/shm/omastudio_viewport.ppm"
     property var activeMetadata: null
     readonly property bool isFujifilm: activeMetadata !== null && activeMetadata !== undefined
         && /fujifilm/i.test(activeMetadata.make || "")
@@ -51,6 +50,9 @@ Rectangle {
     property int latestRefReqId: 0
     property int latestAiAutoReqId: 0
     property int latestAiSocialReqId: 0
+    // Monotonic request generations for discarding superseded local/cloud folder listings
+    property int listRequestGen: 0
+    property int cloudListRequestGen: 0
     // Cloud accounts (`omastudio-engine cloud status`), the one open in the filmstrip
     // and the folder inside it
     property var cloudAccounts: []
@@ -66,6 +68,8 @@ Rectangle {
     property var cloudUploadQueue: []
     property string cloudUploadAccount: ""
     property int cloudUploaded: 0
+    // Accounts waiting to be disconnected one after another
+    property var cloudDisconnectQueue: []
     property bool showLeftPanel: true
     // A narrow window (tiled beside another, a scrolling-layout column) keeps the
     // photo large: the left panel steps aside and the inspector narrows
@@ -837,7 +841,7 @@ Rectangle {
     function applyCameraRecipe(path) {
         var p = path || root.activePhotoPath;
         if (p === "") return "Error: no photo open";
-        return root.fujiPanel.run("read", ["fuji-recipe", p]) ? "OK" : "Error: busy";
+        return root.fujiPanel.run("read", ["fuji-recipe", "--", p]) ? "OK" : "Error: busy";
     }
 
     function fujiRecipeLibrary() {
@@ -1308,9 +1312,12 @@ Rectangle {
                 if (root.isStalePhotoResponse(respReqId, respPhoto, root.latestRefReqId)) return;
                 if (data && data.image) {
                     var refImg = String(data.image);
-                    root.referenceImage = (refImg.indexOf("image://") === 0 || refImg.indexOf("file://") === 0)
-                        ? refImg
-                        : ("file://" + refImg + "?v=" + (++root.referenceRevision));
+                    if (refImg.indexOf("image://") === 0 || refImg.indexOf("file://") === 0) {
+                        root.referenceImage = refImg;
+                    } else {
+                        var refUrl = Host.localFileUrl(refImg);
+                        root.referenceImage = refUrl !== "" ? (refUrl + "?v=" + (++root.referenceRevision)) : "";
+                    }
                 }
             } else if (act === "icc_profiles") {
                 if (Array.isArray(data)) root.iccProfiles = data;
@@ -1365,7 +1372,7 @@ Rectangle {
         if (root.activePhotoPath === "" || xmpProc.running) return "Error: no photo open or busy";
         xmpProc.action = "import";
         xmpProc.targetPhotoPath = root.activePhotoPath;
-        xmpProc.command = [root.resolveEnginePath(), "xmp", "import", root.activePhotoPath];
+        xmpProc.command = [root.resolveEnginePath(), "xmp", "import", "--", root.activePhotoPath];
         xmpProc.running = true;
         return "OK";
     }
@@ -1375,8 +1382,9 @@ Rectangle {
         xmpProc.action = "export";
         xmpProc.targetPhotoPath = root.activePhotoPath;
         xmpProc.recipeJson = JSON.stringify(root.buildRecipeObject());
-        var cmd = [root.resolveEnginePath(), "xmp", "export", root.activePhotoPath, "--recipe", "-"];
+        var cmd = [root.resolveEnginePath(), "xmp", "export", "--recipe", "-"];
         if (force) cmd.push("--force");
+        cmd.push("--", root.activePhotoPath);
         xmpProc.command = cmd;
         xmpProc.running = true;
         return "OK";
@@ -1683,12 +1691,14 @@ Rectangle {
 
     // Load Studio Catalog
     function loadStudioCatalog(filterQuery) {
+        listProc.running = false;
         root.isListingFolder = true;
         filmstripBar.currentFolder = "Studio Catalog";
         var q = String(filterQuery || "").trim();
         var cmd = q.length > 0
             ? [root.resolveEnginePath(), "catalog", "query", "--search", q]
             : [root.resolveEnginePath(), "catalog", "list"];
+        listProc.requestGen = ++root.listRequestGen;
         listProc.command = cmd;
         listProc.running = true;
     }
@@ -1696,7 +1706,9 @@ Rectangle {
     // Process: Folder scan / Catalog list
     Process {
         id: listProc
+        property int requestGen: 0
         onFinished: function(exitCode, output) {
+            if (listProc.requestGen !== root.listRequestGen) return;
             root.isListingFolder = false;
             try {
                 var resp = JSON.parse(output);
@@ -1962,12 +1974,15 @@ Rectangle {
     }
 
     function openCloudFolder(account, path) {
+        listProc.running = false;
+        root.listRequestGen++;
         root.cloudAccount = account;
         root.cloudPath = path;
         root.isListingFolder = true;
         root.photoList = [];
         cloudListProc.running = false;
-        cloudListProc.command = [root.resolveEnginePath(), "cloud", "list", account, path];
+        cloudListProc.requestGen = ++root.cloudListRequestGen;
+        cloudListProc.command = [root.resolveEnginePath(), "cloud", "list", "--", account, path];
         cloudListProc.running = true;
     }
 
@@ -1975,6 +1990,7 @@ Rectangle {
         root.cloudAccount = "";
         root.cloudPath = "";
         cloudListProc.running = false;
+        root.cloudListRequestGen++;
     }
 
     // Downloads the given photos ([{ remote, local }]) one after another, then runs `then`
@@ -1997,7 +2013,7 @@ Rectangle {
         }
         var next = root.cloudFetchQueue[0];
         root.cloudFetching = next.local;
-        cloudFetchProc.command = [root.resolveEnginePath(), "cloud", "fetch", next.account, next.remote];
+        cloudFetchProc.command = [root.resolveEnginePath(), "cloud", "fetch", "--", next.account, next.remote];
         cloudFetchProc.running = true;
     }
 
@@ -2024,7 +2040,7 @@ Rectangle {
         }
         var file = root.cloudUploadQueue[0];
         root.cloudUploadQueue = root.cloudUploadQueue.slice(1);
-        cloudUploadProc.command = [root.resolveEnginePath(), "cloud", "upload", root.cloudUploadAccount, file];
+        cloudUploadProc.command = [root.resolveEnginePath(), "cloud", "upload", "--", root.cloudUploadAccount, file];
         cloudUploadProc.running = true;
     }
 
@@ -2063,7 +2079,9 @@ Rectangle {
 
     Process {
         id: cloudListProc
+        property int requestGen: 0
         onFinished: function(exitCode, output) {
+            if (cloudListProc.requestGen !== root.cloudListRequestGen) return;
             root.isListingFolder = false;
             try {
                 var resp = JSON.parse(output);
@@ -2175,13 +2193,17 @@ Rectangle {
 
     Process {
         id: cloudDisconnectProc
+        property string activeAccount: ""
         onFinished: function(exitCode, output) {
+            cloudDisconnectProc.activeAccount = "";
             try {
                 var resp = JSON.parse(output);
                 if (resp.success) root.showToast(qsTr("Account disconnected"), Theme.accentCyan);
                 else root.cloudDialog.errorText = root.engineError(output, "");
-            } catch (e) {}
-            root.refreshCloud();
+            } catch (e) {
+                if (exitCode !== -1) root.cloudDialog.errorText = root.engineError(output, "");
+            }
+            root.disconnectNextCloudAccount();
         }
     }
 
@@ -2194,8 +2216,10 @@ Rectangle {
     }
 
     function scanLocalFolder(dir) {
+        listProc.running = false;
         root.isListingFolder = true;
-        listProc.command = [root.resolveEnginePath(), "scan", dir];
+        listProc.requestGen = ++root.listRequestGen;
+        listProc.command = [root.resolveEnginePath(), "scan", "--", dir];
         listProc.running = true;
     }
 
@@ -2478,9 +2502,10 @@ Rectangle {
             exportProc.command = [
                 root.resolveEnginePath(),
                 "export",
-                root.activePhotoPath,
                 "--recipe", "-",
-                "--options", optsJson
+                "--options", optsJson,
+                "--",
+                root.activePhotoPath
             ];
             exportProc.running = true;
         }
@@ -2495,7 +2520,7 @@ Rectangle {
         root.cloudDialog.signInUrl = "";
         root.cloudDialog.deviceCode = "";
         root.cloudDialog.connectingLabel = label;
-        var cmd = [root.resolveEnginePath(), "cloud", "connect", provider];
+        var cmd = [root.resolveEnginePath(), "cloud", "connect"];
         cloudConnectProc.pendingSecret = "";
         if (clientId !== "") {
             cmd = cmd.concat(["--client-id", clientId]);
@@ -2504,6 +2529,7 @@ Rectangle {
                 cloudConnectProc.pendingSecret = clientSecret;
             }
         }
+        cmd.push("--", provider);
         cloudConnectProc.provider = provider;
         cloudConnectProc.succeeded = false;
         cloudConnectProc.command = cmd;
@@ -2519,13 +2545,32 @@ Rectangle {
     }
 
     function disconnectCloudAccount(account) {
-        if (root.cloudAccount === account) {
+        var acct = String(account || "");
+        if (acct === "") return;
+        if (root.cloudAccount === acct) {
             root.leaveCloud();
             filmstripBar.currentFolder = "~/Pictures";
             root.scanLocalFolder("~/Pictures");
         }
-        if (root.cloudUploadAccount === account) root.cloudUploadAccount = "";
-        cloudDisconnectProc.command = [root.resolveEnginePath(), "cloud", "disconnect", account];
+        if (root.cloudUploadAccount === acct) root.cloudUploadAccount = "";
+        if ((cloudDisconnectProc.running && cloudDisconnectProc.activeAccount === acct)
+                || root.cloudDisconnectQueue.indexOf(acct) >= 0) {
+            return;
+        }
+        root.cloudDisconnectQueue = root.cloudDisconnectQueue.concat([acct]);
+        if (!cloudDisconnectProc.running) root.disconnectNextCloudAccount();
+    }
+
+    function disconnectNextCloudAccount() {
+        if (root.cloudDisconnectQueue.length === 0) {
+            cloudDisconnectProc.activeAccount = "";
+            root.refreshCloud();
+            return;
+        }
+        var acct = root.cloudDisconnectQueue[0];
+        root.cloudDisconnectQueue = root.cloudDisconnectQueue.slice(1);
+        cloudDisconnectProc.activeAccount = acct;
+        cloudDisconnectProc.command = [root.resolveEnginePath(), "cloud", "disconnect", "--", acct];
         cloudDisconnectProc.running = true;
     }
 
@@ -2542,6 +2587,12 @@ Rectangle {
     }
 
     Component.onCompleted: {
+        var tt = ToolTip.toolTip;
+        var ci = tt ? tt.contentItem : null;
+        if (ci && ci.textFormat !== undefined) {
+            ci.textFormat = Text.PlainText;
+            Theme.plainTextTooltips = (ci.textFormat === Text.PlainText);
+        }
         loadUiState();
         root.sendDaemonCommand({ cmd: "icc_profiles" });
         scanLocalFolder("~/Pictures");

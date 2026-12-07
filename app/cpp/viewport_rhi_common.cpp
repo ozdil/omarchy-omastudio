@@ -4,16 +4,22 @@
 
 #include "viewport_rhi_bridge.h"
 
+#include <QtCore/QBuffer>
 #include <QtCore/QByteArray>
 #include <QtCore/QByteArrayList>
+#include <QtCore/QIODevice>
+#include <QtCore/QMetaType>
 #include <QtCore/QObject>
 #include <QtCore/QPointF>
+#include <QtCore/QVariant>
 #include <QtCore/QtGlobal>
 #include <QtGui/QClipboard>
 #include <QtGui/QColorSpace>
 #include <QtGui/QGuiApplication>
+#include <QtGui/QImage>
 #include <QtGui/QSurfaceFormat>
 #include <QtQuick/QQuickGraphicsConfiguration>
+#include <QtQuick/QQuickItemGrabResult>
 #include <QtQuick/QQuickWindow>
 #include <QtQuick/QSGRendererInterface>
 
@@ -490,4 +496,24 @@ QString clipboard_text_bounded(int max_bytes, bool &exceeded) {
         return QString();
     }
     return text;
+}
+
+QByteArray encode_grab_result_png(const QVariant &grab_or_image) {
+    QImage img;
+    if (grab_or_image.metaType().id() == QMetaType::QImage) {
+        img = grab_or_image.value<QImage>();
+    } else if (const QObject *obj = grab_or_image.value<QObject *>()) {
+        if (const auto *grab = qobject_cast<const QQuickItemGrabResult *>(obj)) {
+            img = grab->image();
+        }
+    }
+    if (img.isNull()) {
+        return QByteArray();
+    }
+    QByteArray png;
+    QBuffer buf(&png);
+    if (!buf.open(QIODevice::WriteOnly) || !img.save(&buf, "PNG")) {
+        return QByteArray();
+    }
+    return png;
 }

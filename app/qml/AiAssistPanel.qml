@@ -135,8 +135,16 @@ ColumnLayout {
             return root.providerName("omarchy") + (root.omarchyAgent ? " · " + root.agentLabel(root.omarchyAgent) : "");
         if (root.choice.provider)
             return root.providerName(root.choice.provider) + (root.choice.model ? " · " + root.choice.model : "");
-        for (var i = 0; i < root.providers.length; i++)
-            if (root.providers[i].ready) return qsTr("%1 (automatic)").arg(root.providers[i].name);
+        var autoName = "";
+        for (var i = 0; i < root.providers.length; i++) {
+            if (root.providers[i].local && root.providers[i].ready) { autoName = root.providers[i].name; break; }
+        }
+        if (autoName === "") {
+            for (var j = 0; j < root.providers.length; j++) {
+                if (!root.providers[j].local && root.providers[j].ready) { autoName = root.providers[j].name; break; }
+            }
+        }
+        if (autoName !== "") return qsTr("%1 (automatic)").arg(autoName);
         return qsTr("No provider set up");
     }
 
@@ -145,8 +153,8 @@ ColumnLayout {
         var recipe = root.recipeProvider ? root.recipeProvider() : {};
         editProc.targetPhotoPath = root.activePhotoPath;
         editProc.recipeJson = JSON.stringify(recipe);
-        editProc.command = [root.enginePath, "ai", "edit", root.activePhotoPath,
-                            "--prompt", promptInput.text, "--recipe", "-"];
+        editProc.command = [root.enginePath, "ai", "edit",
+                            "--prompt", promptInput.text, "--recipe", "-", "--", root.activePhotoPath];
         root.explanation = "";
         editProc.running = true;
     }
@@ -405,7 +413,7 @@ ColumnLayout {
     function followOrNotifyOmarchyAgent(name) {
         if (root.omarchyAgentUsable && root.choice.provider !== "omarchy" && !setupProc.running) {
             setupProc.action = "follow";
-            setupProc.command = [root.enginePath, "ai", "use", "omarchy"];
+            setupProc.command = [root.enginePath, "ai", "use", "--", "omarchy"];
             setupProc.running = true;
         } else if (root.choice.provider === "omarchy") {
             root.notify(root.omarchyAgentUsable ? qsTr("Omarchy's default AI is now %1").arg(root.agentLabel(name))
@@ -448,7 +456,7 @@ ColumnLayout {
     function storeKey() {
         if (root.setupProvider === "" || keyInput.text.length === 0 || setupProc.running) return;
         setupProc.action = "key";
-        setupProc.command = [root.enginePath, "ai", "key", root.setupProvider];
+        setupProc.command = [root.enginePath, "ai", "key", "--", root.setupProvider];
         setupProc.running = true;
     }
 
@@ -463,7 +471,7 @@ ColumnLayout {
     function useProvider() {
         if (root.setupProvider === "" || setupProc.running) return;
         setupProc.action = "use";
-        var cmd = [root.enginePath, "ai", "use", root.setupProvider];
+        var cmd = [root.enginePath, "ai", "use", "--", root.setupProvider];
         if (modelInput.text.trim().length > 0) cmd.push(modelInput.text.trim());
         setupProc.command = cmd;
         setupProc.running = true;
@@ -631,7 +639,7 @@ ColumnLayout {
                 for (var i = 0; i < root.providers.length; i++) {
                     var p = root.providers[i];
                     if (p.id !== root.setupProvider) continue;
-                    if (p.local) return p.ready ? qsTr("Running. Models: %1").arg(p.models.join(", ")) : qsTr("Not running. Start it to use local models.");
+                    if (p.local) return p.ready ? qsTr("Running. Models: %1").arg((p.models || []).join(", ")) : qsTr("Not running. Start it to use local models.");
                     return p.ready ? qsTr("API key stored.") : qsTr("No API key stored yet.");
                 }
                 return "";

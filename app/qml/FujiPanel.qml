@@ -130,7 +130,7 @@ Rectangle {
         nameFilters: [qsTr("Fujifilm recipes") + " (*.RAF *.raf *.JPG *.jpg *.FP1 *.fp1 *.FP2 *.fp2 *.FP3 *.fp3 *.txt)"]
         onAccepted: {
             var p = Host.localPath(selectedFile);
-            if (p.length > 0) root.run("import", ["fuji-recipe", "save", p]);
+            if (p.length > 0) root.run("import", ["fuji-recipe", "save", "--", p]);
         }
     }
 
@@ -218,13 +218,13 @@ Rectangle {
                 label: qsTr("Apply photo's recipe")
                 busy: root.busyAction === "read"
                 enabled: root.busyAction === ""
-                onClicked: root.run("read", ["fuji-recipe", root.activePhotoPath])
+                onClicked: root.run("read", ["fuji-recipe", "--", root.activePhotoPath])
             }
             PanelButton {
                 label: qsTr("Save")
                 busy: root.busyAction === "save"
                 enabled: root.busyAction === ""
-                onClicked: root.run("save", ["fuji-recipe", "save", root.activePhotoPath])
+                onClicked: root.run("save", ["fuji-recipe", "save", "--", root.activePhotoPath])
             }
         }
 
@@ -352,8 +352,9 @@ Rectangle {
                     busy: root.busyAction === "convert"
                     enabled: root.busyAction === "" && root.activeIsRaf && root.camera !== null && root.camera.raw_conversion
                     onClicked: {
-                        var args = ["fuji-camera", "convert", root.activePhotoPath];
+                        var args = ["fuji-camera", "convert"];
                         if (root.selectedRecipePath !== "") args = args.concat(["--recipe", root.selectedRecipePath]);
+                        args.push("--", root.activePhotoPath);
                         root.run("convert", args);
                     }
                 }
@@ -443,7 +444,7 @@ Rectangle {
                 label: qsTr("Write recipe to C%1").arg(root.targetSlot)
                 busy: root.busyAction === "write"
                 enabled: root.busyAction === ""
-                onClicked: root.run("write", ["fuji-camera", "write-preset", String(root.targetSlot), root.selectedRecipePath])
+                onClicked: root.run("write", ["fuji-camera", "write-preset", "--", String(root.targetSlot), root.selectedRecipePath])
             }
         }
 
@@ -470,7 +471,7 @@ Rectangle {
             label: root.shiftFrames.length >= 2 ? qsTr("Merge %1 frames to DNG").arg(root.shiftFrames.length) : qsTr("Merge frames to DNG")
             busy: root.busyAction === "shift"
             enabled: root.busyAction === "" && root.shiftFrames.length >= 2
-            onClicked: root.run("shift", ["fuji-pixel-shift"].concat(root.shiftFrames))
+            onClicked: root.run("shift", ["fuji-pixel-shift", "--"].concat(root.shiftFrames))
         }
     }
 }

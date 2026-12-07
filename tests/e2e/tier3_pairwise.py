@@ -454,26 +454,33 @@ def t3_06_launcher_region_formats_plus_urdu_rtl_split() -> None:
     tier=3,
     area="B×C",
     features=("F12", "F14"),
-    desc="End-to-end omastudio (env -i) -> real omastudio-engine -> agent-accounts/bin/claude preserves empty-string pin & multi-account env",
+    desc="End-to-end omastudio (env -i) -> real omastudio-engine -> agent-accounts/bin/{claude,codex} preserves active-agent pins and isolates cross-agent env",
 )
 def t3_07_launcher_multi_account_passthrough_to_real_engine_agent() -> None:
     with LauncherSandbox(real_engine=True) as sb:
         accounts_bin = sb.home / ".local" / "share" / "omarchy" / "agent-accounts" / "bin"
         claude_log = sb.root / "e2e_claude.jsonl"
+        codex_log = sb.root / "e2e_codex.jsonl"
         install_agent_spy(accounts_bin, "claude", claude_log, mode="claude")
-        write_secret_file(sb.xdg_config / "omarchy" / "defaults" / "agent", "claude\n")
+        install_agent_spy(accounts_bin, "codex", codex_log, mode="codex")
         photo = make_synthetic_png(sb.root / "shot.png")
 
+        shared_overrides = {
+            "CLAUDE_CONFIG_DIR": "/tmp/claude-acct",
+            "OMARCHY_AGENT_CLAUDE_HOME": "",
+            "CODEX_HOME": "/tmp/codex-acct",
+            "OMARCHY_AGENT_CODEX_HOME": "",
+            "GROK_HOME": "/tmp/grok-acct",
+            "UNTRUSTED_NOISE": "drop_me",
+        }
+
+        # 1. Active agent = claude
+        write_secret_file(sb.xdg_config / "omarchy" / "defaults" / "agent", "claude\n")
         proc = sb.run(
             ["ai", "edit", str(photo), "--provider", "omarchy", "--prompt", "Crisp editorial"],
-            env_overrides={
-                "OMARCHY_AGENT_CLAUDE_HOME": "",
-                "CODEX_HOME": "/tmp/codex-acct",
-                "GROK_HOME": "/tmp/grok-acct",
-                "UNTRUSTED_NOISE": "drop_me",
-            },
+            env_overrides=shared_overrides,
         )
-        assert proc.returncode == 0, f"omastudio ai edit failed: {proc.stderr}"
+        assert proc.returncode == 0, f"omastudio ai edit (claude) failed: {proc.stderr}"
         payload = json.loads([ln for ln in proc.stdout.splitlines() if ln.strip()][-1])
         assert payload["success"] is True, f"ai edit envelope error: {payload}"
 
@@ -483,16 +490,39 @@ def t3_07_launcher_multi_account_passthrough_to_real_engine_agent() -> None:
         assert "OMARCHY_AGENT_CLAUDE_HOME" in cenv and cenv["OMARCHY_AGENT_CLAUDE_HOME"] == "", (
             "Empty-string OMARCHY_AGENT_CLAUDE_HOME='' pin did not survive omastudio -> engine -> claude!"
         )
-        assert cenv.get("CODEX_HOME") == "/tmp/codex-acct", (
-            f"CODEX_HOME mismatch in agent child env: {cenv.get('CODEX_HOME')!r}"
-        )
-        assert cenv.get("GROK_HOME") == "/tmp/grok-acct", (
-            f"GROK_HOME mismatch in agent child env: {cenv.get('GROK_HOME')!r}"
+        assert cenv.get("CLAUDE_CONFIG_DIR") == "/tmp/claude-acct", (
+            f"CLAUDE_CONFIG_DIR mismatch in claude child env: {cenv.get('CLAUDE_CONFIG_DIR')!r}"
         )
         assert cenv.get("XDG_STATE_HOME") == str(sb.xdg_state), (
-            f"XDG_STATE_HOME mismatch in agent child env: {cenv.get('XDG_STATE_HOME')!r}"
+            f"XDG_STATE_HOME mismatch in claude child env: {cenv.get('XDG_STATE_HOME')!r}"
         )
-        assert "UNTRUSTED_NOISE" not in cenv, "UNTRUSTED_NOISE leaked into agent child env!"
+        for forbidden in ("CODEX_HOME", "OMARCHY_AGENT_CODEX_HOME", "GROK_HOME", "UNTRUSTED_NOISE"):
+            assert forbidden not in cenv, f"{forbidden} leaked into claude child env!"
+
+        # 2. Active agent = codex
+        write_secret_file(sb.xdg_config / "omarchy" / "defaults" / "agent", "codex\n")
+        proc_codex = sb.run(
+            ["ai", "edit", str(photo), "--provider", "omarchy", "--prompt", "Warm filmic"],
+            env_overrides=shared_overrides,
+        )
+        assert proc_codex.returncode == 0, f"omastudio ai edit (codex) failed: {proc_codex.stderr}"
+        payload_codex = json.loads([ln for ln in proc_codex.stdout.splitlines() if ln.strip()][-1])
+        assert payload_codex["success"] is True, f"ai edit codex envelope error: {payload_codex}"
+
+        codex_calls = read_jsonl(codex_log)
+        assert len(codex_calls) == 1, f"Expected 1 codex spy call, got {len(codex_calls)}"
+        codex_env = codex_calls[0]["env"]
+        assert "OMARCHY_AGENT_CODEX_HOME" in codex_env and codex_env["OMARCHY_AGENT_CODEX_HOME"] == "", (
+            "Empty-string OMARCHY_AGENT_CODEX_HOME='' pin did not survive omastudio -> engine -> codex!"
+        )
+        assert codex_env.get("CODEX_HOME") == "/tmp/codex-acct", (
+            f"CODEX_HOME mismatch in codex child env: {codex_env.get('CODEX_HOME')!r}"
+        )
+        assert codex_env.get("XDG_STATE_HOME") == str(sb.xdg_state), (
+            f"XDG_STATE_HOME mismatch in codex child env: {codex_env.get('XDG_STATE_HOME')!r}"
+        )
+        for forbidden in ("CLAUDE_CONFIG_DIR", "OMARCHY_AGENT_CLAUDE_HOME", "GROK_HOME", "UNTRUSTED_NOISE"):
+            assert forbidden not in codex_env, f"{forbidden} leaked into codex child env!"
 
 
 @e2e_test(

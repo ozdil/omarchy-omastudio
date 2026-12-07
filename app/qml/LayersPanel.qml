@@ -179,7 +179,7 @@ Rectangle {
         if (root.enginePath === "" || root.activePhotoPath === "" || aiProc.running) return;
         root.aiKind = kind;
         aiProc.targetPhotoPath = root.activePhotoPath;
-        aiProc.command = [root.enginePath, "ai-mask", root.activePhotoPath, "--kind", kind];
+        aiProc.command = [root.enginePath, "ai-mask", "--kind", kind, "--", root.activePhotoPath];
         aiProc.running = true;
     }
 

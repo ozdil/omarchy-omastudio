@@ -67,7 +67,7 @@ fn find_program_in(program: &str, path_env: Option<&OsStr>, home: Option<&Path>)
         dirs.push(h.join(".local/share/omarchy/agent-accounts/bin"));
     }
     if let Some(p) = path_env {
-        dirs.extend(std::env::split_paths(p));
+        dirs.extend(std::env::split_paths(p).filter(|d| d.is_absolute()));
     }
     if let Some(h) = home_abs {
         dirs.push(h.join(".local/bin"));
@@ -119,13 +119,15 @@ pub(crate) fn unavailable_error() -> String {
     unavailable_error_in(&OmarchyDirs::from_env())
 }
 
-/// Claude Code sees only its Read tool, may read only the photo, and loads none of
-/// the user's settings, permission rules, hooks or MCP servers: an instruction hidden
-/// in the photo cannot make it read other files or run anything.
+/// Claude Code sees only its Read tool, may read only the photo, disables session
+/// persistence, and loads none of the user's settings, permission rules, hooks or MCP
+/// servers: an instruction hidden in the photo cannot make it read other files, persist
+/// prompt history, or run anything.
 const CLAUDE_ARGS: &[&str] = &[
     "-p",
     "--output-format",
     "json",
+    "--no-session-persistence",
     "--tools",
     "Read",
     "--allowedTools",
@@ -139,14 +141,25 @@ const CLAUDE_ARGS: &[&str] = &[
     "4",
 ];
 
-/// Environment variables forwarded to headless AI agents (`claude`, `codex`) so keychain,
-/// API key auth, XDG paths, custom CAs, and proxies work without exposing loader variables.
-const AGENT_PASSTHROUGH_ENV: &[&str] = &[
-    "ANTHROPIC_API_KEY",
-    "OPENAI_API_KEY",
-    "OPENROUTER_API_KEY",
-    "GEMINI_API_KEY",
-    "DBUS_SESSION_BUS_ADDRESS",
+/// Codex runs read-only with user MCP servers disabled (`-c mcp_servers={}`) so an
+/// instruction hidden in the photo cannot invoke external MCP tools.
+const CODEX_ARGS: &[&str] = &[
+    "exec",
+    "--skip-git-repo-check",
+    "--sandbox",
+    "read-only",
+    "-c",
+    "mcp_servers={}",
+    "--image",
+    "photo.jpg",
+    "--output-last-message",
+    "answer.txt",
+];
+
+/// Common environment variables forwarded to headless AI agents (`claude`, `codex`)
+/// for XDG paths, custom CAs, and proxies. Excludes D-Bus (`DBUS_SESSION_BUS_ADDRESS`),
+/// loader variables, and all provider-specific credentials or account homes.
+const AGENT_COMMON_ENV: &[&str] = &[
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
     "XDG_CACHE_HOME",
@@ -160,12 +173,20 @@ const AGENT_PASSTHROUGH_ENV: &[&str] = &[
     "http_proxy",
     "https_proxy",
     "no_proxy",
+];
+
+/// Provider-specific credentials and account homes forwarded ONLY to headless `claude`.
+const CLAUDE_EXTRA_ENV: &[&str] = &[
+    "ANTHROPIC_API_KEY",
     "CLAUDE_CONFIG_DIR",
-    "CODEX_HOME",
-    "GROK_HOME",
     "OMARCHY_AGENT_CLAUDE_HOME",
+];
+
+/// Provider-specific credentials and account homes forwarded ONLY to headless `codex`.
+const CODEX_EXTRA_ENV: &[&str] = &[
+    "OPENAI_API_KEY",
+    "CODEX_HOME",
     "OMARCHY_AGENT_CODEX_HOME",
-    "OMARCHY_AGENT_GROK_HOME",
 ];
 
 /// Omarchy multi-account pins use set-even-if-empty semantics (`[[ -v VAR ]]`):
@@ -173,14 +194,21 @@ const AGENT_PASSTHROUGH_ENV: &[&str] = &[
 const AGENT_EMPTY_SIGNIFICANT_ENV: &[&str] = &[
     "OMARCHY_AGENT_CLAUDE_HOME",
     "OMARCHY_AGENT_CODEX_HOME",
-    "OMARCHY_AGENT_GROK_HOME",
 ];
 
-fn apply_agent_env_from<F>(cmd: &mut std::process::Command, mut get_env: F)
+fn agent_extra_env(agent: &str) -> &'static [&'static str] {
+    match agent {
+        "claude" => CLAUDE_EXTRA_ENV,
+        "codex" => CODEX_EXTRA_ENV,
+        _ => &[],
+    }
+}
+
+fn apply_agent_env_for_from<F>(agent: &str, cmd: &mut std::process::Command, mut get_env: F)
 where
     F: FnMut(&str) -> Option<OsString>,
 {
-    for &key in AGENT_PASSTHROUGH_ENV {
+    for &key in AGENT_COMMON_ENV.iter().chain(agent_extra_env(agent).iter()) {
         if let Some(val) = get_env(key)
             && (!val.is_empty() || AGENT_EMPTY_SIGNIFICANT_ENV.contains(&key))
         {
@@ -189,8 +217,8 @@ where
     }
 }
 
-fn apply_agent_env(cmd: &mut std::process::Command) {
-    apply_agent_env_from(cmd, |k| std::env::var_os(k));
+fn apply_agent_env_for(agent: &str, cmd: &mut std::process::Command) {
+    apply_agent_env_for_from(agent, cmd, |k| std::env::var_os(k));
 }
 
 fn ask_json_in(
@@ -242,26 +270,14 @@ fn run(
          Answer with only a JSON object that matches this JSON schema, without code fences or other text:\n{schema}"
     );
     let mut cmd = secure_command(&program.to_string_lossy());
-    apply_agent_env(&mut cmd);
+    apply_agent_env_for(agent, &mut cmd);
     cmd.current_dir(dir);
     match agent {
         "claude" => {
-            cmd.args(CLAUDE_ARGS).arg("--")
-            .arg(&prompt);
+            cmd.args(CLAUDE_ARGS).arg("--").arg(&prompt);
         }
         _ => {
-            cmd.args([
-                "exec",
-                "--skip-git-repo-check",
-                "--sandbox",
-                "read-only",
-                "--image",
-                "photo.jpg",
-                "--output-last-message",
-                "answer.txt",
-                "--",
-            ])
-            .arg(&prompt);
+            cmd.args(CODEX_ARGS).arg("--").arg(&prompt);
         }
     }
     let (code, out, err) = run_bounded_command_with_stdin(cmd, TIMEOUT, None)
@@ -361,7 +377,17 @@ mod tests {
         // No user, project or local settings: their allow rules, hooks and MCP servers
         assert_eq!(value_of("--setting-sources"), Some(""));
         assert!(CLAUDE_ARGS.contains(&"--strict-mcp-config"));
+        assert!(CLAUDE_ARGS.contains(&"--no-session-persistence"));
         assert!(!CLAUDE_ARGS.iter().any(|a| a.contains("bypassPermissions")));
+    }
+
+    #[test]
+    fn o05_codex_is_read_only_with_mcp_disabled() {
+        assert_eq!(CODEX_ARGS.first(), Some(&"exec"));
+        assert!(CODEX_ARGS.windows(2).any(|w| w == ["--sandbox", "read-only"]));
+        assert!(CODEX_ARGS.windows(2).any(|w| w == ["-c", "mcp_servers={}"]));
+        assert!(CODEX_ARGS.windows(2).any(|w| w == ["--image", "photo.jpg"]));
+        assert!(CODEX_ARGS.windows(2).any(|w| w == ["--output-last-message", "answer.txt"]));
     }
 
     #[test]
@@ -454,66 +480,112 @@ mod tests {
     }
 
     #[test]
-    fn agent_env_preserves_empty_string_account_pins() {
+    fn agent_env_isolates_per_agent_and_preserves_empty_string_account_pins() {
         use std::collections::HashMap;
 
         let mut env_map: HashMap<&str, OsString> = HashMap::new();
-        env_map.insert("OMARCHY_AGENT_CLAUDE_HOME", OsString::from(""));
-        env_map.insert("OMARCHY_AGENT_CODEX_HOME", OsString::from("/tmp/codex-work"));
-        // OMARCHY_AGENT_GROK_HOME intentionally unset
+        env_map.insert("ANTHROPIC_API_KEY", OsString::from("sk-ant-test"));
+        env_map.insert("OPENAI_API_KEY", OsString::from("sk-oai-test"));
+        env_map.insert("OPENROUTER_API_KEY", OsString::from("sk-or-test"));
+        env_map.insert("GEMINI_API_KEY", OsString::from("sk-gem-test"));
+        env_map.insert("DBUS_SESSION_BUS_ADDRESS", OsString::from("unix:path=/run/user/1000/bus"));
         env_map.insert("XDG_STATE_HOME", OsString::from("/tmp/state"));
-        env_map.insert("GROK_HOME", OsString::from("/tmp/grok"));
         env_map.insert("CLAUDE_CONFIG_DIR", OsString::from("/tmp/claude"));
         env_map.insert("CODEX_HOME", OsString::from("/tmp/codex"));
-        env_map.insert("ANTHROPIC_API_KEY", OsString::from(""));
+        env_map.insert("GROK_HOME", OsString::from("/tmp/grok"));
+        env_map.insert("OMARCHY_AGENT_CLAUDE_HOME", OsString::from(""));
+        env_map.insert("OMARCHY_AGENT_CODEX_HOME", OsString::from(""));
+        env_map.insert("OMARCHY_AGENT_GROK_HOME", OsString::from(""));
         env_map.insert("HTTP_PROXY", OsString::from(""));
 
-        let mut cmd = std::process::Command::new("/bin/true");
-        cmd.env_clear();
-        apply_agent_env_from(&mut cmd, |k| env_map.get(k).cloned());
+        let collect_env = |agent: &str, map: &HashMap<&str, OsString>| -> HashMap<OsString, Option<OsString>> {
+            let mut cmd = std::process::Command::new("/bin/true");
+            cmd.env_clear();
+            apply_agent_env_for_from(agent, &mut cmd, |k| map.get(k).cloned());
+            cmd.get_envs()
+                .map(|(k, v)| (k.to_os_string(), v.map(OsStr::to_os_string)))
+                .collect()
+        };
 
-        let applied: HashMap<OsString, Option<OsString>> = cmd
-            .get_envs()
-            .map(|(k, v)| (k.to_os_string(), v.map(OsStr::to_os_string)))
-            .collect();
+        // 1. claude gets ONLY common + claude vars
+        let claude = collect_env("claude", &env_map);
+        assert_eq!(claude.get(OsStr::new("OMARCHY_AGENT_CLAUDE_HOME")), Some(&Some(OsString::from(""))));
+        assert_eq!(claude.get(OsStr::new("CLAUDE_CONFIG_DIR")), Some(&Some(OsString::from("/tmp/claude"))));
+        assert_eq!(claude.get(OsStr::new("ANTHROPIC_API_KEY")), Some(&Some(OsString::from("sk-ant-test"))));
+        assert_eq!(claude.get(OsStr::new("XDG_STATE_HOME")), Some(&Some(OsString::from("/tmp/state"))));
+        for forbidden in [
+            "OPENAI_API_KEY",
+            "OPENROUTER_API_KEY",
+            "GEMINI_API_KEY",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "CODEX_HOME",
+            "OMARCHY_AGENT_CODEX_HOME",
+            "GROK_HOME",
+            "OMARCHY_AGENT_GROK_HOME",
+            "HTTP_PROXY",
+        ] {
+            assert!(!claude.contains_key(OsStr::new(forbidden)), "claude must not inherit {forbidden}");
+        }
 
-        assert_eq!(
-            applied.get(OsStr::new("OMARCHY_AGENT_CLAUDE_HOME")),
-            Some(&Some(OsString::from(""))),
-            "empty OMARCHY_AGENT_CLAUDE_HOME must be preserved as set-but-empty"
-        );
-        assert_eq!(
-            applied.get(OsStr::new("OMARCHY_AGENT_CODEX_HOME")),
-            Some(&Some(OsString::from("/tmp/codex-work")))
-        );
-        assert!(
-            !applied.contains_key(OsStr::new("OMARCHY_AGENT_GROK_HOME")),
-            "unset pin must remain unset"
-        );
-        assert_eq!(
-            applied.get(OsStr::new("XDG_STATE_HOME")),
-            Some(&Some(OsString::from("/tmp/state")))
-        );
-        assert_eq!(
-            applied.get(OsStr::new("GROK_HOME")),
-            Some(&Some(OsString::from("/tmp/grok")))
-        );
-        assert_eq!(
-            applied.get(OsStr::new("CLAUDE_CONFIG_DIR")),
-            Some(&Some(OsString::from("/tmp/claude")))
-        );
-        assert_eq!(
-            applied.get(OsStr::new("CODEX_HOME")),
-            Some(&Some(OsString::from("/tmp/codex")))
-        );
-        assert!(
-            !applied.contains_key(OsStr::new("ANTHROPIC_API_KEY")),
-            "empty non-pin env vars must remain skipped"
-        );
-        assert!(
-            !applied.contains_key(OsStr::new("HTTP_PROXY")),
-            "empty non-pin env vars must remain skipped"
-        );
+        // 2. codex gets ONLY common + codex vars
+        let codex = collect_env("codex", &env_map);
+        assert_eq!(codex.get(OsStr::new("OMARCHY_AGENT_CODEX_HOME")), Some(&Some(OsString::from(""))));
+        assert_eq!(codex.get(OsStr::new("CODEX_HOME")), Some(&Some(OsString::from("/tmp/codex"))));
+        assert_eq!(codex.get(OsStr::new("OPENAI_API_KEY")), Some(&Some(OsString::from("sk-oai-test"))));
+        assert_eq!(codex.get(OsStr::new("XDG_STATE_HOME")), Some(&Some(OsString::from("/tmp/state"))));
+        for forbidden in [
+            "ANTHROPIC_API_KEY",
+            "OPENROUTER_API_KEY",
+            "GEMINI_API_KEY",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "CLAUDE_CONFIG_DIR",
+            "OMARCHY_AGENT_CLAUDE_HOME",
+            "GROK_HOME",
+            "OMARCHY_AGENT_GROK_HOME",
+            "HTTP_PROXY",
+        ] {
+            assert!(!codex.contains_key(OsStr::new(forbidden)), "codex must not inherit {forbidden}");
+        }
+
+        // 3. Unknown agent gets ONLY non-empty common vars
+        let unknown = collect_env("unknown", &env_map);
+        assert_eq!(unknown.len(), 1);
+        assert_eq!(unknown.get(OsStr::new("XDG_STATE_HOME")), Some(&Some(OsString::from("/tmp/state"))));
+
+        // 4. Empty non-pin API keys remain skipped
+        let mut empty_keys = HashMap::new();
+        empty_keys.insert("ANTHROPIC_API_KEY", OsString::from(""));
+        empty_keys.insert("OPENAI_API_KEY", OsString::from(""));
+        assert!(!collect_env("claude", &empty_keys).contains_key(OsStr::new("ANTHROPIC_API_KEY")));
+        assert!(!collect_env("codex", &empty_keys).contains_key(OsStr::new("OPENAI_API_KEY")));
+    }
+
+    #[test]
+    fn d08_find_program_ignores_empty_and_relative_path_entries() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TestDir::new("rel_path");
+        let rel_bin = tmp.path().join("rel_bin");
+        let abs_bin = tmp.path().join("abs_bin");
+        let rel_stub = tmp.write("rel_bin/claude", b"#!/bin/sh\n");
+        let abs_stub = tmp.write("abs_bin/claude", b"#!/bin/sh\n");
+        std::fs::set_permissions(&rel_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&abs_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let cwd = std::env::current_dir().unwrap();
+        let depth = cwd.components().count().saturating_sub(1);
+        let mut rel = PathBuf::new();
+        for _ in 0..depth {
+            rel.push("..");
+        }
+        rel.push(rel_bin.strip_prefix("/").unwrap());
+        assert!(!rel.is_absolute());
+        assert!(is_executable_file(&rel.join("claude")));
+
+        assert_eq!(find_program_in("claude", Some(rel.as_os_str()), None), None);
+        assert_eq!(find_program_in("claude", Some(OsStr::new("")), None), None);
+        let joined = std::env::join_paths([Path::new(""), Path::new("."), &rel, &abs_bin]).unwrap();
+        assert_eq!(find_program_in("claude", Some(&joined), None), Some(abs_stub));
     }
 
     #[test]

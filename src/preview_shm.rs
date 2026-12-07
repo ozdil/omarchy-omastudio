@@ -834,6 +834,14 @@ pub fn parse_provider_id(id: &str) -> Option<(SlotKind, usize, u64)> {
     Some((kind, slot, generation))
 }
 
+/// Allocates a zero-initialized ancillary control buffer aligned to `align_of::<libc::cmsghdr>()`
+/// with at least `cmsg_space` bytes of storage (avoiding alignment UB on `CMSG_FIRSTHDR`/`CMSG_NXTHDR`).
+#[allow(dead_code)]
+fn alloc_cmsg_buf(cmsg_space: usize) -> Vec<std::mem::MaybeUninit<libc::cmsghdr>> {
+    let units = cmsg_space.div_ceil(std::mem::size_of::<libc::cmsghdr>());
+    vec![std::mem::MaybeUninit::zeroed(); units]
+}
+
 #[allow(dead_code)]
 fn send_fds(sock_fd: RawFd, payload: &[u8], fds: &[RawFd]) -> io::Result<()> {
     let mut iov = libc::iovec {
@@ -843,14 +851,14 @@ fn send_fds(sock_fd: RawFd, payload: &[u8], fds: &[RawFd]) -> io::Result<()> {
     let fd_bytes = std::mem::size_of_val(fds);
     // SAFETY: `CMSG_SPACE` is a pure size calculation for `fd_bytes` of ancillary data.
     let cmsg_space = unsafe { libc::CMSG_SPACE(fd_bytes as u32) as usize };
-    let mut cmsg_buf = vec![0u8; cmsg_space];
+    let mut cmsg_buf = alloc_cmsg_buf(cmsg_space);
 
     // SAFETY: zero-initializing `msghdr` before populating all fields is standard POSIX usage.
     let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
     msg.msg_iov = &mut iov;
     msg.msg_iovlen = 1;
     msg.msg_control = cmsg_buf.as_mut_ptr().cast();
-    msg.msg_controllen = cmsg_buf.len() as _;
+    msg.msg_controllen = cmsg_space as _;
 
     // SAFETY: `msg.msg_control` has `CMSG_SPACE(fd_bytes)` bytes, sufficient for one `SCM_RIGHTS` header.
     let cmsg = unsafe { libc::CMSG_FIRSTHDR(&msg) };
@@ -892,14 +900,14 @@ fn recv_fds(sock_fd: RawFd) -> io::Result<Option<(Vec<u8>, Vec<OwnedFd>)>> {
     let max_fd_bytes = TOTAL_SLOTS * std::mem::size_of::<RawFd>();
     // SAFETY: `CMSG_SPACE` is a pure size calculation for `max_fd_bytes`.
     let cmsg_space = unsafe { libc::CMSG_SPACE(max_fd_bytes as u32) as usize };
-    let mut cmsg_buf = vec![0u8; cmsg_space];
+    let mut cmsg_buf = alloc_cmsg_buf(cmsg_space);
 
     // SAFETY: zero-initializing `msghdr` before populating I/O and control buffers.
     let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
     msg.msg_iov = &mut iov;
     msg.msg_iovlen = 1;
     msg.msg_control = cmsg_buf.as_mut_ptr().cast();
-    msg.msg_controllen = cmsg_buf.len() as _;
+    msg.msg_controllen = cmsg_space as _;
 
     let n = loop {
         // SAFETY: `sock_fd` is an open Unix socket and `msg` points to valid buffers;
@@ -1372,5 +1380,63 @@ mod tests {
         assert!(!dmabuf_enabled_for_env(None, Some("gles"), None, None));
         assert!(dmabuf_enabled_for_env(None, Some("VULKAN"), None, None));
         assert!(dmabuf_enabled_for_env(None, Some("   "), None, None));
+    }
+
+    #[test]
+    fn o01_cmsg_buf_is_aligned_and_passes_multiple_fds_under_debug_assertions() {
+        let align = std::mem::align_of::<libc::cmsghdr>();
+        for fd_count in [0usize, 1, 2, 3, TOTAL_SLOTS] {
+            let fd_bytes = fd_count * std::mem::size_of::<RawFd>();
+            // SAFETY: pure size calculation.
+            let cmsg_space = unsafe { libc::CMSG_SPACE(fd_bytes as u32) as usize };
+            let buf = alloc_cmsg_buf(cmsg_space);
+            assert_eq!(
+                buf.as_ptr().cast::<u8>().align_offset(align),
+                0,
+                "cmsg buffer for {fd_count} fds must be aligned to {align}"
+            );
+            assert!(
+                std::mem::size_of_val(buf.as_slice()) >= cmsg_space,
+                "cmsg buffer byte capacity must cover CMSG_SPACE"
+            );
+        }
+
+        // Live SCM_RIGHTS round-trip with 1 FD and 3 FDs over a Unix socketpair
+        let (parent, child) = create_preview_socketpair().expect("socketpair");
+        for count in [1usize, 3] {
+            let owned: Vec<OwnedFd> = (0..count)
+                .map(|i| {
+                    // SAFETY: eventfd creates a valid standalone Linux descriptor.
+                    let fd = unsafe { libc::eventfd((i + 1) as u32, libc::EFD_CLOEXEC) };
+                    assert!(fd >= 0);
+                    // SAFETY: fd is a freshly created valid descriptor.
+                    unsafe { OwnedFd::from_raw_fd(fd) }
+                })
+                .collect();
+            let raw_fds: Vec<RawFd> = owned.iter().map(AsRawFd::as_raw_fd).collect();
+            let payload = format!("fds:{count}").into_bytes();
+
+            send_fds(child.as_raw_fd(), &payload, &raw_fds).expect("send_fds");
+            let (got_payload, got_fds) = recv_fds(parent.as_raw_fd())
+                .expect("recv_fds")
+                .expect("non-empty message");
+            assert_eq!(got_payload, payload);
+            assert_eq!(got_fds.len(), count);
+            for fd in &got_fds {
+                assert!(fd.as_raw_fd() >= 0);
+                // Verify each received eventfd is live and readable
+                let mut val: u64 = 0;
+                // SAFETY: valid open eventfd and 8-byte buffer.
+                let rc = unsafe {
+                    libc::read(
+                        fd.as_raw_fd(),
+                        (&mut val as *mut u64).cast::<libc::c_void>(),
+                        std::mem::size_of::<u64>(),
+                    )
+                };
+                assert_eq!(rc, 8);
+                assert!(val >= 1);
+            }
+        }
     }
 }

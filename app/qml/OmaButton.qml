@@ -105,7 +105,7 @@ Rectangle {
         onClicked: root.clicked()
         ToolTip.visible: containsMouse && (root.tip !== "" || !root.labelShown)
         ToolTip.delay: 500
-        ToolTip.text: root.tip !== "" ? root.tip : root.text
+        ToolTip.text: Theme.safeToolTip(root.tip !== "" ? root.tip : root.text)
     }
     KeyFocus {
         id: keyFocus

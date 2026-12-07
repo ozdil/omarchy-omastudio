@@ -2,7 +2,9 @@
 
 #include <cstdint>
 
+#include <QtCore/QByteArray>
 #include <QtCore/QString>
+#include <QtCore/QVariant>
 #include <QtQml/QQmlApplicationEngine>
 
 /// Bitmask flags returned by `probe_vulkan_rhi_capabilities()`.
@@ -41,3 +43,7 @@ void configure_window_and_show(
 /// Reads the system clipboard (Wayland or X11 via Qt) if its UTF-8 byte length does not
 /// exceed `max_bytes`. Sets `exceeded` to true and returns an empty string when larger.
 QString clipboard_text_bounded(int max_bytes, bool &exceeded);
+
+/// Encodes a `QQuickItemGrabResult*` (or `QImage`) QVariant as PNG bytes in memory.
+/// Returns an empty `QByteArray` if null, wrong type, or encoding fails.
+QByteArray encode_grab_result_png(const QVariant &grab_or_image);

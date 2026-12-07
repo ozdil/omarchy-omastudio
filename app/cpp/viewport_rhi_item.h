@@ -3,6 +3,13 @@
 #include <QtQuick/QQuickRhiItem>
 #include <QtQml/qqmlregistration.h>
 
+#include <memory>
+
+namespace omastudio_rhi {
+template <typename Item>
+class ResultRelay;
+} // namespace omastudio_rhi
+
 class OmaRhiViewport : public QQuickRhiItem {
     Q_OBJECT
     QML_ELEMENT
@@ -14,7 +21,7 @@ class OmaRhiViewport : public QQuickRhiItem {
 
 public:
     explicit OmaRhiViewport(QQuickItem *parent = nullptr);
-    ~OmaRhiViewport() override = default;
+    ~OmaRhiViewport() override;
 
     QQuickRhiItemRenderer *createRenderer() override;
 
@@ -27,7 +34,7 @@ public:
     Q_INVOKABLE void presentFrame(qint64 generation, int width, int height, int colorSpace);
     Q_INVOKABLE void clearFrame();
 
-    void reportImportResult(bool ok, int width, int height, int colorSpace);
+    void reportImportResult(qint64 generation, bool ok, int width, int height, int colorSpace);
     qint64 requestedGeneration() const noexcept { return m_requestedGen; }
 
 signals:
@@ -35,7 +42,11 @@ signals:
     void frameMetricsChanged();
     void dmaBufFailed();
 
+protected:
+    void releaseResources() override;
+
 private:
+    std::shared_ptr<omastudio_rhi::ResultRelay<OmaRhiViewport>> m_relay;
     bool m_dmaBufActive = false;
     qint64 m_requestedGen = 0;
     int m_frameWidth = 0;

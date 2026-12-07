@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use omastudio_engine::{fuji, ptp, recipe::Recipe, security};
 use serde::Serialize;
 
-use super::{ResponseWrapper, print_json};
+use super::{ResponseWrapper, check_max_positionals, parse_args, parse_no_args, print_json};
 
 #[derive(Serialize)]
 pub struct FujiRecipeResult {
@@ -21,46 +21,195 @@ impl FujiRecipeResult {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FujiRecipeCommand {
+    List,
+    Save {
+        path: String,
+        label: Option<String>,
+        device: Option<String>,
+    },
+    Export {
+        src: String,
+        out: String,
+        label: Option<String>,
+        device: Option<String>,
+    },
+    Read {
+        path: String,
+        label: Option<String>,
+        device: Option<String>,
+    },
+}
+
+pub(crate) fn parse_recipe_command(args: &[String]) -> Result<FujiRecipeCommand, String> {
+    match args.first().map(String::as_str) {
+        None => Err(
+            "Usage: fuji-recipe <raf|jpg|fp1|txt> | list | save <file> | export <file> <out.fp1>"
+                .to_string(),
+        ),
+        Some("list") => {
+            parse_no_args(&args[1..])?;
+            Ok(FujiRecipeCommand::List)
+        }
+        Some("save") => {
+            let parsed = parse_args(&args[1..], &["--label", "--device"], &[])?;
+            check_max_positionals(&parsed.positionals, 1)?;
+            let path = parsed
+                .positionals
+                .first()
+                .cloned()
+                .ok_or("Missing recipe source file")?;
+            Ok(FujiRecipeCommand::Save {
+                path,
+                label: parsed.value("--label").map(str::to_string),
+                device: parsed.value("--device").map(str::to_string),
+            })
+        }
+        Some("export") => {
+            let parsed = parse_args(&args[1..], &["--label", "--device"], &[])?;
+            if parsed.positionals.len() != 2 {
+                return Err(
+                    "Usage: fuji-recipe export <file> <out.fp1> [--label L] [--device D]"
+                        .to_string(),
+                );
+            }
+            Ok(FujiRecipeCommand::Export {
+                src: parsed.positionals[0].clone(),
+                out: parsed.positionals[1].clone(),
+                label: parsed.value("--label").map(str::to_string),
+                device: parsed.value("--device").map(str::to_string),
+            })
+        }
+        Some(_) => {
+            let parsed = parse_args(args, &["--label", "--device"], &[])?;
+            check_max_positionals(&parsed.positionals, 1)?;
+            let path = parsed.positionals.first().cloned().ok_or(
+                "Usage: fuji-recipe <raf|jpg|fp1|txt> | list | save <file> | export <file> <out.fp1>",
+            )?;
+            Ok(FujiRecipeCommand::Read {
+                path,
+                label: parsed.value("--label").map(str::to_string),
+                device: parsed.value("--device").map(str::to_string),
+            })
+        }
+    }
+}
+
+fn import_profile(
+    path: &str,
+    label: Option<String>,
+    device: Option<String>,
+) -> Result<fuji::fp1::Profile, String> {
+    let mut profile = fuji::library::import(Path::new(path))?;
+    if let Some(label) = label {
+        profile.label = label;
+    }
+    if let Some(device) = device {
+        profile.device = device;
+    }
+    Ok(profile)
+}
+
 /// `fuji-recipe <file>`, `fuji-recipe list`, `fuji-recipe save <file> [--label L]`,
 /// `fuji-recipe export <file> <out.fp1> [--label L] [--device D]`.
 pub fn run_recipe(args: &[String]) {
-    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    let import = |path: &str| -> Result<fuji::fp1::Profile, String> {
-        let mut profile = fuji::library::import(Path::new(path))?;
-        if let Some(label) = flag("--label") {
-            profile.label = label;
-        }
-        if let Some(device) = flag("--device") {
-            profile.device = device;
-        }
-        Ok(profile)
-    };
-    let result: Result<serde_json::Value, String> = match args.first().map(String::as_str) {
-        None => Err("Usage: fuji-recipe <raf|jpg|fp1|txt> | list | save <file> | export <file> <out.fp1>".to_string()),
-        Some("list") => serde_json::to_value(
-            fuji::library::list()
-                .into_iter()
-                .map(|e| serde_json::json!({ "path": e.path, "recipe": FujiRecipeResult::new(e.profile) }))
-                .collect::<Vec<_>>(),
-        )
-        .map_err(|e| e.to_string()),
-        Some("save") => match args.get(1) {
-            Some(src) => import(src)
+    let result: Result<serde_json::Value, String> =
+        parse_recipe_command(args).and_then(|cmd| match cmd {
+            FujiRecipeCommand::List => serde_json::to_value(
+                fuji::library::list()
+                    .into_iter()
+                    .map(|e| serde_json::json!({ "path": e.path, "recipe": FujiRecipeResult::new(e.profile) }))
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(|e| e.to_string()),
+            FujiRecipeCommand::Save { path, label, device } => import_profile(&path, label, device)
                 .and_then(|p| fuji::library::save(&p))
-                .map(|path| serde_json::json!({ "path": path })),
-            None => Err("Missing recipe source file".to_string()),
-        },
-        Some("export") => match (args.get(1), args.get(2)) {
-            (Some(src), Some(out)) => import(src)
-                .and_then(|p| fuji::library::export(&p, Path::new(out)))
+                .map(|saved| serde_json::json!({ "path": saved })),
+            FujiRecipeCommand::Export {
+                src,
+                out,
+                label,
+                device,
+            } => import_profile(&src, label, device)
+                .and_then(|p| fuji::library::export(&p, Path::new(&out)))
                 .map(|_| serde_json::json!({ "path": out })),
-            _ => Err("Usage: fuji-recipe export <file> <out.fp1> [--label L] [--device D]".to_string()),
-        },
-        Some(path) => import(path).and_then(|p| serde_json::to_value(FujiRecipeResult::new(p)).map_err(|e| e.to_string())),
-    };
+            FujiRecipeCommand::Read { path, label, device } => import_profile(&path, label, device)
+                .and_then(|p| serde_json::to_value(FujiRecipeResult::new(p)).map_err(|e| e.to_string())),
+        });
     match result {
         Ok(v) => print_json(&ResponseWrapper::ok(v)),
         Err(e) => print_json::<()>(&ResponseWrapper::err(e)),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FujiCameraCommand {
+    List,
+    Info,
+    Presets,
+    Convert {
+        raf_path: String,
+        recipe: Option<String>,
+        out: Option<String>,
+    },
+    WritePreset {
+        slot: u8,
+        src: String,
+        label: Option<String>,
+    },
+}
+
+pub(crate) fn parse_camera_command(args: &[String]) -> Result<FujiCameraCommand, String> {
+    match args.first().map(String::as_str) {
+        None => Ok(FujiCameraCommand::Info),
+        Some("list") => {
+            parse_no_args(&args[1..])?;
+            Ok(FujiCameraCommand::List)
+        }
+        Some("info") => {
+            parse_no_args(&args[1..])?;
+            Ok(FujiCameraCommand::Info)
+        }
+        Some("presets") => {
+            parse_no_args(&args[1..])?;
+            Ok(FujiCameraCommand::Presets)
+        }
+        Some("convert") => {
+            let parsed = parse_args(&args[1..], &["--recipe", "--out"], &[])?;
+            check_max_positionals(&parsed.positionals, 1)?;
+            let raf_path = parsed
+                .positionals
+                .first()
+                .cloned()
+                .ok_or("Missing RAF file")?;
+            Ok(FujiCameraCommand::Convert {
+                raf_path,
+                recipe: parsed.value("--recipe").map(str::to_string),
+                out: parsed.value("--out").map(str::to_string),
+            })
+        }
+        Some("write-preset") => {
+            let parsed = parse_args(&args[1..], &["--label"], &[])?;
+            check_max_positionals(&parsed.positionals, 2)?;
+            let slot: u8 = parsed
+                .positionals
+                .first()
+                .and_then(|s| s.strip_prefix(['C', 'c']).unwrap_or(s).parse::<u8>().ok())
+                .filter(|n| (1..=7).contains(n))
+                .ok_or("Slot must be 1-7 (or C1-C7)")?;
+            let src = parsed
+                .positionals
+                .get(1)
+                .cloned()
+                .ok_or("Missing recipe file")?;
+            Ok(FujiCameraCommand::WritePreset {
+                slot,
+                src,
+                label: parsed.value("--label").map(str::to_string),
+            })
+        }
+        Some(other) => Err(format!("Unknown fuji-camera command: {other}")),
     }
 }
 
@@ -68,17 +217,19 @@ pub fn run_recipe(args: &[String]) {
 /// write-preset <slot> <file> [--label L]`: Fujifilm cameras on USB.
 pub fn run_camera(args: &[String]) {
     use fuji::ptp::Camera;
-    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let result: Result<serde_json::Value, String> = (|| {
-        let sub = args.first().map(String::as_str).unwrap_or("info");
-        if sub == "list" {
+        let cmd = parse_camera_command(args)?;
+        if matches!(cmd, FujiCameraCommand::List) {
             let cams = ptp::usb::list_cameras(Some(fuji::ptp::VENDOR_ID)).map_err(|e| e.to_string())?;
             return serde_json::to_value(cams).map_err(|e| e.to_string());
         }
         let mut cam = Camera::connect().map_err(|e| e.to_string())?;
-        let out = match sub {
-            "info" => Ok(serde_json::json!({ "device": cam.info, "raw_conversion": cam.can_convert() })),
-            "presets" => cam.presets().map_err(|e| e.to_string()).map(|presets| {
+        let out = match cmd {
+            FujiCameraCommand::List => unreachable!(),
+            FujiCameraCommand::Info => {
+                Ok(serde_json::json!({ "device": cam.info, "raw_conversion": cam.can_convert() }))
+            }
+            FujiCameraCommand::Presets => cam.presets().map_err(|e| e.to_string()).map(|presets| {
                 presets
                     .into_iter()
                     .map(|p| {
@@ -87,35 +238,32 @@ pub fn run_camera(args: &[String]) {
                     })
                     .collect()
             }),
-            "convert" => {
-                let raf_path = args.get(1).ok_or("Missing RAF file")?;
-                let raf = security::read_secure_file(Path::new(raf_path), 1024 * 1024 * 1024)
+            FujiCameraCommand::Convert {
+                raf_path,
+                recipe,
+                out,
+            } => {
+                let raf = security::read_secure_file(Path::new(&raf_path), 1024 * 1024 * 1024)
                     .map_err(|e| format!("Cannot read {}: {}", raf_path, e))?;
-                let recipe = match flag("--recipe") {
+                let recipe = match recipe {
                     Some(f) => Some(fuji::library::import(Path::new(&f))?.recipe),
                     None => None,
                 };
-                let out_path = flag("--out").unwrap_or_else(|| {
-                    Path::new(raf_path).with_extension("camera.jpg").to_string_lossy().into_owned()
+                let out_path = out.unwrap_or_else(|| {
+                    Path::new(&raf_path).with_extension("camera.jpg").to_string_lossy().into_owned()
                 });
                 let jpeg = cam.convert_raf(&raf, recipe.as_ref()).map_err(|e| e.to_string())?;
                 security::atomic_write_user(Path::new(&out_path), &jpeg)
                     .map_err(|e| format!("Cannot write {}: {}", out_path, e))?;
                 Ok(serde_json::json!({ "path": out_path, "bytes": jpeg.len() }))
             }
-            "write-preset" => {
-                let slot: u8 = args
-                    .get(1)
-                    .and_then(|s| s.trim_start_matches(['C', 'c']).parse().ok())
-                    .ok_or("Slot must be 1-7 (or C1-C7)")?;
-                let src = args.get(2).ok_or("Missing recipe file")?;
-                let profile = fuji::library::import(Path::new(src))?;
-                let name = flag("--label").unwrap_or(profile.label);
+            FujiCameraCommand::WritePreset { slot, src, label } => {
+                let profile = fuji::library::import(Path::new(&src))?;
+                let name = label.unwrap_or(profile.label);
                 cam.write_preset(slot, &name, &profile.recipe)
                     .map_err(|e| e.to_string())
                     .map(|refused| serde_json::json!({ "slot": slot, "name": name, "refused_properties": refused }))
             }
-            other => Err(format!("Unknown fuji-camera command: {}", other)),
         };
         cam.close();
         out
@@ -126,23 +274,26 @@ pub fn run_camera(args: &[String]) {
     }
 }
 
+pub(crate) fn parse_pixel_shift_command(args: &[String]) -> Result<(Vec<PathBuf>, Option<PathBuf>), String> {
+    let parsed = parse_args(args, &["--out"], &[])?;
+    if parsed.positionals.len() < 2 {
+        return Err("Usage: fuji-pixel-shift <raf>... [--out <file.dng>]".to_string());
+    }
+    let out = parsed.value("--out").map(PathBuf::from);
+    Ok((
+        parsed.positionals.into_iter().map(PathBuf::from).collect(),
+        out,
+    ))
+}
+
 pub fn run_pixel_shift(args: &[String]) {
-    let mut paths = Vec::new();
-    let mut out: Option<PathBuf> = None;
-    let mut i = 0;
-    while i < args.len() {
-        if args[i] == "--out" && i + 1 < args.len() {
-            out = Some(PathBuf::from(&args[i + 1]));
-            i += 2;
-        } else {
-            paths.push(PathBuf::from(&args[i]));
-            i += 1;
+    let (paths, out) = match parse_pixel_shift_command(args) {
+        Ok(v) => v,
+        Err(e) => {
+            print_json::<()>(&ResponseWrapper::err(e));
+            return;
         }
-    }
-    if paths.len() < 2 {
-        print_json::<()>(&ResponseWrapper::err("Usage: fuji-pixel-shift <raf>... [--out <file.dng>]"));
-        return;
-    }
+    };
     let out = out.unwrap_or_else(|| {
         let stem = paths[0].file_stem().and_then(|s| s.to_str()).unwrap_or("pixelshift");
         paths[0].with_file_name(format!("{stem}_pixelshift.dng"))
@@ -157,24 +308,51 @@ pub fn run_pixel_shift(args: &[String]) {
     }
 }
 
-pub fn run_compat(args: &[String]) {
-    let paths: Vec<PathBuf> = args.iter().filter(|a| !a.starts_with("--")).map(PathBuf::from).collect();
-    if paths.is_empty() {
-        print_json::<()>(&ResponseWrapper::err("Usage: fuji-compat <raf>... [--full]"));
-        return;
+pub(crate) fn parse_compat_command(args: &[String]) -> Result<(Vec<PathBuf>, bool), String> {
+    let parsed = parse_args(args, &[], &["--full"])?;
+    if parsed.positionals.is_empty() {
+        return Err("Usage: fuji-compat <raf>... [--full]".to_string());
     }
-    let full = args.iter().any(|a| a == "--full");
+    let full = parsed.has("--full");
+    Ok((
+        parsed.positionals.into_iter().map(PathBuf::from).collect(),
+        full,
+    ))
+}
+
+pub fn run_compat(args: &[String]) {
+    let (paths, full) = match parse_compat_command(args) {
+        Ok(v) => v,
+        Err(e) => {
+            print_json::<()>(&ResponseWrapper::err(e));
+            return;
+        }
+    };
     print_json(&ResponseWrapper::ok(fuji::compat::check_all(&paths, full)));
 }
 
-pub fn run_calibrate(args: &[String]) {
-    let paths: Vec<PathBuf> = args.iter().filter(|a| !a.starts_with("--")).map(PathBuf::from).collect();
-    if paths.is_empty() {
-        print_json::<()>(&ResponseWrapper::err("Usage: fuji-calibrate <raf>... [--any] [--dry-run]"));
-        return;
+pub(crate) fn parse_calibrate_command(args: &[String]) -> Result<(Vec<PathBuf>, bool, bool), String> {
+    let parsed = parse_args(args, &[], &["--any", "--dry-run"])?;
+    if parsed.positionals.is_empty() {
+        return Err("Usage: fuji-calibrate <raf>... [--any] [--dry-run]".to_string());
     }
-    let any = args.iter().any(|a| a == "--any");
-    let write = !args.iter().any(|a| a == "--dry-run");
+    let any = parsed.has("--any");
+    let write = !parsed.has("--dry-run");
+    Ok((
+        parsed.positionals.into_iter().map(PathBuf::from).collect(),
+        any,
+        write,
+    ))
+}
+
+pub fn run_calibrate(args: &[String]) {
+    let (paths, any, write) = match parse_calibrate_command(args) {
+        Ok(v) => v,
+        Err(e) => {
+            print_json::<()>(&ResponseWrapper::err(e));
+            return;
+        }
+    };
     let (reports, skipped) = fuji::calibrate::calibrate(&paths, any, write);
     print_json(&ResponseWrapper::ok(serde_json::json!({ "calibrated": reports, "skipped": skipped })));
 }

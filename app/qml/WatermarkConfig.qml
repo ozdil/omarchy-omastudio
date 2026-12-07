@@ -200,7 +200,7 @@ Rectangle {
 
                     // TextEdit-based bounded input: unlike TextInput it does not read the
                     // full foreign clipboard text on every selection change; paste is
-                    // routed through a 4 KiB / 1 s bounded wl-paste process.
+                    // routed through Host.clipboardTextBounded (4 KiB bounded QClipboard read).
                     BoundedTextInput {
                         id: textInput
                         anchors.fill: parent
@@ -291,7 +291,7 @@ Rectangle {
 
                     // TextEdit-based bounded input: unlike TextInput it does not read the
                     // full foreign clipboard text on every selection change; paste is
-                    // routed through a 4 KiB / 1 s bounded wl-paste process.
+                    // routed through Host.clipboardTextBounded (4 KiB bounded QClipboard read).
                     BoundedTextInput {
                         anchors.fill: parent
                         anchors.margins: 6

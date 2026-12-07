@@ -40,26 +40,45 @@ impl RadialCorrection {
 
     fn interp(&self, values: &[f32], r: f32, at_centre: f32) -> f32 {
         let (k, v) = (&self.knots, values);
-        if k.is_empty() || r <= 0.0 {
+        let n = k.len().min(v.len());
+        if n == 0 || !r.is_finite() || r <= 0.0 || !k[0].is_finite() {
             return at_centre;
         }
-        if r < k[0] {
-            return at_centre + (v[0] - at_centre) * r / k[0];
-        }
-        for i in 1..k.len() {
-            if r <= k[i] {
-                let t = (r - k[i - 1]) / (k[i] - k[i - 1]).max(1e-6);
-                return v[i - 1] + (v[i] - v[i - 1]) * t;
+        let out = if r < k[0] {
+            if k[0] <= 0.0 {
+                return at_centre;
             }
-        }
-        v[v.len() - 1]
+            at_centre + (v[0] - at_centre) * r / k[0]
+        } else {
+            let mut found = None;
+            for i in 1..n {
+                if !k[i].is_finite() {
+                    return at_centre;
+                }
+                if r <= k[i] {
+                    let t = (r - k[i - 1]) / (k[i] - k[i - 1]).max(1e-6);
+                    found = Some(v[i - 1] + (v[i] - v[i - 1]) * t);
+                    break;
+                }
+            }
+            found.unwrap_or(v[n - 1])
+        };
+        if out.is_finite() { out } else { at_centre }
     }
 
     fn step(&self, r: f32) -> Step {
-        let g = 1.0 + self.distortion.as_ref().map_or(0.0, |d| self.interp(d, r, 0.0) / 100.0);
-        let (cr, cb) = self.ca.as_ref().map_or((0.0, 0.0), |(red, blue)| (self.interp(red, r, 0.0), self.interp(blue, r, 0.0)));
-        let v = self.vignetting.as_ref().map_or(100.0, |v| self.interp(v, r, 100.0));
-        Step { scale: [g + cr, g, g + cb], gain: 100.0 / v.clamp(10.0, 100.0) }
+        let d = self.distortion.as_ref().map_or(0.0, |d| self.interp(d, r, 0.0) / 100.0);
+        let g = if d.is_finite() { 1.0 + d } else { 1.0 };
+        let (cr, cb) = self.ca.as_ref().map_or((0.0, 0.0), |(red, blue)| {
+            let rv = self.interp(red, r, 0.0);
+            let bv = self.interp(blue, r, 0.0);
+            (if rv.is_finite() { rv } else { 0.0 }, if bv.is_finite() { bv } else { 0.0 })
+        });
+        let v_raw = self.vignetting.as_ref().map_or(100.0, |v| self.interp(v, r, 100.0));
+        let v = if v_raw.is_finite() { v_raw.clamp(10.0, 100.0) } else { 100.0 };
+        let scale = [g + cr, g, g + cb].map(|s| if s.is_finite() { s } else { 1.0 });
+        let gain = 100.0 / v;
+        Step { scale, gain: if gain.is_finite() { gain } else { 1.0 } }
     }
 
     /// Sampling scale of red, green and blue at normalised radius `r`.
@@ -80,9 +99,11 @@ impl RadialCorrection {
         let reach = steps
             .iter()
             .enumerate()
-            .map(|(i, s)| s.scale.iter().copied().fold(0.0f32, f32::max) * i as f32 / TABLE as f32)
+            .map(|(i, s)| {
+                s.scale.iter().copied().filter(|x| x.is_finite()).fold(0.0f32, f32::max) * i as f32 / TABLE as f32
+            })
             .fold(0.0f32, f32::max);
-        (steps, if reach > 1.0 { 1.0 / reach } else { 1.0 })
+        (steps, if reach.is_finite() && reach > 1.0 { 1.0 / reach } else { 1.0 })
     }
 
     /// Corrects interleaved RGB (3 channels) of `width` x `height`. `to_linear` and
@@ -91,11 +112,17 @@ impl RadialCorrection {
     where
         T: Copy + Default + Send + Sync,
     {
+        let Some(expected) = width.checked_mul(height).and_then(|p| p.checked_mul(3)) else {
+            return Vec::new();
+        };
+        if width == 0 || height == 0 || src.len() < expected {
+            return Vec::new();
+        }
         let (steps, zoom) = self.table();
         let (cx, cy) = ((width as f32 - 1.0) / 2.0, (height as f32 - 1.0) / 2.0);
-        let half_diag = ((width * width + height * height) as f32).sqrt() / 2.0;
+        let half_diag = ((width as f32).hypot(height as f32) / 2.0).max(1e-6);
         let geometric = self.distortion.is_some() || self.ca.is_some() || zoom != 1.0;
-        let mut out = vec![T::default(); width * height * 3];
+        let mut out = vec![T::default(); expected];
         out.par_chunks_mut(width * 3).enumerate().for_each(|(y, row)| {
             let dy = y as f32 - cy;
             for x in 0..width {
@@ -103,7 +130,7 @@ impl RadialCorrection {
                 let r = (dx * dx + dy * dy).sqrt() / half_diag;
                 let pos = (r * TABLE as f32).min(TABLE as f32);
                 let i = (pos as usize).min(TABLE - 1);
-                let t = pos - i as f32;
+                let t = (pos - i as f32).clamp(0.0, 1.0);
                 let (a, b) = (steps[i], steps[i + 1]);
                 let gain = a.gain + (b.gain - a.gain) * t;
                 for c in 0..3 {
@@ -145,11 +172,11 @@ impl RadialCorrection {
 
 #[inline(always)]
 fn bilinear<T: Copy>(src: &[T], w: usize, h: usize, x: f32, y: f32, c: usize, to_linear: &impl Fn(T) -> f32) -> f32 {
-    let x = x.clamp(0.0, (w - 1) as f32);
-    let y = y.clamp(0.0, (h - 1) as f32);
-    let (x0, y0) = (x as usize, y as usize);
+    let x = if x.is_finite() { x.clamp(0.0, (w - 1) as f32) } else { 0.0 };
+    let y = if y.is_finite() { y.clamp(0.0, (h - 1) as f32) } else { 0.0 };
+    let (x0, y0) = ((x as usize).min(w - 1), (y as usize).min(h - 1));
     let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-    let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+    let (fx, fy) = ((x - x0 as f32).clamp(0.0, 1.0), (y - y0 as f32).clamp(0.0, 1.0));
     let at = |yy: usize, xx: usize| to_linear(src[(yy * w + xx) * 3 + c]);
     let top = at(y0, x0) * (1.0 - fx) + at(y0, x1) * fx;
     let bottom = at(y1, x0) * (1.0 - fx) + at(y1, x1) * fx;
@@ -217,5 +244,49 @@ mod tests {
         let out = corr.apply_linear_u16(&src, w, h);
         let i = (50 * w + 98) * 3;
         assert!(out[i] > out[i + 1] && out[i + 1] > out[i + 2], "{:?}", &out[i..i + 3]);
+    }
+
+    #[test]
+    fn non_finite_knots_and_values_fall_back_safely() {
+        let bad = RadialCorrection {
+            knots: vec![0.25, f32::NAN, 0.75, 1.0],
+            distortion: Some(vec![f32::NAN, f32::INFINITY, 1e38, f32::NEG_INFINITY]),
+            ca: Some((vec![f32::NAN; 4], vec![])),
+            vignetting: Some(vec![f32::NAN, f32::INFINITY, -50.0, f32::NAN]),
+        };
+        for r in [0.0, 0.1, 0.5, 1.0, f32::NAN, f32::INFINITY] {
+            let s = bad.sample_scale(r);
+            assert!(s.iter().all(|v| v.is_finite()), "non-finite scale at r={r}: {s:?}");
+            let g = bad.sample_gain(r);
+            assert!(g.is_finite() && g > 0.0, "non-finite gain at r={r}: {g}");
+        }
+        assert_eq!(bad.sample_scale(f32::NAN), [1.0, 1.0, 1.0]);
+        assert_eq!(bad.sample_gain(f32::NAN), 1.0);
+
+        let src = vec![2000u16; 8 * 6 * 3];
+        let out = bad.apply_linear_u16(&src, 8, 6);
+        assert_eq!(out.len(), src.len());
+    }
+
+    #[test]
+    fn apply_handles_zero_dimensions_and_short_src() {
+        let corr = RadialCorrection { knots: knots(), distortion: Some(vec![0.0; 4]), ca: None, vignetting: None };
+        assert!(corr.apply_linear_u16(&[], 0, 10).is_empty());
+        assert!(corr.apply_linear_u16(&[], 10, 0).is_empty());
+        assert!(corr.apply_linear_u16(&[0; 3], 10, 10).is_empty());
+        assert!(corr.apply_linear_u16(&[0; 3], usize::MAX, 2).is_empty());
+    }
+
+    #[test]
+    fn bilinear_clamps_f32_rounding_at_16m_width_and_height() {
+        let w = 16_777_220usize;
+        let src = vec![128u8; w * 3];
+        assert_eq!(bilinear(&src, w, 1, w as f32, 0.0, 0, &|v| v as f32), 128.0);
+        assert_eq!(bilinear(&src, w, 1, (w - 1) as f32, 0.0, 2, &|v| v as f32), 128.0);
+        assert_eq!(bilinear(&src, 1, w, 0.0, w as f32, 0, &|v| v as f32), 128.0);
+        assert_eq!(bilinear(&src, 1, w, 0.0, (w - 1) as f32, 2, &|v| v as f32), 128.0);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -10.0] {
+            assert_eq!(bilinear(&src, w, 1, bad, bad, 1, &|v| v as f32), 128.0);
+        }
     }
 }

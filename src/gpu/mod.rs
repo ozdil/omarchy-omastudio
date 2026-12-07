@@ -144,8 +144,6 @@ pub(super) struct PreviewSource {
 pub struct Gpu {
     /// Monotonic device generation incremented on every successful initialization.
     pub generation: u64,
-    pub device: wgpu::Device,
-    pub queue: wgpu::Queue,
     pub info: wgpu::AdapterInfo,
     pub limits: wgpu::Limits,
     /// Opportunistically enabled optional features (`PIPELINE_CACHE`, `SHADER_F16`,
@@ -153,19 +151,26 @@ pub struct Gpu {
     pub features: wgpu::Features,
     /// Vulkan DMA-BUF + `SYNC_FD` capabilities probed at device creation.
     pub dmabuf_caps: Option<dmabuf::DmaBufCaps>,
-    pub(super) pipeline_cache: Option<wgpu::PipelineCache>,
     pipeline_cache_path: Option<PathBuf>,
     pipeline_cache_io: Mutex<()>,
     lost: Arc<AtomicBool>,
     created_at: Instant,
     /// Priority-fair job serialization: interactive previews preempt queued background bands.
     jobs: JobQueue,
-    demosaic: OnceLock<Result<demosaic::Pipelines, String>>,
-    point_ops: OnceLock<Result<point_ops::Pipeline, String>>,
-    local: OnceLock<Result<local::Pipeline, String>>,
+    stages_auto: OnceLock<bool>,
+    // SAFETY (Drop order): Rust drops struct fields in declaration order. All GPU child
+    // pools, pipelines, resident buffers, and caches — especially `dmabuf_pool`, whose
+    // `ExportableSlot::drop` polls `wgpu::Device` (needing `queue` alive for `get_queue()`
+    // triage) and destroys raw Vulkan handles via `ash::Device` — MUST drop BEFORE `queue`
+    // and `device` so `vkDestroyDevice` never executes while child handles are still live (`K-01`).
     dmabuf_pool: OnceLock<Result<Mutex<dmabuf::DmaBufPool>, String>>,
     preview_src: Mutex<Option<Arc<PreviewSource>>>,
-    stages_auto: OnceLock<bool>,
+    local: OnceLock<Result<local::Pipeline, String>>,
+    point_ops: OnceLock<Result<point_ops::Pipeline, String>>,
+    demosaic: OnceLock<Result<demosaic::Pipelines, String>>,
+    pub(super) pipeline_cache: Option<wgpu::PipelineCache>,
+    pub queue: wgpu::Queue,
+    pub device: wgpu::Device,
 }
 
 impl Gpu {
@@ -382,6 +387,97 @@ pub(super) fn drain_scopes(oom: wgpu::ErrorScopeGuard, validation: wgpu::ErrorSc
         return Err(e.to_string());
     }
     Ok(())
+}
+
+/// Validated, GPU-resident 3D `Rgba16Float` soft-proof LUT texture and view.
+/// `view` is declared before `_texture` so the `TextureView` drops first.
+pub(super) struct CachedProofLut {
+    pub(super) key: u64,
+    pub(super) size: u32,
+    pub(super) view: wgpu::TextureView,
+    pub(super) _texture: wgpu::Texture,
+}
+
+/// Validates soft-proof 3D LUT dimensions and payload length before any GPU call,
+/// returning `bytes_per_row` (`size * 8` for `Rgba16Float`).
+pub(super) fn validate_proof_lut(gpu: &Gpu, lut: &crate::icc::SoftProofLut) -> Result<u32, String> {
+    let n = lut.size;
+    if n < 2 {
+        return Err(format!("soft-proof LUT size {n} must be at least 2"));
+    }
+    let max_dim = gpu.limits.max_texture_dimension_3d;
+    if n > max_dim {
+        return Err(format!(
+            "soft-proof LUT size {n} exceeds GPU max_texture_dimension_3d ({max_dim})"
+        ));
+    }
+    let bytes_per_row = n
+        .checked_mul(8)
+        .filter(|&bpr| bpr <= u32::MAX - wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+        .ok_or_else(|| format!("soft-proof LUT size {n} overflows bytes_per_row"))?;
+    let n_usize = usize::try_from(n)
+        .map_err(|_| format!("soft-proof LUT size {n} exceeds address space"))?;
+    let expected_len = n_usize
+        .checked_mul(n_usize)
+        .and_then(|v| v.checked_mul(n_usize))
+        .and_then(|v| v.checked_mul(4))
+        .ok_or_else(|| format!("soft-proof LUT size {n} overflows texel count"))?;
+    if lut.rgba_f16.len() != expected_len {
+        return Err(format!(
+            "soft-proof LUT rgba_f16 length {} does not match {}^3 * 4 ({expected_len})",
+            lut.rgba_f16.len(),
+            n
+        ));
+    }
+    Ok(bytes_per_row)
+}
+
+/// Uploads a 3D `Rgba16Float` LUT texture inside narrow `Validation` + `OutOfMemory`
+/// error scopes popped in strict LIFO order before returning `Ok(CachedProofLut)`.
+/// Safe to nest inside outer `Validation` + `OutOfMemory` scopes (`O-15`).
+pub(super) fn upload_proof_lut_unchecked(
+    gpu: &Gpu,
+    label: &str,
+    key: u64,
+    n: u32,
+    bytes_per_row: u32,
+    rgba_f16: &[u16],
+) -> Result<CachedProofLut, String> {
+    let val_scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let oom_scope = gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let extent = wgpu::Extent3d {
+        width: n,
+        height: n,
+        depth_or_array_layers: n,
+    };
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    gpu.queue.write_texture(
+        texture.as_image_copy(),
+        as_bytes(rgba_f16),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(bytes_per_row),
+            rows_per_image: Some(n),
+        },
+        extent,
+    );
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    drain_scopes(oom_scope, val_scope)?;
+    Ok(CachedProofLut {
+        key,
+        size: n,
+        view,
+        _texture: texture,
+    })
 }
 
 /// What `omastudio-engine gpu` reports.
@@ -874,24 +970,24 @@ fn init() -> Result<Gpu, InitError> {
     device.on_uncaptured_error(Arc::new(|e| eprintln!("omastudio: GPU error: {e}")));
     Ok(Gpu {
         generation,
-        device,
-        queue,
         info,
         limits,
         features,
         dmabuf_caps,
-        pipeline_cache,
         pipeline_cache_path,
         pipeline_cache_io: Mutex::new(()),
         lost,
         created_at: Instant::now(),
         jobs: JobQueue::new(),
-        demosaic: OnceLock::new(),
-        point_ops: OnceLock::new(),
-        local: OnceLock::new(),
+        stages_auto: OnceLock::new(),
         dmabuf_pool: OnceLock::new(),
         preview_src: Mutex::new(None),
-        stages_auto: OnceLock::new(),
+        local: OnceLock::new(),
+        point_ops: OnceLock::new(),
+        demosaic: OnceLock::new(),
+        pipeline_cache,
+        queue,
+        device,
     })
 }
 
@@ -1154,6 +1250,13 @@ fn gpu_disabled_on_thread() -> bool {
 fn as_bytes<T: Copy>(v: &[T]) -> &[u8] {
     // SAFETY: T is a plain number type (f32/u32/u16), any byte pattern of it is readable
     unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) }
+}
+
+/// Opens a standalone owned `Gpu` (bypassing the global `GPU` singleton) so GPU drop-order
+/// and DMA-BUF lifecycle tests can exercise `Drop for Gpu` directly without mutating global state.
+#[cfg(test)]
+pub(super) fn init_owned_for_test() -> Option<Gpu> {
+    init().ok()
 }
 
 #[cfg(test)]

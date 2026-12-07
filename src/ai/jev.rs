@@ -253,21 +253,7 @@ impl JevClient {
         // because arguments are visible to all system users in /proc/<pid>/cmdline.
         // Pass sensitive authorization headers securely via stdin config (-K -).
         let effective_timeout = self.config.timeout_secs.clamp(1, 30);
-        let mut cmd = secure_command("curl");
-        cmd.arg("-s")
-            .arg("-S")
-            .arg("--max-time")
-            .arg(effective_timeout.to_string())
-            .arg("-X")
-            .arg("POST")
-            .arg("-K")
-            .arg("-")
-            .arg("-H")
-            .arg("Content-Type: application/json")
-            .arg("--data-raw")
-            .arg(&payload_str)
-            .arg("--")
-            .arg(&self.config.endpoint);
+        let cmd = build_jev_curl_command(&self.config.endpoint, &payload_str, effective_timeout);
 
         let escaped_header = crate::security::escape_curl_config_value(&format!(
             "Authorization: Bearer {}",
@@ -367,6 +353,33 @@ impl JevClient {
             source: "jev-system1".to_string(),
         })
     }
+}
+
+fn build_jev_curl_command(
+    endpoint: &str,
+    payload_str: &str,
+    effective_timeout: u64,
+) -> std::process::Command {
+    let mut cmd = secure_command("curl");
+    cmd.arg("-q")
+        .arg("-g")
+        .arg("--proto")
+        .arg("=https")
+        .arg("-s")
+        .arg("-S")
+        .arg("--max-time")
+        .arg(effective_timeout.to_string())
+        .arg("-X")
+        .arg("POST")
+        .arg("-K")
+        .arg("-")
+        .arg("-H")
+        .arg("Content-Type: application/json")
+        .arg("--data-raw")
+        .arg(payload_str)
+        .arg("--")
+        .arg(endpoint);
+    cmd
 }
 
 /// Computes photographic input state from buffer and metadata
@@ -661,5 +674,27 @@ mod tests {
         mid_mix.extend_from_slice(&[129, 129, 129, 200, 200, 200]);
         let st_mid = extract_photographic_state(&mid_mix, 12, 1, 3, &meta);
         assert_eq!(st_mid.p50_luma, 128, "true p50 == 128 must not be overwritten by sentinel");
+    }
+
+    #[test]
+    fn o04_jev_curl_command_uses_disable_globoff_and_https_proto() {
+        let endpoint = "https://api.typesafe.ai/v1/systemone";
+        let cmd = build_jev_curl_command(endpoint, r#"{"model":"jev"}"#, 5);
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args.first().map(String::as_str),
+            Some("-q"),
+            "-q must be curl argv[1]: {args:?}"
+        );
+        let dd_pos = args.iter().position(|a| a == "--").expect("-- separator present");
+        assert!(args[..dd_pos].iter().any(|a| a == "-g"), "-g must precede '--'");
+        assert!(
+            args[..dd_pos].windows(2).any(|w| w == ["--proto", "=https"]),
+            "--proto =https must precede '--': {args:?}"
+        );
+        assert_eq!(args.get(dd_pos + 1).map(String::as_str), Some(endpoint));
     }
 }

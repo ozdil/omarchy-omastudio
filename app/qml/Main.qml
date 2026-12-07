@@ -102,7 +102,7 @@ Window {
             if (id !== callId) return;
             stop();
             callId = -1;
-            Host.ipcReply(id, r.saveToFile(out) ? "OK" : "Error: could not write " + out);
+            Host.ipcReply(id, Host.saveScreenshot(out, r) ? "OK" : "Error: could not write " + out);
         }
 
         onTriggered: {
@@ -216,7 +216,8 @@ Window {
             case "applyLut":
                 if (str(a[0]).length === 0) return "Error: empty lut name";
                 mainWin.activeLutName = str(a[0]);
-                mainWin.activeLutIntensity = (a.length > 1 && Number(a[1]) >= 0) ? Number(a[1]) : 1.0;
+                var rawLut = (a.length > 1 && str(a[1]) !== "") ? Number(a[1]) : 1.0;
+                mainWin.activeLutIntensity = isFinite(rawLut) ? Math.max(0.0, Math.min(1.0, rawLut)) : 1.0;
                 mainWin.activeLutPath = "";
                 mainWin.requestRender();
                 return "OK";

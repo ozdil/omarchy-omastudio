@@ -9,6 +9,7 @@
 //! (`config create --non-interactive`, then `config update --continue`), answering
 //! "use the browser" for OAuth and the service's defaults for the rest.
 
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -35,17 +36,42 @@ fn password_command() -> String {
     format!("secret-tool lookup {}", KEY_ATTRS.join(" "))
 }
 
-/// `rclone <args> --config ... --password-command ...`
-fn rclone(args: &[&str]) -> std::process::Command {
+/// `rclone --config ... --password-command ... --ask-password=false <sub_and_flags...> [-- <positionals...>]`
+/// Global flags MUST precede the subcommand so `"--"` can terminate flag parsing safely
+/// before any positional argument.
+fn rclone_cmd(sub_and_flags: &[&str], positionals: &[&OsStr]) -> std::process::Command {
     let mut cmd = tool("rclone");
     cmd.env_remove("RCLONE_RESULT")
-        .args(args)
         .arg("--config")
         .arg(config_path())
         .arg("--password-command")
         .arg(password_command())
-        .arg("--ask-password=false");
+        .arg("--ask-password=false")
+        .args(sub_and_flags);
+    if !positionals.is_empty() {
+        cmd.arg("--").args(positionals);
+    }
     cmd
+}
+
+/// Ensures a local filesystem path cannot be parsed by rclone as a flag (`-...`)
+/// or a remote backend spec (`remote:path`, `:http,url=...:path`, `2026:12:06.jpg`),
+/// while preserving arbitrary non-UTF-8 Unix path bytes.
+///
+/// On Linux, rclone's `fspath.Parse` treats any path whose first `/` precedes any `:`
+/// (all absolute `/...` paths and `./...` / `../...` relative paths) as a local path.
+fn safe_rclone_local_path(file: &Path) -> OsString {
+    use std::os::unix::ffi::OsStrExt;
+    let os = file.as_os_str();
+    let bytes = os.as_bytes();
+    if file.is_absolute() || bytes.starts_with(b"./") || bytes.starts_with(b"../") {
+        os.to_os_string()
+    } else {
+        let mut out = OsString::with_capacity(bytes.len() + 2);
+        out.push("./");
+        out.push(os);
+        out
+    }
 }
 
 fn require_tools() -> Result<(), String> {
@@ -102,7 +128,7 @@ fn prepare_config() -> Result<(), String> {
     if !encrypted {
         // An empty config (or one left unencrypted) is encrypted before any token goes in
         security::atomic_write_secure(&path, existing.as_bytes()).map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
-        let mut cmd = rclone(&["config", "encryption", "set"]);
+        let mut cmd = rclone_cmd(&["config", "encryption", "set"], &[]);
         cmd.env("RCLONE_PASSWORD_CHANGE", "1");
         let (code, _, err) = run(cmd, QUICK_TIMEOUT)?;
         if code != 0 {
@@ -190,14 +216,16 @@ fn sign_in_url(line: &str) -> Option<String> {
 /// when present, `--all` instructs rclone to prompt for `client_secret` so it can be answered
 /// via the `RCLONE_RESULT` environment variable and persisted in the encrypted config.
 fn build_create_args(id: &str, kind: &str, options: &[(&str, &str)], client: &OAuthClient) -> Vec<String> {
-    let mut args: Vec<String> = vec!["config".into(), "create".into(), id.into(), kind.into()];
+    let mut args: Vec<String> = vec!["config".into(), "create".into(), "--non-interactive".into()];
+    if !client.client_secret.is_empty() {
+        args.push("--all".into());
+    }
+    args.push("--".into());
+    args.push(id.into());
+    args.push(kind.into());
     args.extend(options.iter().map(|(k, v)| format!("{k}={v}")));
     if !client.client_id.is_empty() {
         args.push(format!("client_id={}", client.client_id));
-    }
-    args.push("--non-interactive".into());
-    if !client.client_secret.is_empty() {
-        args.push("--all".into());
     }
     args
 }
@@ -206,13 +234,14 @@ fn build_create_args(id: &str, kind: &str, options: &[(&str, &str)], client: &OA
 /// `RCLONE_RESULT` instead of `--result <secret>` so secrets never appear in `/proc/<pid>/cmdline`.
 fn build_update_command(id: &str, state: &str, option: &Value, client: &OAuthClient) -> Result<std::process::Command, String> {
     let name = option.get("Name").and_then(Value::as_str).unwrap_or_default();
-    let mut cmd = rclone(&["config", "update", id, "--continue", "--non-interactive", "--state", state]);
+    let mut cmd = rclone_cmd(&["config", "update", "--continue", "--non-interactive", "--state", state], &[]);
     if name == "client_secret" && !client.client_secret.is_empty() {
         cmd.env("RCLONE_RESULT", &client.client_secret);
     } else {
         let reply = answer_for_client(option, client)?;
         cmd.args(["--result", &reply]);
     }
+    cmd.arg("--").arg(id);
     Ok(cmd)
 }
 
@@ -231,7 +260,8 @@ pub fn connect(
         let _ = forget(id);
         return Err(e);
     }
-    let (code, _, err) = run(rclone(&["mkdir", &format!("{id}:{UPLOAD_FOLDER}")]), LIST_TIMEOUT)?;
+    let folder = format!("{id}:{UPLOAD_FOLDER}");
+    let (code, _, err) = run(rclone_cmd(&["mkdir"], &[OsStr::new(&folder)]), LIST_TIMEOUT)?;
     if code != 0 {
         let _ = forget(id);
         return Err(format!("Signed in, but the {UPLOAD_FOLDER} folder could not be created: {}", last_error(&err, "rclone failed")));
@@ -255,7 +285,7 @@ fn sign_in(
         }
     };
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let mut step = run_streaming(rclone(&refs), SIGN_IN_TIMEOUT, &mut on_line)?;
+    let mut step = run_streaming(rclone_cmd(&refs, &[]), SIGN_IN_TIMEOUT, &mut on_line)?;
     for _ in 0..MAX_QUESTIONS {
         let (code, out, err) = step;
         if code != 0 {
@@ -276,7 +306,8 @@ fn sign_in(
 }
 
 fn user_name(id: &str) -> String {
-    let Ok((0, out, _)) = run(rclone(&["config", "userinfo", &format!("{id}:"), "--json"]), QUICK_TIMEOUT) else {
+    let remote = format!("{id}:");
+    let Ok((0, out, _)) = run(rclone_cmd(&["config", "userinfo", "--json"], &[OsStr::new(&remote)]), QUICK_TIMEOUT) else {
         return String::new();
     };
     let info: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
@@ -292,7 +323,7 @@ pub fn forget(id: &str) -> Result<(), String> {
     if !config_path().exists() {
         return Ok(());
     }
-    let (code, _, err) = run(rclone(&["config", "delete", id]), QUICK_TIMEOUT)?;
+    let (code, _, err) = run(rclone_cmd(&["config", "delete"], &[OsStr::new(id)]), QUICK_TIMEOUT)?;
     if code != 0 {
         return Err(format!("Cannot remove the account's keys: {}", last_error(&err, "rclone failed")));
     }
@@ -339,8 +370,24 @@ impl Drop for PartialCleanupGuard {
     }
 }
 
+fn build_list_command(id: &str, path: &str) -> std::process::Command {
+    let remote = format!("{id}:{path}");
+    rclone_cmd(&["lsjson", "--no-mimetype", "--no-modtime"], &[OsStr::new(&remote)])
+}
+
+fn build_fetch_copy_command(remote: &str, partial: &Path) -> std::process::Command {
+    let safe_partial = safe_rclone_local_path(partial);
+    rclone_cmd(&["copyto"], &[OsStr::new(remote), safe_partial.as_os_str()])
+}
+
+fn build_upload_command(id: &str, file: &Path, target: &str) -> std::process::Command {
+    let safe_local = safe_rclone_local_path(file);
+    let remote = format!("{id}:{target}");
+    rclone_cmd(&["copyto"], &[safe_local.as_os_str(), OsStr::new(&remote)])
+}
+
 pub fn list(id: &str, path: &str) -> Result<Vec<Entry>, String> {
-    let (code, out, err) = run(rclone(&["lsjson", "--no-mimetype", "--no-modtime", &format!("{id}:{path}")]), LIST_TIMEOUT)?;
+    let (code, out, err) = run(build_list_command(id, path), LIST_TIMEOUT)?;
     if code != 0 {
         return Err(format!("Cannot list the folder: {}", last_error(&err, "rclone failed")));
     }
@@ -359,7 +406,10 @@ pub fn list(id: &str, path: &str) -> Result<Vec<Entry>, String> {
 
 pub fn fetch(id: &str, path: &str, local: &Path) -> Result<(), String> {
     let remote = format!("{id}:{path}");
-    let (code, out, err) = run(rclone(&["lsjson", "--stat", "--no-mimetype", &remote]), LIST_TIMEOUT)?;
+    let (code, out, err) = run(
+        rclone_cmd(&["lsjson", "--stat", "--no-mimetype"], &[OsStr::new(&remote)]),
+        LIST_TIMEOUT,
+    )?;
     if code != 0 {
         return Err(format!("Cannot open the file: {}", last_error(&err, "rclone failed")));
     }
@@ -384,7 +434,7 @@ pub fn fetch(id: &str, path: &str, local: &Path) -> Result<(), String> {
     }
     let partial = unique_partial_path(local);
     let mut guard = PartialCleanupGuard { path: partial.clone(), active: true };
-    let (code, _, err) = run(rclone(&["copyto", &remote, &partial.to_string_lossy()]), TRANSFER_TIMEOUT)?;
+    let (code, _, err) = run(build_fetch_copy_command(&remote, &partial), TRANSFER_TIMEOUT)?;
     if code != 0 {
         return Err(format!("Download failed: {}", last_error(&err, "rclone failed")));
     }
@@ -396,7 +446,7 @@ pub fn fetch(id: &str, path: &str, local: &Path) -> Result<(), String> {
 }
 
 pub fn upload(id: &str, file: &Path, target: &str) -> Result<(), String> {
-    let (code, _, err) = run(rclone(&["copyto", &file.to_string_lossy(), &format!("{id}:{target}")]), TRANSFER_TIMEOUT)?;
+    let (code, _, err) = run(build_upload_command(id, file, target), TRANSFER_TIMEOUT)?;
     if code != 0 {
         return Err(format!("Upload failed: {}", last_error(&err, "rclone failed")));
     }
@@ -455,5 +505,86 @@ mod tests {
         let adv_cmd = build_update_command("google-drive-1", "*all-advanced,10,false", &adv_opt, &client).unwrap();
         assert!(adv_cmd.get_args().any(|a| a == "--result"));
         assert!(!adv_cmd.get_envs().any(|(k, v)| k == "RCLONE_RESULT" && v.is_some()));
+    }
+
+    #[test]
+    fn o07_safe_rclone_local_path_neutralizes_flags_remotes_and_preserves_non_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let cases = [
+            ("-flag.jpg", "./-flag.jpg"),
+            ("2026:12:06.jpg", "./2026:12:06.jpg"),
+            ("gdrive-1:secret", "./gdrive-1:secret"),
+            (":http,url=https://evil.example:x", "./:http,url=https://evil.example:x"),
+            (".:evil", "./.:evil"),
+            ("..:evil", "./..:evil"),
+            ("./already.jpg", "./already.jpg"),
+            ("../parent.jpg", "../parent.jpg"),
+            ("/abs/2026:12:06.jpg", "/abs/2026:12:06.jpg"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(safe_rclone_local_path(Path::new(input)), expected, "input={input}");
+        }
+
+        let non_utf8 = Path::new(OsStr::from_bytes(b"-bad\xff:x"));
+        assert_eq!(safe_rclone_local_path(non_utf8).as_bytes(), b"./-bad\xff:x");
+    }
+
+    #[test]
+    fn o07_rclone_commands_place_global_flags_before_subcommand_and_dashdash_before_positionals() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let check_upload = |path: &Path, expected_local: &[u8]| {
+            let cmd = build_upload_command("gdrive-1", path, "OmaStudio/a.jpg");
+            let args: Vec<&OsStr> = cmd.get_args().collect();
+            assert_eq!(args[0], "--config");
+            assert_eq!(args[2], "--password-command");
+            assert_eq!(args[4], "--ask-password=false");
+            assert_eq!(args[5], "copyto");
+            assert_eq!(args[6], "--");
+            assert_eq!(args[7].as_bytes(), expected_local);
+            assert_eq!(args[8], "gdrive-1:OmaStudio/a.jpg");
+        };
+
+        check_upload(Path::new("-flag.jpg"), b"./-flag.jpg");
+        check_upload(Path::new("2026:12:06.jpg"), b"./2026:12:06.jpg");
+        check_upload(Path::new("gdrive-1:secret"), b"./gdrive-1:secret");
+        check_upload(
+            Path::new(":http,url=https://evil.test:x"),
+            b"./:http,url=https://evil.test:x",
+        );
+        check_upload(Path::new(OsStr::from_bytes(b"-bad\xff:x")), b"./-bad\xff:x");
+
+        let fetch_cmd = build_fetch_copy_command("gdrive-1:a.jpg", Path::new("2026:12:06.partial"));
+        let fargs: Vec<&OsStr> = fetch_cmd.get_args().collect();
+        assert_eq!(fargs[0], "--config");
+        assert_eq!(fargs[4], "--ask-password=false");
+        assert_eq!(fargs[5], "copyto");
+        assert_eq!(fargs[6], "--");
+        assert_eq!(fargs[7], "gdrive-1:a.jpg");
+        assert_eq!(fargs[8], "./2026:12:06.partial");
+
+        let list_cmd = build_list_command("gdrive-1", "--Archive");
+        let largs: Vec<&OsStr> = list_cmd.get_args().collect();
+        assert_eq!(largs[0], "--config");
+        assert_eq!(largs[4], "--ask-password=false");
+        assert_eq!(largs[5], "lsjson");
+        assert_eq!(largs[6], "--no-mimetype");
+        assert_eq!(largs[7], "--no-modtime");
+        assert_eq!(largs[8], "--");
+        assert_eq!(largs[9], "gdrive-1:--Archive");
+
+        let adv_opt = serde_json::json!({"Name": "config_fs_advanced", "DefaultStr": "false"});
+        let upd_cmd =
+            build_update_command("gdrive-1", "*state", &adv_opt, &OAuthClient::default()).unwrap();
+        let uargs: Vec<&OsStr> = upd_cmd.get_args().collect();
+        let config_pos = uargs.iter().position(|a| *a == "--config").unwrap();
+        let sub_pos = uargs.iter().position(|a| *a == "config").unwrap();
+        let result_pos = uargs.iter().position(|a| *a == "--result").unwrap();
+        let dd_pos = uargs.iter().position(|a| *a == "--").unwrap();
+        assert!(config_pos < sub_pos);
+        assert!(sub_pos < result_pos);
+        assert!(result_pos < dd_pos);
+        assert_eq!(uargs[dd_pos + 1], "gdrive-1");
     }
 }

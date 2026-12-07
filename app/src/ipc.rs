@@ -12,7 +12,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -41,16 +41,26 @@ pub struct Request {
     pub args: Vec<serde_json::Value>,
 }
 
-pub fn socket_path() -> PathBuf {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+fn socket_path_with(xdg_runtime_dir: Option<&str>, uid: libc::uid_t) -> PathBuf {
+    let runtime = xdg_runtime_dir
+        .and_then(crate::host::normalize_abs_dir)
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", current_uid())));
+        .unwrap_or_else(|| PathBuf::from(format!("/run/user/{uid}")));
     runtime.join("omastudio").join("ipc.sock")
+}
+
+pub fn socket_path() -> PathBuf {
+    let runtime = std::env::var("XDG_RUNTIME_DIR").ok();
+    socket_path_with(runtime.as_deref(), current_uid())
 }
 
 /// Sends a request to the running window. None when no window is running.
 pub fn call(request: &Request) -> Option<String> {
-    let mut stream = UnixStream::connect(socket_path()).ok()?;
+    call_at(&socket_path(), request)
+}
+
+fn call_at(path: &Path, request: &Request) -> Option<String> {
+    let mut stream = UnixStream::connect(path).ok()?;
     stream.set_read_timeout(Some(REPLY_TIMEOUT + Duration::from_secs(1))).ok()?;
     stream.set_write_timeout(Some(IO_TIMEOUT)).ok()?;
     let mut line = serde_json::to_string(request).ok()?;
@@ -80,7 +90,10 @@ pub fn reply(id: i32, text: String) {
 /// once the window is gone. Each connection gets its own thread, so a call that waits
 /// for the window (a screenshot of a hidden workspace) doesn't hold up the others.
 pub fn serve(dispatch: impl Fn(i32, Request) -> bool + Send + Sync + 'static) -> std::io::Result<()> {
-    let path = socket_path();
+    serve_at(&socket_path(), dispatch)
+}
+
+fn serve_at(path: &Path, dispatch: impl Fn(i32, Request) -> bool + Send + Sync + 'static) -> std::io::Result<()> {
     let dir = path.parent().expect("socket directory");
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     if std::fs::symlink_metadata(dir)?.file_type().is_symlink() {
@@ -116,9 +129,9 @@ pub fn serve(dispatch: impl Fn(i32, Request) -> bool + Send + Sync + 'static) ->
     }
 
     // Remove any stale socket left behind by a crashed window now that we hold the lock.
-    let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    let _ = std::fs::remove_file(path);
+    let listener = UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
 
     if let Ok(mut slot) = LOCK_FILE.get_or_init(|| Mutex::new(None)).lock() {
         *slot = Some(lock_file);
@@ -206,8 +219,12 @@ fn same_user(stream: &UnixStream) -> bool {
 /// Removes the socket when the owning window closes. Secondary instances that failed
 /// to acquire ownership never unlink the live primary window's socket.
 pub fn cleanup() {
+    cleanup_at(&socket_path());
+}
+
+fn cleanup_at(path: &Path) {
     if OWNS_SOCKET.swap(false, Ordering::SeqCst) {
-        let _ = std::fs::remove_file(socket_path());
+        let _ = std::fs::remove_file(path);
         if let Some(lock) = LOCK_FILE.get()
             && let Ok(mut slot) = lock.lock()
         {
@@ -225,19 +242,18 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("omastudio-ipc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // SAFETY: the only test touching the environment
-        unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
-        assert!(call(&Request { method: "show".into(), args: vec![] }).is_none());
+        let sock = dir.join("omastudio").join("ipc.sock");
+        assert!(call_at(&sock, &Request { method: "show".into(), args: vec![] }).is_none());
 
-        // cleanup() when not owning the socket must not remove a pre-existing file
-        let sock_dir = socket_path().parent().unwrap().to_path_buf();
+        // cleanup_at() when not owning the socket must not remove a pre-existing file
+        let sock_dir = sock.parent().unwrap().to_path_buf();
         std::fs::create_dir_all(&sock_dir).unwrap();
-        std::fs::write(socket_path(), b"sentinel").unwrap();
-        cleanup();
-        assert!(socket_path().exists(), "non-owner cleanup must not remove existing socket");
-        let _ = std::fs::remove_file(socket_path());
+        std::fs::write(&sock, b"sentinel").unwrap();
+        cleanup_at(&sock);
+        assert!(sock.exists(), "non-owner cleanup must not remove existing socket");
+        let _ = std::fs::remove_file(&sock);
 
-        serve(|id, request| {
+        serve_at(&sock, |id, request| {
             std::thread::spawn(move || {
                 if request.method == "slow" {
                     std::thread::sleep(Duration::from_secs(3));
@@ -248,19 +264,47 @@ mod tests {
         })
         .unwrap();
         // A call the window is slow to answer doesn't hold up the next one
-        let slow = std::thread::spawn(|| call(&Request { method: "slow".into(), args: vec![] }));
+        let slow_sock = sock.clone();
+        let slow = std::thread::spawn(move || call_at(&slow_sock, &Request { method: "slow".into(), args: vec![] }));
         std::thread::sleep(Duration::from_millis(200));
         let started = std::time::Instant::now();
-        assert_eq!(call(&Request { method: "fast".into(), args: vec![] }).as_deref(), Some("fast 0"));
+        assert_eq!(call_at(&sock, &Request { method: "fast".into(), args: vec![] }).as_deref(), Some("fast 0"));
         assert!(started.elapsed() < Duration::from_secs(2), "the fast call waited for the slow one");
         assert_eq!(slow.join().unwrap().as_deref(), Some("slow 0"));
-        let mode = std::fs::metadata(socket_path()).unwrap().permissions().mode() & 0o777;
+        let mode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
-        let answer = call(&Request { method: "openPhoto".into(), args: vec!["/a.RAF".into(), 2.into()] });
+        let answer = call_at(&sock, &Request { method: "openPhoto".into(), args: vec!["/a.RAF".into(), 2.into()] });
         assert_eq!(answer.as_deref(), Some("openPhoto 2"));
-        assert!(serve(|_, _| true).is_err(), "a second window must not take over the socket");
-        cleanup();
-        assert!(!socket_path().exists(), "owner cleanup must remove socket");
+        assert!(serve_at(&sock, |_, _| true).is_err(), "a second window must not take over the socket");
+        cleanup_at(&sock);
+        assert!(!sock.exists(), "owner cleanup must remove socket");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn socket_path_rejects_empty_relative_traversal_and_nul_runtime_dirs() {
+        let fallback = PathBuf::from("/run/user/1000/omastudio/ipc.sock");
+        for invalid in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("rel/dir"),
+            Some("./run"),
+            Some("/run/../etc"),
+            Some("/run/user/1000\0x"),
+        ] {
+            let path = socket_path_with(invalid, 1000);
+            assert!(path.is_absolute(), "socket path must be absolute for {invalid:?}");
+            assert_eq!(path, fallback, "unexpected socket path for {invalid:?}");
+        }
+
+        assert_eq!(
+            socket_path_with(Some("  /run/user/1000/  "), 1000),
+            PathBuf::from("/run/user/1000/omastudio/ipc.sock")
+        );
+        assert_eq!(
+            socket_path_with(Some("/"), 1000),
+            PathBuf::from("/omastudio/ipc.sock")
+        );
     }
 }

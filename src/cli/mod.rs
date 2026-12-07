@@ -125,6 +125,331 @@ pub fn print_line(line: &str) {
     }
 }
 
+/// Result of single-pass sequential CLI argument parsing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParsedArgs {
+    /// `(flag, value)` pairs in the order they appeared before `"--"`.
+    values: Vec<(String, String)>,
+    /// Boolean flags encountered before `"--"`.
+    bools: Vec<String>,
+    /// Positional arguments (both before and after `"--"`).
+    pub positionals: Vec<String>,
+}
+
+impl ParsedArgs {
+    /// Returns the last value supplied for `flag` (standard CLI last-flag-wins semantics).
+    pub fn value(&self, flag: &str) -> Option<&str> {
+        self.values
+            .iter()
+            .rev()
+            .find(|(k, _)| k == flag)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Iterates over all values supplied for `flag` in command-line order.
+    pub fn values<'a>(&'a self, flag: &'a str) -> impl Iterator<Item = &'a str> {
+        self.values
+            .iter()
+            .filter(move |(k, _)| k == flag)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Returns `true` if boolean `flag` was passed before `"--"`.
+    pub fn has(&self, flag: &str) -> bool {
+        self.bools.iter().any(|k| k == flag)
+    }
+}
+
+/// Single-pass sequential parser supporting:
+/// - Both `<flags> -- <positionals>` and `<positionals> <flags>`
+/// - Exact `"--"` option terminator (everything after `"--"` is strictly positional)
+/// - Valued flags consuming `args[i + 1]` (`i += 2`) regardless of leading `-`/`--`
+/// - `--flag=value` for known valued flags (rejecting `--bool=value`)
+/// - Strict rejection of missing flag values and unknown `-...`/`--...` options before `"--"`
+pub fn parse_args(
+    args: &[String],
+    valued_flags: &[&str],
+    bool_flags: &[&str],
+) -> Result<ParsedArgs, String> {
+    parse_args_with_rejected(args, valued_flags, bool_flags, &[])
+}
+
+pub fn parse_args_with_rejected(
+    args: &[String],
+    valued_flags: &[&str],
+    bool_flags: &[&str],
+    rejected_flags: &[(&str, &str)],
+) -> Result<ParsedArgs, String> {
+    let mut parsed = ParsedArgs::default();
+    let mut after_dd = false;
+    let mut i = 0;
+    while i < args.len() {
+        let tok = &args[i];
+        if after_dd {
+            parsed.positionals.push(tok.clone());
+            i += 1;
+            continue;
+        }
+        if tok == "--" {
+            after_dd = true;
+            i += 1;
+            continue;
+        }
+        if let Some((_, msg)) = rejected_flags
+            .iter()
+            .find(|(name, _)| tok == name || tok.strip_prefix(*name).is_some_and(|rest| rest.starts_with('=')))
+        {
+            return Err((*msg).to_string());
+        }
+        if valued_flags.contains(&tok.as_str()) {
+            let Some(val) = args.get(i + 1) else {
+                return Err(format!("Missing value for option {tok}"));
+            };
+            parsed.values.push((tok.clone(), val.clone()));
+            i += 2;
+            continue;
+        }
+        if bool_flags.contains(&tok.as_str()) {
+            parsed.bools.push(tok.clone());
+            i += 1;
+            continue;
+        }
+        if let Some((flag_name, val)) = tok.split_once('=') {
+            if valued_flags.contains(&flag_name) {
+                parsed.values.push((flag_name.to_string(), val.to_string()));
+                i += 1;
+                continue;
+            }
+            if bool_flags.contains(&flag_name) {
+                return Err(format!("Option {flag_name} does not take a value"));
+            }
+        }
+        if tok.starts_with('-') && tok.len() > 1 {
+            return Err(format!("Unknown option: {tok}"));
+        }
+        parsed.positionals.push(tok.clone());
+        i += 1;
+    }
+    Ok(parsed)
+}
+
+/// Parses arguments for zero-flag subcommands (`inspect`, `ai-auto`, `ai-jev`, `ai-social`,
+/// `scan`, `cameras`, `cloud list|fetch|upload|disconnect`, `medium-format info`).
+/// Strips the first `"--"` option terminator (if any) so `cmd -- <pos...>`,
+/// `cmd <pos0> -- <pos1...>`, and bare `cmd --Archive` / `cmd -weird.raf` all work.
+pub fn parse_positionals(args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut seen_dd = false;
+    for arg in args {
+        if !seen_dd && arg == "--" {
+            seen_dd = true;
+            continue;
+        }
+        out.push(arg.clone());
+    }
+    out
+}
+
+/// Validates every occurrence of `flag` in `parsed` with `parse`, returning the last parsed value.
+/// Prevents an earlier invalid value (e.g. `--rating abc --rating 4`) from being silently swallowed.
+pub fn parse_last_value<T>(
+    parsed: &ParsedArgs,
+    flag: &str,
+    parse: impl Fn(&str) -> Result<T, String>,
+) -> Result<Option<T>, String> {
+    let mut last = None;
+    for raw in parsed.values(flag) {
+        last = Some(parse(raw)?);
+    }
+    Ok(last)
+}
+
+/// Rejects unexpected trailing positional arguments beyond `max`.
+pub fn check_max_positionals(positionals: &[String], max: usize) -> Result<(), String> {
+    if let Some(extra) = positionals.get(max) {
+        return Err(format!("Unexpected argument: {extra}"));
+    }
+    Ok(())
+}
+
+/// Parses a finite `f32` strictly within `min..=max` (rejects NaN, ±Inf, non-numeric, out-of-range).
+pub fn parse_f32_in_range(flag: &str, raw: &str, min: f32, max: f32) -> Result<f32, String> {
+    let v: f32 = raw.parse().map_err(|_| {
+        format!("Invalid {flag} value '{raw}': expected a number between {min} and {max}")
+    })?;
+    if !v.is_finite() || !(min..=max).contains(&v) {
+        return Err(format!(
+            "Invalid {flag} value '{raw}': must be a finite number between {min} and {max}"
+        ));
+    }
+    Ok(v)
+}
+
+/// Parses a finite strictly positive `f32` (`> 0.0`) (rejects NaN, ±Inf, 0, negative, non-numeric).
+pub fn parse_positive_f32(flag: &str, raw: &str) -> Result<f32, String> {
+    let v: f32 = raw
+        .parse()
+        .map_err(|_| format!("Invalid {flag} value '{raw}': expected a positive number"))?;
+    if !v.is_finite() || v <= 0.0 {
+        return Err(format!(
+            "Invalid {flag} value '{raw}': must be a finite number greater than 0"
+        ));
+    }
+    Ok(v)
+}
+
+/// Parses a `u8` strictly within `min..=max`.
+pub fn parse_u8_in_range(flag: &str, raw: &str, min: u8, max: u8) -> Result<u8, String> {
+    let v: u8 = raw.parse().map_err(|_| {
+        format!("Invalid {flag} value '{raw}': expected an integer between {min} and {max}")
+    })?;
+    if !(min..=max).contains(&v) {
+        return Err(format!(
+            "Invalid {flag} value '{raw}': must be between {min} and {max}"
+        ));
+    }
+    Ok(v)
+}
+
+/// Parses a `usize` with lower bound `min`.
+pub fn parse_usize_min(flag: &str, raw: &str, min: usize) -> Result<usize, String> {
+    let v: usize = raw
+        .parse()
+        .map_err(|_| format!("Invalid {flag} value '{raw}': expected an integer >= {min}"))?;
+    if v < min {
+        return Err(format!("Invalid {flag} value '{raw}': must be >= {min}"));
+    }
+    Ok(v)
+}
+
+/// Rejects any flags or positional arguments on zero-arg subcommands.
+pub fn parse_no_args(args: &[String]) -> Result<(), String> {
+    let parsed = parse_args(args, &[], &[])?;
+    check_max_positionals(&parsed.positionals, 0)
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct RenderArgs {
+    pub raw_path: String,
+    pub recipe_arg: Option<String>,
+    pub split: f32,
+    pub out_path: Option<String>,
+}
+
+pub(crate) fn parse_render_args(args: &[String]) -> Result<RenderArgs, String> {
+    let parsed = parse_args(args, &["--recipe", "--split", "--out"], &[])?;
+    check_max_positionals(&parsed.positionals, 1)?;
+    let raw_path = parsed
+        .positionals
+        .first()
+        .cloned()
+        .ok_or("Missing RAW file path")?;
+    let split =
+        parse_last_value(&parsed, "--split", |v| parse_f32_in_range("--split", v, 0.0, 1.0))?
+            .unwrap_or(0.0);
+    Ok(RenderArgs {
+        raw_path,
+        recipe_arg: parsed.value("--recipe").map(str::to_string),
+        split,
+        out_path: parsed.value("--out").map(str::to_string),
+    })
+}
+
+#[derive(Debug)]
+pub(crate) struct ExportArgs {
+    pub raw_path: String,
+    pub recipe_arg: Option<String>,
+    pub options: ExportOptions,
+}
+
+pub(crate) fn parse_export_args(args: &[String]) -> Result<ExportArgs, String> {
+    let parsed = parse_args(args, &["--recipe", "--options"], &[])?;
+    check_max_positionals(&parsed.positionals, 1)?;
+    let raw_path = parsed
+        .positionals
+        .first()
+        .cloned()
+        .ok_or("Missing RAW file path")?;
+    let options = parse_last_value(&parsed, "--options", |o| {
+        serde_json::from_str::<ExportOptions>(o)
+            .map_err(|e| format!("Invalid export options: {e}"))
+    })?
+    .unwrap_or_default();
+    Ok(ExportArgs {
+        raw_path,
+        recipe_arg: parsed.value("--recipe").map(str::to_string),
+        options,
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BenchArgs {
+    pub photo: Option<String>,
+    pub runs: usize,
+}
+
+pub(crate) fn parse_bench_args(args: &[String]) -> Result<BenchArgs, String> {
+    let parsed = parse_args(args, &["--runs"], &[])?;
+    check_max_positionals(&parsed.positionals, 1)?;
+    let runs = parse_last_value(&parsed, "--runs", |v| parse_usize_min("--runs", v, 1))?
+        .unwrap_or(5);
+    Ok(BenchArgs {
+        photo: parsed.positionals.first().cloned(),
+        runs,
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AiMaskArgs {
+    pub photo: String,
+    pub kind: String,
+    pub model: Option<String>,
+}
+
+pub(crate) fn parse_ai_mask_args(args: &[String]) -> Result<AiMaskArgs, String> {
+    let parsed = parse_args(args, &["--kind", "--model"], &[])?;
+    check_max_positionals(&parsed.positionals, 1)?;
+    let photo = parsed
+        .positionals
+        .first()
+        .cloned()
+        .ok_or("Usage: ai-mask <photo> [--kind subject|sky] [--model file.onnx]")?;
+    Ok(AiMaskArgs {
+        photo,
+        kind: parsed.value("--kind").unwrap_or("subject").to_string(),
+        model: parsed.value("--model").map(str::to_string),
+    })
+}
+
+pub(crate) fn parse_single_raw_path(args: &[String]) -> Result<String, String> {
+    let pos = parse_positionals(args);
+    check_max_positionals(&pos, 1)?;
+    pos.into_iter().next().ok_or_else(|| "Missing RAW file path".to_string())
+}
+
+pub(crate) fn parse_ai_social_args(args: &[String]) -> Result<(String, String), String> {
+    let pos = parse_positionals(args);
+    check_max_positionals(&pos, 2)?;
+    let raw_path = pos
+        .first()
+        .cloned()
+        .ok_or_else(|| "Missing RAW file path".to_string())?;
+    let platform = pos.get(1).cloned().unwrap_or_else(|| "ig".to_string());
+    Ok((raw_path, platform))
+}
+
+pub(crate) fn parse_scan_args(args: &[String]) -> Result<String, String> {
+    let pos = parse_positionals(args);
+    check_max_positionals(&pos, 1)?;
+    Ok(pos.into_iter().next().unwrap_or_else(|| ".".to_string()))
+}
+
+pub(crate) fn parse_cameras_args(args: &[String]) -> Result<Option<String>, String> {
+    let pos = parse_positionals(args);
+    check_max_positionals(&pos, 1)?;
+    Ok(pos.into_iter().next().map(|f| f.to_lowercase()))
+}
+
 pub fn dispatch(args: &[String]) {
     if args.len() < 2 {
         eprintln!(
@@ -149,127 +474,82 @@ pub fn dispatch(args: &[String]) {
     }
 
     match args[1].as_str() {
-        "inspect" => {
-            if args.len() < 3 {
-                print_json::<()>(&ResponseWrapper::err("Missing RAW file path"));
-                return;
-            }
-            match inspect::inspect_file(&args[2]) {
+        "inspect" => match parse_single_raw_path(&args[2..]) {
+            Ok(path) => match inspect::inspect_file(&path) {
                 Ok(res) => print_json(&ResponseWrapper::ok(res)),
                 Err(e) => print_json::<()>(&ResponseWrapper::err(e)),
-            }
-        }
+            },
+            Err(e) => print_json::<()>(&ResponseWrapper::err(e)),
+        },
         "render" => {
-            if args.len() < 3 {
-                print_json::<()>(&ResponseWrapper::err("Missing RAW file path"));
-                return;
-            }
-            let raw_path = &args[2];
-            let mut recipe = Recipe::default();
-            let mut split = 0.0f32;
-            let mut out_path = security::get_secure_preview_dir()
-                .join("omastudio_preview.ppm")
-                .to_string_lossy()
-                .to_string();
-
-            let mut idx = 3;
-            while idx < args.len() {
-                match args[idx].as_str() {
-                    "--recipe" if idx + 1 < args.len() => {
-                        match read_recipe_arg(&args[idx + 1]) {
-                            Ok(r) => recipe = r,
-                            Err(e) => {
-                                print_json::<()>(&ResponseWrapper::err(e));
-                                return;
-                            }
-                        }
-                        idx += 2;
-                    }
-                    "--split" if idx + 1 < args.len() => {
-                        split = args[idx + 1].parse().unwrap_or(0.0);
-                        idx += 2;
-                    }
-                    "--out" if idx + 1 < args.len() => {
-                        out_path = args[idx + 1].clone();
-                        idx += 2;
-                    }
-                    _ => idx += 1,
+            let parsed = match parse_render_args(&args[2..]) {
+                Ok(p) => p,
+                Err(e) => {
+                    print_json::<()>(&ResponseWrapper::err(e));
+                    return;
                 }
-            }
-
-            match inspect::render_file(raw_path, &recipe, split, &out_path) {
+            };
+            let recipe = match parsed.recipe_arg {
+                Some(r) => match read_recipe_arg(&r) {
+                    Ok(rec) => rec,
+                    Err(e) => {
+                        print_json::<()>(&ResponseWrapper::err(e));
+                        return;
+                    }
+                },
+                None => Recipe::default(),
+            };
+            let out_path = parsed.out_path.unwrap_or_else(|| {
+                security::get_secure_preview_dir()
+                    .join("omastudio_preview.ppm")
+                    .to_string_lossy()
+                    .to_string()
+            });
+            match inspect::render_file(&parsed.raw_path, &recipe, parsed.split, &out_path) {
                 Ok(res) => print_json(&ResponseWrapper::ok(res)),
                 Err(e) => print_json::<()>(&ResponseWrapper::err(e)),
             }
         }
-        "ai-auto" => {
-            if args.len() < 3 {
-                print_json::<()>(&ResponseWrapper::err("Missing RAW file path"));
-                return;
-            }
-            match inspect::run_ai_auto(&args[2]) {
+        "ai-auto" => match parse_single_raw_path(&args[2..]) {
+            Ok(path) => match inspect::run_ai_auto(&path) {
                 Ok(res) => print_json(&ResponseWrapper::ok(res)),
                 Err(e) => print_json::<()>(&ResponseWrapper::err(e)),
-            }
-        }
-        "ai-jev" => {
-            if args.len() < 3 {
-                print_json::<()>(&ResponseWrapper::err("Missing RAW file path"));
-                return;
-            }
-            match inspect::run_ai_jev(&args[2]) {
+            },
+            Err(e) => print_json::<()>(&ResponseWrapper::err(e)),
+        },
+        "ai-jev" => match parse_single_raw_path(&args[2..]) {
+            Ok(path) => match inspect::run_ai_jev(&path) {
                 Ok(res) => print_json(&ResponseWrapper::ok(res)),
                 Err(e) => print_json::<()>(&ResponseWrapper::err(e)),
-            }
-        }
-        "ai-social" => {
-            if args.len() < 3 {
-                print_json::<()>(&ResponseWrapper::err("Missing RAW file path"));
-                return;
-            }
-            let platform = if args.len() >= 4 { &args[3] } else { "ig" };
-            match inspect::run_ai_social(&args[2], platform) {
+            },
+            Err(e) => print_json::<()>(&ResponseWrapper::err(e)),
+        },
+        "ai-social" => match parse_ai_social_args(&args[2..]) {
+            Ok((path, platform)) => match inspect::run_ai_social(&path, &platform) {
                 Ok(res) => print_json(&ResponseWrapper::ok(res)),
                 Err(e) => print_json::<()>(&ResponseWrapper::err(e)),
-            }
-        }
+            },
+            Err(e) => print_json::<()>(&ResponseWrapper::err(e)),
+        },
         "export" => {
-            if args.len() < 3 {
-                print_json::<()>(&ResponseWrapper::err("Missing RAW file path"));
-                return;
-            }
-            let raw_path = &args[2];
-            let mut recipe = Recipe::default();
-            let mut options = ExportOptions::default();
-
-            let mut idx = 3;
-            while idx < args.len() {
-                match args[idx].as_str() {
-                    "--recipe" if idx + 1 < args.len() => {
-                        match read_recipe_arg(&args[idx + 1]) {
-                            Ok(r) => recipe = r,
-                            Err(e) => {
-                                print_json::<()>(&ResponseWrapper::err(e));
-                                return;
-                            }
-                        }
-                        idx += 2;
-                    }
-                    "--options" if idx + 1 < args.len() => {
-                        match serde_json::from_str::<ExportOptions>(&args[idx + 1]) {
-                            Ok(o) => options = o,
-                            Err(e) => {
-                                print_json::<()>(&ResponseWrapper::err(format!("Invalid export options: {e}")));
-                                return;
-                            }
-                        }
-                        idx += 2;
-                    }
-                    _ => idx += 1,
+            let parsed = match parse_export_args(&args[2..]) {
+                Ok(p) => p,
+                Err(e) => {
+                    print_json::<()>(&ResponseWrapper::err(e));
+                    return;
                 }
-            }
-
-            match export_photo(raw_path, &recipe, &options) {
+            };
+            let recipe = match parsed.recipe_arg {
+                Some(r) => match read_recipe_arg(&r) {
+                    Ok(rec) => rec,
+                    Err(e) => {
+                        print_json::<()>(&ResponseWrapper::err(e));
+                        return;
+                    }
+                },
+                None => Recipe::default(),
+            };
+            match export_photo(&parsed.raw_path, &recipe, &parsed.options) {
                 Ok(dest) => print_json(&ResponseWrapper::ok(ExportResult {
                     exported_path: dest.to_string_lossy().to_string(),
                 })),
@@ -284,54 +564,52 @@ pub fn dispatch(args: &[String]) {
         "fuji-calibrate" => fuji::run_calibrate(&args[2..]),
         "medium-format" => medium_format::run(&args[2..]),
         "icc" => {
-            if args.len() < 3 || args[2] == "list" {
+            if args.len() < 3 {
                 print_json(&ResponseWrapper::ok(icc::list_icc_profiles()));
+            } else if args[2] == "list" {
+                match parse_no_args(&args[3..]) {
+                    Ok(()) => print_json(&ResponseWrapper::ok(icc::list_icc_profiles())),
+                    Err(e) => print_json::<()>(&ResponseWrapper::err(e)),
+                }
             } else {
                 print_json::<()>(&ResponseWrapper::err("Unknown icc subcommand"));
             }
         }
-        "scan" => {
-            let dir = if args.len() >= 3 { &args[2] } else { "." };
-            match inspect::scan_directory(dir) {
+        "scan" => match parse_scan_args(&args[2..]) {
+            Ok(dir) => match inspect::scan_directory(&dir) {
                 Ok(items) => print_json(&ResponseWrapper::ok(items)),
                 Err(e) => print_json::<()>(&ResponseWrapper::err(e)),
-            }
-        }
+            },
+            Err(e) => print_json::<()>(&ResponseWrapper::err(e)),
+        },
         "dag" => inspect::run_dag(),
-        "cameras" => {
-            let filter = args.get(2).map(|f| f.to_lowercase());
-            let cameras: Vec<String> = raw::supported_cameras()
-                .into_iter()
-                .filter(|c| filter.as_ref().is_none_or(|f| c.to_lowercase().contains(f)))
-                .collect();
-            print_json(&ResponseWrapper::ok(cameras));
-        }
+        "cameras" => match parse_cameras_args(&args[2..]) {
+            Ok(filter) => {
+                let cameras: Vec<String> = raw::supported_cameras()
+                    .into_iter()
+                    .filter(|c| filter.as_ref().is_none_or(|f| c.to_lowercase().contains(f)))
+                    .collect();
+                print_json(&ResponseWrapper::ok(cameras));
+            }
+            Err(e) => print_json::<()>(&ResponseWrapper::err(e)),
+        },
         "status" | "--status" => inspect::run_status(),
         "gpu" => print_json(&ResponseWrapper::ok(gpu::status())),
-        "bench" => {
-            let runs = args
-                .iter()
-                .position(|a| a == "--runs")
-                .and_then(|i| args.get(i + 1))
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(5);
-            let photo = args.get(2).filter(|a| !a.starts_with("--")).map(String::as_str);
-            match bench::run(photo, runs) {
+        "bench" => match parse_bench_args(&args[2..]) {
+            Ok(b) => match bench::run(b.photo.as_deref(), b.runs) {
                 Ok(v) => print_json(&ResponseWrapper::ok(v)),
                 Err(e) => print_json::<()>(&ResponseWrapper::err(e)),
-            }
-        }
+            },
+            Err(e) => print_json::<()>(&ResponseWrapper::err(e)),
+        },
         "mcp" => mcp::run(),
         "ai" => ai::run(&args[2..]),
         "xmp" => xmp::run(&args[2..]),
         "cloud" => cloud::run(&args[2..]),
         "npu" => print_json(&ResponseWrapper::ok(ml::status())),
         "ai-mask" => {
-            let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-            let result = match args.get(2).filter(|a| !a.starts_with("--")) {
-                Some(photo) => ai::run_mask(photo, flag("--kind").as_deref().unwrap_or("subject"), flag("--model")),
-                None => Err("Usage: ai-mask <photo> [--kind subject|sky] [--model file.onnx]".to_string()),
-            };
+            let result = parse_ai_mask_args(&args[2..])
+                .and_then(|m| ai::run_mask(&m.photo, &m.kind, m.model));
             match result {
                 Ok(v) => print_json(&ResponseWrapper::ok(v)),
                 Err(e) => print_json::<()>(&ResponseWrapper::err(e)),
@@ -405,4 +683,460 @@ fn print_help() {
     println!("  theme                                 Display current Omarchy system theme and colors");
     println!("  version                               Print engine version");
     println!("  help                                  Show this help reference");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn sv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn shared_parser_handles_flags_dashdash_equals_and_errors() {
+        // Both <flags> -- <positionals> and <positionals> <flags>
+        let p1 = parse_args(&sv(&["--out", "a.jpg", "--force", "--", "-in.raf"]), &["--out"], &["--force"]).unwrap();
+        assert_eq!(p1.value("--out"), Some("a.jpg"));
+        assert!(p1.has("--force"));
+        assert_eq!(p1.positionals, sv(&["-in.raf"]));
+
+        let p2 = parse_args(&sv(&["in.raf", "--out=b.jpg", "--force"]), &["--out"], &["--force"]).unwrap();
+        assert_eq!(p2.value("--out"), Some("b.jpg"));
+        assert!(p2.has("--force"));
+        assert_eq!(p2.positionals, sv(&["in.raf"]));
+
+        // Repeated valued flags: last wins, but parse_last_value validates every occurrence
+        let p3 = parse_args(&sv(&["--rating", "abc", "--rating", "4"]), &["--rating"], &[]).unwrap();
+        assert_eq!(p3.value("--rating"), Some("4"));
+        assert!(parse_last_value(&p3, "--rating", |v| parse_u8_in_range("--rating", v, 0, 5)).is_err());
+
+        // Reject --bool=value, --unknown, -o, missing value
+        assert!(parse_args(&sv(&["--force=true"]), &[], &["--force"]).is_err());
+        assert!(parse_args(&sv(&["--unknown=1"]), &["--out"], &[]).is_err());
+        assert!(parse_args(&sv(&["--unknown"]), &["--out"], &[]).is_err());
+        assert!(parse_args(&sv(&["-o", "x"]), &["--out"], &[]).is_err());
+        assert!(parse_args(&sv(&["a.raf", "--out"]), &["--out"], &[]).is_err());
+
+        // Double -- preserves second "--" as positional
+        let p4 = parse_args(&sv(&["--", "--", "-o", "a.raf"]), &["--out"], &[]).unwrap();
+        assert_eq!(p4.positionals, sv(&["--", "-o", "a.raf"]));
+
+        // parse_positionals strips ONLY first "--" anywhere
+        assert_eq!(parse_positionals(&sv(&["acc", "--Archive"])), sv(&["acc", "--Archive"]));
+        assert_eq!(parse_positionals(&sv(&["--", "acc", "--Archive"])), sv(&["acc", "--Archive"]));
+        assert_eq!(parse_positionals(&sv(&["acc", "--", "--f.jpg", "--Dest"])), sv(&["acc", "--f.jpg", "--Dest"]));
+        assert_eq!(parse_positionals(&sv(&["--", "-weird.raf"])), sv(&["-weird.raf"]));
+        assert_eq!(parse_positionals(&sv(&["-weird.raf"])), sv(&["-weird.raf"]));
+        assert_eq!(parse_positionals(&sv(&["--", "--"])), sv(&["--"]));
+    }
+
+    #[test]
+    fn o13_flag_value_collisions_are_eliminated_across_all_cli_modules() {
+        // ai edit --prompt --recipe --recipe -
+        for args in [
+            sv(&["edit", "a.raf", "--prompt", "--recipe", "--recipe", "-"]),
+            sv(&["edit", "--prompt", "--recipe", "--recipe", "-", "--", "a.raf"]),
+        ] {
+            assert_eq!(
+                ai::parse_command(&args).unwrap(),
+                ai::AiCommand::Edit {
+                    photo: "a.raf".into(),
+                    prompt: "--recipe".into(),
+                    recipe: Some("-".into()),
+                    provider_id: None,
+                    model: None,
+                }
+            );
+        }
+
+        // xmp import --from --save and xmp import -- --save
+        assert_eq!(
+            xmp::parse_command(&sv(&["import", "a.raf", "--from", "--save"])).unwrap(),
+            xmp::XmpCommand::Import {
+                photo: "a.raf".into(),
+                from: Some(PathBuf::from("--save")),
+                save: false,
+            }
+        );
+        assert_eq!(
+            xmp::parse_command(&sv(&["import", "--", "--save"])).unwrap(),
+            xmp::XmpCommand::Import {
+                photo: "--save".into(),
+                from: None,
+                save: false,
+            }
+        );
+
+        // xmp export --out --force (and positional --force after --)
+        assert_eq!(
+            xmp::parse_command(&sv(&["export", "a.raf", "--out", "--force"])).unwrap(),
+            xmp::XmpCommand::Export {
+                photo: "a.raf".into(),
+                recipe: None,
+                out: Some(PathBuf::from("--force")),
+                force: false,
+            }
+        );
+        assert_eq!(
+            xmp::parse_command(&sv(&["export", "--out", "--force", "--", "--force"])).unwrap(),
+            xmp::XmpCommand::Export {
+                photo: "--force".into(),
+                recipe: None,
+                out: Some(PathBuf::from("--force")),
+                force: false,
+            }
+        );
+
+        // cloud connect --client-id / --client-secret 7-case matrix
+        assert_eq!(
+            cloud::parse_command(&sv(&["connect", "--client-id", "--client-secret-stdin", "--", "gdrive"])).unwrap(),
+            cloud::CloudCommand::Connect {
+                service: "gdrive".into(),
+                client_id: "--client-secret-stdin".into(),
+                client_secret_stdin: false,
+            }
+        );
+        assert_eq!(
+            cloud::parse_command(&sv(&["connect", "--client-id", "--client-secret", "--", "gdrive"])).unwrap(),
+            cloud::CloudCommand::Connect {
+                service: "gdrive".into(),
+                client_id: "--client-secret".into(),
+                client_secret_stdin: false,
+            }
+        );
+        for bad in [
+            sv(&["connect", "gdrive", "--client-secret"]),
+            sv(&["connect", "gdrive", "--client-secret", "secret"]),
+            sv(&["connect", "gdrive", "--client-secret=secret"]),
+        ] {
+            let err = cloud::parse_command(&bad).err().unwrap();
+            assert!(err.contains("disallowed"), "expected disallowed error for {bad:?}, got {err}");
+        }
+        assert_eq!(
+            cloud::parse_command(&sv(&["connect", "--", "--client-secret"])).unwrap(),
+            cloud::CloudCommand::Connect {
+                service: "--client-secret".into(),
+                client_id: String::new(),
+                client_secret_stdin: false,
+            }
+        );
+
+        // fuji-pixel-shift -- --out b.raf
+        assert_eq!(
+            fuji::parse_pixel_shift_command(&sv(&["--", "--out", "b.raf"])).unwrap(),
+            (vec![PathBuf::from("--out"), PathBuf::from("b.raf")], None)
+        );
+        assert_eq!(
+            fuji::parse_pixel_shift_command(&sv(&["--out", "merged.dng", "--", "--out", "b.raf"])).unwrap(),
+            (
+                vec![PathBuf::from("--out"), PathBuf::from("b.raf")],
+                Some(PathBuf::from("merged.dng"))
+            )
+        );
+
+        // medium-format lcc-create white.iiq --out --lensfun
+        assert_eq!(
+            medium_format::parse_command(&sv(&["lcc-create", "white.iiq", "--out", "--lensfun"])).unwrap(),
+            medium_format::MediumFormatCommand::LccCreate {
+                path: PathBuf::from("white.iiq"),
+                out: Some(PathBuf::from("--lensfun")),
+                lensfun: false,
+                maker: None,
+                model: None,
+                mount: None,
+                crop: 1.0,
+            }
+        );
+
+        // ai-mask --kind --model --model m.onnx -- photo.raf
+        assert_eq!(
+            parse_ai_mask_args(&sv(&["--kind", "--model", "--model", "m.onnx", "--", "photo.raf"])).unwrap(),
+            AiMaskArgs {
+                photo: "photo.raf".into(),
+                kind: "--model".into(),
+                model: Some("m.onnx".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn o14_qml_contract_and_zero_flag_dash_dash_paths_work_in_canonical_and_legacy_forms() {
+        // Zero-flag cloud commands (with & without --, including mid-position --)
+        assert_eq!(
+            cloud::parse_command(&sv(&["list", "acc", "--Archive"])).unwrap(),
+            cloud::CloudCommand::List { account: "acc".into(), path: "--Archive".into() }
+        );
+        assert_eq!(
+            cloud::parse_command(&sv(&["list", "--", "acc", "--Archive"])).unwrap(),
+            cloud::CloudCommand::List { account: "acc".into(), path: "--Archive".into() }
+        );
+        assert_eq!(
+            cloud::parse_command(&sv(&["fetch", "acc", "--IMG.RAF"])).unwrap(),
+            cloud::CloudCommand::Fetch { account: "acc".into(), path: "--IMG.RAF".into() }
+        );
+        assert_eq!(
+            cloud::parse_command(&sv(&["fetch", "--", "acc", "--IMG.RAF"])).unwrap(),
+            cloud::CloudCommand::Fetch { account: "acc".into(), path: "--IMG.RAF".into() }
+        );
+        assert_eq!(
+            cloud::parse_command(&sv(&["upload", "acc", "photo.jpg", "--Favorites"])).unwrap(),
+            cloud::CloudCommand::Upload {
+                account: "acc".into(),
+                file: "photo.jpg".into(),
+                dir: Some("--Favorites".into()),
+            }
+        );
+        assert_eq!(
+            cloud::parse_command(&sv(&["upload", "acc", "--", "--f.jpg", "--Dest"])).unwrap(),
+            cloud::CloudCommand::Upload {
+                account: "acc".into(),
+                file: "--f.jpg".into(),
+                dir: Some("--Dest".into()),
+            }
+        );
+        assert_eq!(
+            cloud::parse_command(&sv(&["upload", "--", "acc", "--f.jpg", "--Dest"])).unwrap(),
+            cloud::CloudCommand::Upload {
+                account: "acc".into(),
+                file: "--f.jpg".into(),
+                dir: Some("--Dest".into()),
+            }
+        );
+        assert_eq!(
+            cloud::parse_command(&sv(&["disconnect", "--acct"])).unwrap(),
+            cloud::CloudCommand::Disconnect { account: "--acct".into() }
+        );
+        assert_eq!(
+            cloud::parse_command(&sv(&["disconnect", "--", "--acct"])).unwrap(),
+            cloud::CloudCommand::Disconnect { account: "--acct".into() }
+        );
+
+        // Zero-flag top-level & medium-format commands
+        assert_eq!(parse_single_raw_path(&sv(&["-weird.raf"])).unwrap(), "-weird.raf");
+        assert_eq!(parse_single_raw_path(&sv(&["--", "-weird.raf"])).unwrap(), "-weird.raf");
+        assert_eq!(parse_single_raw_path(&sv(&["--IMG.RAF"])).unwrap(), "--IMG.RAF");
+        assert_eq!(parse_ai_social_args(&sv(&["--", "-weird.raf", "story"])).unwrap(), ("-weird.raf".into(), "story".into()));
+        assert_eq!(parse_scan_args(&sv(&["--", "--Archive"])).unwrap(), "--Archive");
+        assert_eq!(parse_cameras_args(&sv(&["--", "-GFX"])).unwrap(), Some("-gfx".into()));
+        assert_eq!(
+            medium_format::parse_command(&sv(&["info", "--", "--IMG.3FR"])).unwrap(),
+            medium_format::MediumFormatCommand::Info { path: PathBuf::from("--IMG.3FR") }
+        );
+
+        // All remaining QML contract rows (canonical <flags> -- <pos> AND legacy <pos> <flags>)
+        assert_eq!(
+            xmp::parse_command(&sv(&["import", "--", "-p.raf"])).unwrap(),
+            xmp::XmpCommand::Import { photo: "-p.raf".into(), from: None, save: false }
+        );
+        assert_eq!(
+            xmp::parse_command(&sv(&["export", "--recipe", "-", "--force", "--", "-p.raf"])).unwrap(),
+            xmp::XmpCommand::Export { photo: "-p.raf".into(), recipe: Some("-".into()), out: None, force: true }
+        );
+        assert_eq!(
+            xmp::parse_command(&sv(&["export", "p.raf", "--recipe", "-", "--force"])).unwrap(),
+            xmp::XmpCommand::Export { photo: "p.raf".into(), recipe: Some("-".into()), out: None, force: true }
+        );
+        assert_eq!(
+            catalog::parse_command(&sv(&["query", "--search", "--rating"])).unwrap(),
+            catalog::CatalogCommand::Query {
+                min_rating: None,
+                flag: None,
+                search_query: Some("--rating".into()),
+                camera_model: None,
+            }
+        );
+        let exp_canon = parse_export_args(&sv(&["--recipe", "-", "--options", r#"{"format":"png"}"#, "--", "-p.raf"])).unwrap();
+        assert_eq!(exp_canon.raw_path, "-p.raf");
+        assert_eq!(exp_canon.recipe_arg.as_deref(), Some("-"));
+        assert_eq!(exp_canon.options.format, "png");
+        let exp_legacy = parse_export_args(&sv(&["p.raf", "--recipe", "-", "--options", r#"{"format":"png"}"#])).unwrap();
+        assert_eq!(exp_legacy.raw_path, "p.raf");
+        assert_eq!(
+            ai::parse_command(&sv(&["use", "--", "omarchy"])).unwrap(),
+            ai::AiCommand::Use {
+                choice: omastudio_engine::ai::provider::Choice {
+                    provider: "omarchy".into(),
+                    model: String::new(),
+                    endpoint: None,
+                }
+            }
+        );
+        assert_eq!(
+            ai::parse_command(&sv(&["key", "--", "anthropic"])).unwrap(),
+            ai::AiCommand::Key {
+                provider: omastudio_engine::ai::provider::find("anthropic").unwrap(),
+                delete: false,
+            }
+        );
+        assert_eq!(
+            ai::parse_command(&sv(&["use", "--", "openai", "gpt-4o"])).unwrap(),
+            ai::AiCommand::Use {
+                choice: omastudio_engine::ai::provider::Choice {
+                    provider: "openai".into(),
+                    model: "gpt-4o".into(),
+                    endpoint: None,
+                }
+            }
+        );
+        assert_eq!(
+            parse_ai_mask_args(&sv(&["--kind", "sky", "--", "-p.raf"])).unwrap(),
+            AiMaskArgs { photo: "-p.raf".into(), kind: "sky".into(), model: None }
+        );
+        assert_eq!(
+            parse_ai_mask_args(&sv(&["p.raf", "--kind", "sky"])).unwrap(),
+            AiMaskArgs { photo: "p.raf".into(), kind: "sky".into(), model: None }
+        );
+
+        // fuji-recipe direct-file vs subcommand (including 21st MainWindow.qml:840 site)
+        assert_eq!(
+            fuji::parse_recipe_command(&sv(&["--", "photo.raf"])).unwrap(),
+            fuji::FujiRecipeCommand::Read { path: "photo.raf".into(), label: None, device: None }
+        );
+        assert_eq!(
+            fuji::parse_recipe_command(&sv(&["--", "list"])).unwrap(),
+            fuji::FujiRecipeCommand::Read { path: "list".into(), label: None, device: None }
+        );
+        assert_eq!(
+            fuji::parse_recipe_command(&sv(&["--", "save"])).unwrap(),
+            fuji::FujiRecipeCommand::Read { path: "save".into(), label: None, device: None }
+        );
+        assert_eq!(
+            fuji::parse_recipe_command(&sv(&["--", "-weird.raf"])).unwrap(),
+            fuji::FujiRecipeCommand::Read { path: "-weird.raf".into(), label: None, device: None }
+        );
+        assert_eq!(
+            fuji::parse_recipe_command(&sv(&["--label", "L", "--", "photo.raf"])).unwrap(),
+            fuji::FujiRecipeCommand::Read { path: "photo.raf".into(), label: Some("L".into()), device: None }
+        );
+        assert_eq!(
+            fuji::parse_recipe_command(&sv(&["photo.raf", "--label", "L"])).unwrap(),
+            fuji::FujiRecipeCommand::Read { path: "photo.raf".into(), label: Some("L".into()), device: None }
+        );
+        assert_eq!(
+            fuji::parse_recipe_command(&sv(&["save", "--", "-photo.raf"])).unwrap(),
+            fuji::FujiRecipeCommand::Save { path: "-photo.raf".into(), label: None, device: None }
+        );
+        assert!(fuji::parse_recipe_command(&sv(&["--"])).is_err());
+
+        // fuji-camera convert & write-preset canonical + legacy
+        assert_eq!(
+            fuji::parse_camera_command(&sv(&["convert", "--recipe", "r.fp1", "--", "-p.raf"])).unwrap(),
+            fuji::FujiCameraCommand::Convert {
+                raf_path: "-p.raf".into(),
+                recipe: Some("r.fp1".into()),
+                out: None,
+            }
+        );
+        assert_eq!(
+            fuji::parse_camera_command(&sv(&["convert", "p.raf", "--recipe", "r.fp1"])).unwrap(),
+            fuji::FujiCameraCommand::Convert {
+                raf_path: "p.raf".into(),
+                recipe: Some("r.fp1".into()),
+                out: None,
+            }
+        );
+        assert_eq!(
+            fuji::parse_camera_command(&sv(&["write-preset", "--", "C3", "-r.fp1"])).unwrap(),
+            fuji::FujiCameraCommand::WritePreset { slot: 3, src: "-r.fp1".into(), label: None }
+        );
+    }
+
+    #[test]
+    fn d10_strict_numeric_flag_and_endpoint_validation_rejects_bad_inputs() {
+        // render --split
+        for bad in ["abc", "-0.1", "1.1", "NaN", "inf", "-inf"] {
+            assert!(parse_render_args(&sv(&["a.raf", "--split", bad])).is_err(), "split={bad}");
+        }
+        for ok in ["0.0", "0.5", "1.0"] {
+            assert!(parse_render_args(&sv(&["a.raf", "--split", ok])).is_ok(), "split={ok}");
+        }
+        assert!(parse_render_args(&sv(&["a.raf", "--recpie", "{}"])).is_err());
+        assert!(parse_render_args(&sv(&["a.raf", "--out"])).is_err());
+
+        // export
+        assert!(parse_export_args(&sv(&["a.raf", "--unknown", "1"])).is_err());
+        assert!(parse_export_args(&sv(&["a.raf", "-o", "out"])).is_err());
+        assert!(parse_export_args(&sv(&["a.raf", "--recipe"])).is_err());
+        assert!(parse_export_args(&sv(&["a.raf", "extra.raf"])).is_err());
+
+        // catalog query & cull
+        for bad in ["abc", "-1", "6"] {
+            assert!(catalog::parse_command(&sv(&["query", "--rating", bad])).is_err());
+            assert!(catalog::parse_command(&sv(&["cull", "a.raf", "--rating", bad])).is_err());
+        }
+        for ok in ["0", "5"] {
+            assert!(catalog::parse_command(&sv(&["query", "--rating", ok])).is_ok());
+            assert!(catalog::parse_command(&sv(&["cull", "a.raf", "--rating", ok])).is_ok());
+        }
+        assert!(catalog::parse_command(&sv(&["query", "--ratng", "4"])).is_err());
+        assert!(catalog::parse_command(&sv(&["query", "stray"])).is_err());
+        assert!(catalog::parse_command(&sv(&["cull", "a.raf", "--unknown"])).is_err());
+        assert!(catalog::parse_command(&sv(&["cull", "a.raf", "--rating"])).is_err());
+        assert_eq!(
+            catalog::parse_command(&sv(&["cull", "--rating", "5", "--flag", "pick", "--", "--photo.raf"])).unwrap(),
+            catalog::CatalogCommand::Cull {
+                path: "--photo.raf".into(),
+                rating: Some(5),
+                flag: Some("pick".into()),
+                color: None,
+            }
+        );
+
+        // bench --runs
+        for bad in ["0", "-1", "abc"] {
+            assert!(parse_bench_args(&sv(&["--runs", bad])).is_err());
+        }
+        assert!(parse_bench_args(&sv(&["--unknown"])).is_err());
+        assert_eq!(
+            parse_bench_args(&sv(&["--runs", "3", "--", "-photo.raf"])).unwrap(),
+            BenchArgs { photo: Some("-photo.raf".into()), runs: 3 }
+        );
+
+        // medium-format lcc-create --crop (validated even without --lensfun!)
+        for bad in ["0", "-1", "NaN", "inf", "abc"] {
+            assert!(medium_format::parse_command(&sv(&["lcc-create", "w.iiq", "--crop", bad])).is_err());
+        }
+        assert!(medium_format::parse_command(&sv(&["lcc-create", "w.iiq", "--crop", "0.79"])).is_ok());
+        assert!(medium_format::parse_command(&sv(&["tether", "iso", "notanumber", "--experimental"])).is_err());
+        assert!(medium_format::parse_command(&sv(&["tether", "unknown"])).is_err());
+
+        // fuji-camera write-preset slot validation (no USB required)
+        for bad in ["0", "8", "CCC1", "abc"] {
+            assert!(fuji::parse_camera_command(&sv(&["write-preset", bad, "r.fp1"])).is_err());
+        }
+        for (raw, expected) in [("1", 1), ("7", 7), ("C1", 1), ("c7", 7)] {
+            assert_eq!(
+                fuji::parse_camera_command(&sv(&["write-preset", raw, "r.fp1"])).unwrap(),
+                fuji::FujiCameraCommand::WritePreset {
+                    slot: expected,
+                    src: "r.fp1".into(),
+                    label: None,
+                }
+            );
+        }
+
+        // ai use --endpoint validation via checked_endpoint
+        for bad in [
+            "http://example.com/v1",
+            "https://user:pass@example.com/v1",
+            "ftp://example.com/v1",
+            "",
+            "   ",
+        ] {
+            assert!(
+                ai::parse_command(&sv(&["use", "openai", "gpt-4o", "--endpoint", bad])).is_err(),
+                "endpoint={bad:?} must be rejected"
+            );
+        }
+        assert!(
+            ai::parse_command(&sv(&["use", "openai", "gpt-4o", "--endpoint", "https://api.example.com/v1/chat/completions"]))
+                .is_ok()
+        );
+        assert!(
+            ai::parse_command(&sv(&["use", "ollama", "qwen", "--endpoint", "http://127.0.0.1:8080/v1/chat/completions"]))
+                .is_ok()
+        );
+    }
 }

@@ -481,11 +481,13 @@ def t4_05_multi_account_agent_and_skills_onboarding_workflow() -> None:
         write_secret_file(sb.xdg_config / "omarchy" / "defaults" / "agent", "claude\n")
         photo = make_synthetic_png(sb.root / "studio.png")
 
-        # Step 3: Run real engine through omastudio launcher with Main-account empty-string pin & GROK_HOME
+        # Step 3: Run real engine through omastudio launcher with Main-account empty-string pin & cross-agent vars
         p_edit = sb.run(
             ["ai", "edit", str(photo), "--provider", "omarchy", "--prompt", "Editorial B&W"],
             env_overrides={
+                "CLAUDE_CONFIG_DIR": "/tmp/claude-studio",
                 "OMARCHY_AGENT_CLAUDE_HOME": "",
+                "CODEX_HOME": "/tmp/codex-studio",
                 "GROK_HOME": "/tmp/grok-studio",
                 "UNTRUSTED_TOKEN": "must_be_stripped",
             },
@@ -503,13 +505,14 @@ def t4_05_multi_account_agent_and_skills_onboarding_workflow() -> None:
         assert "OMARCHY_AGENT_CLAUDE_HOME" in cenv and cenv["OMARCHY_AGENT_CLAUDE_HOME"] == "", (
             f"Empty-string OMARCHY_AGENT_CLAUDE_HOME='' pin lost: {cenv.get('OMARCHY_AGENT_CLAUDE_HOME')!r}"
         )
-        assert cenv.get("GROK_HOME") == "/tmp/grok-studio", (
-            f"GROK_HOME mismatch in agent child env: {cenv.get('GROK_HOME')!r}"
+        assert cenv.get("CLAUDE_CONFIG_DIR") == "/tmp/claude-studio", (
+            f"CLAUDE_CONFIG_DIR mismatch in agent child env: {cenv.get('CLAUDE_CONFIG_DIR')!r}"
         )
         assert cenv.get("XDG_STATE_HOME") == str(sb.xdg_state), (
             f"XDG_STATE_HOME mismatch in agent child env: {cenv.get('XDG_STATE_HOME')!r}"
         )
-        assert "UNTRUSTED_TOKEN" not in cenv, "UNTRUSTED_TOKEN leaked into agent child env!"
+        for forbidden in ("CODEX_HOME", "GROK_HOME", "UNTRUSTED_TOKEN"):
+            assert forbidden not in cenv, f"{forbidden} leaked into claude child env!"
 
 
 @e2e_test(
@@ -825,6 +828,9 @@ def t4_08_arch_arm64_packaging_ci_version_and_glassy_release_workflow() -> None:
 
     changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     m_unrel = re.search(r"^## \[Unreleased\]\s*\n(.*?)(?=^## \[|\Z)", changelog, re.MULTILINE | re.DOTALL)
-    assert m_unrel and "N1X" in m_unrel.group(1) and "omarchy-local" in m_unrel.group(1), (
-        "CHANGELOG.md ## [Unreleased] missing N1X and omarchy-local entries"
+    assert m_unrel, "CHANGELOG.md missing ## [Unreleased] section"
+    m_340 = re.search(r"^## \[3\.4\.0\][^\n]*\n(.*?)(?=^## \[|\Z)", changelog, re.MULTILINE | re.DOTALL)
+    section_text = m_unrel.group(1) + ("\n" + m_340.group(1) if m_340 else "")
+    assert "N1X" in section_text and "omarchy-local" in section_text, (
+        "CHANGELOG.md ## [Unreleased]/[3.4.0] missing N1X and omarchy-local entries"
     )

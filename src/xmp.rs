@@ -18,6 +18,8 @@ use crate::recipe::Recipe;
 
 const NS_OMASTUDIO: &str = "https://github.com/ozdil/omarchy-omastudio/xmp/1.0/";
 const MAX_XMP: usize = 4 << 20;
+const MAX_CURVE_POINTS: usize = 256;
+const MAX_SNAPSHOTS: usize = 64;
 
 const HSL_NAMES: [&str; 8] = ["Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta"];
 
@@ -94,51 +96,276 @@ fn finite_or(v: f32, default: f32) -> f32 {
 
 fn num(v: f32) -> String {
     let v = finite_or(v, 0.0);
-    let rounded = (v * 100.0).round() / 100.0;
-    if rounded == rounded.trunc() { format!("{}", rounded as i64) } else { format!("{rounded}") }
+    let rounded = ((f64::from(v) * 100.0).round() / 100.0) as f32;
+    if !rounded.is_finite() {
+        return "0".to_string();
+    }
+    // 9e18 < i64::MAX (9.223e18) so integer formatting never saturates to i64::MAX/MIN.
+    if rounded == rounded.trunc() && rounded.abs() < 9e18 {
+        format!("{}", rounded as i64)
+    } else {
+        format!("{rounded}")
+    }
 }
 
 fn signed(v: f32) -> String {
     let v = finite_or(v, 0.0);
     let s = num(v);
-    if v > 0.0 && !s.starts_with('+') { format!("+{s}") } else { s }
+    if v > 0.0 && s != "0" && !s.starts_with('+') { format!("+{s}") } else { s }
 }
 
-/// Clamps numeric fields on a recipe decoded from an external XMP payload so tampered
-/// or NaN/Inf values cannot enter the pipeline.
-fn sanitize_recipe(r: &mut Recipe) {
+fn sanitize_curve(points: &mut Vec<[f32; 2]>) {
+    points.retain_mut(|p| {
+        if p[0].is_finite() && p[1].is_finite() {
+            p[0] = p[0].clamp(0.0, 1.0);
+            p[1] = p[1].clamp(0.0, 1.0);
+            true
+        } else {
+            false
+        }
+    });
+    points.truncate(MAX_CURVE_POINTS);
+}
+
+fn sanitize_mask_shape(
+    shape: &mut crate::pipeline::layers::MaskShape,
+    brush_masks_kept: &mut usize,
+) {
+    use crate::pipeline::layers::{
+        BrushCache, MAX_BRUSH_MASKS_PER_RECIPE, MAX_BRUSH_STROKES, MAX_POINTS_PER_STROKE, MaskShape,
+    };
+    match shape {
+        MaskShape::LinearGradient { start_x, start_y, end_x, end_y } => {
+            *start_x = finite_or(*start_x, 0.5).clamp(-2.0, 3.0);
+            *start_y = finite_or(*start_y, 0.0).clamp(-2.0, 3.0);
+            *end_x = finite_or(*end_x, 0.5).clamp(-2.0, 3.0);
+            *end_y = finite_or(*end_y, 0.5).clamp(-2.0, 3.0);
+        }
+        MaskShape::RadialGradient { center_x, center_y, radius_x, radius_y, feather } => {
+            *center_x = finite_or(*center_x, 0.5).clamp(-2.0, 3.0);
+            *center_y = finite_or(*center_y, 0.5).clamp(-2.0, 3.0);
+            *radius_x = finite_or(*radius_x, 0.25).clamp(0.001, 5.0);
+            *radius_y = finite_or(*radius_y, 0.25).clamp(0.001, 5.0);
+            *feather = finite_or(*feather, 0.5).clamp(0.0, 1.0);
+        }
+        MaskShape::LumaRange { min_luma, max_luma, falloff } => {
+            *min_luma = finite_or(*min_luma, 0.0).clamp(0.0, 1.0);
+            *max_luma = finite_or(*max_luma, 1.0).clamp(0.0, 1.0);
+            if *min_luma > *max_luma {
+                std::mem::swap(min_luma, max_luma);
+            }
+            *falloff = finite_or(*falloff, 0.1).clamp(0.0, 0.5);
+        }
+        MaskShape::Bitmap { path } => {
+            if !crate::pipeline::layers::is_valid_mask_bitmap_path(path) {
+                path.clear();
+            }
+        }
+        MaskShape::Brush { strokes, aspect, cache } => {
+            *aspect = if aspect.is_finite() && *aspect > 0.0 {
+                aspect.clamp(0.05, 20.0)
+            } else {
+                1.0
+            };
+            strokes.truncate(MAX_BRUSH_STROKES);
+            strokes.retain_mut(|s| {
+                if !s.size.is_finite() || s.size <= 0.0 || !s.flow.is_finite() || s.flow <= 0.0 {
+                    return false;
+                }
+                s.size = s.size.clamp(0.001, 1.0);
+                s.feather = finite_or(s.feather, 0.5).clamp(0.0, 1.0);
+                s.flow = s.flow.clamp(0.0, 1.0);
+                s.points.truncate(MAX_POINTS_PER_STROKE);
+                s.points.retain_mut(|p| {
+                    if p[0].is_finite() && p[1].is_finite() {
+                        p[0] = p[0].clamp(-2.0, 3.0);
+                        p[1] = p[1].clamp(-2.0, 3.0);
+                        true
+                    } else {
+                        false
+                    }
+                });
+                !s.points.is_empty()
+            });
+            *cache = BrushCache::default();
+            if !strokes.is_empty() {
+                if *brush_masks_kept >= MAX_BRUSH_MASKS_PER_RECIPE {
+                    strokes.clear();
+                } else {
+                    *brush_masks_kept += 1;
+                }
+            }
+        }
+        MaskShape::ColorRange { r, g, b, range, feather } => {
+            *r = finite_or(*r, 0.5).clamp(0.0, 1.0);
+            *g = finite_or(*g, 0.5).clamp(0.0, 1.0);
+            *b = finite_or(*b, 0.5).clamp(0.0, 1.0);
+            *range = finite_or(*range, 0.3).clamp(0.0, 1.0);
+            *feather = finite_or(*feather, 0.5).clamp(0.0, 1.0);
+        }
+    }
+}
+
+fn sanitize_recipe_fields(r: &mut Recipe) {
     for (_, get, set) in FIELDS {
         let v = finite_or(get(r), 0.0);
         set(r, v);
     }
-    for i in 0..8 {
-        r.hsl_hue[i] = finite_or(r.hsl_hue[i], 0.0).clamp(-100.0, 100.0);
-        r.hsl_sat[i] = finite_or(r.hsl_sat[i], 0.0).clamp(-100.0, 100.0);
-        r.hsl_lum[i] = finite_or(r.hsl_lum[i], 0.0).clamp(-100.0, 100.0);
+    for v in &mut r.hsl_hue {
+        *v = finite_or(*v, 0.0).clamp(-100.0, 100.0);
+    }
+    for v in &mut r.hsl_sat {
+        *v = finite_or(*v, 0.0).clamp(-100.0, 100.0);
+    }
+    for v in &mut r.hsl_lum {
+        *v = finite_or(*v, 0.0).clamp(-100.0, 100.0);
     }
     r.wb_temperature = finite_or(r.wb_temperature, 5500.0).clamp(1500.0, 50000.0);
     r.wb_tint = finite_or(r.wb_tint, 0.0).clamp(-150.0, 150.0);
     r.baseline_exposure = finite_or(r.baseline_exposure, 0.0).clamp(-6.0, 6.0);
+
+    sanitize_curve(&mut r.curve_points);
+    sanitize_curve(&mut r.curve_points_red);
+    sanitize_curve(&mut r.curve_points_green);
+    sanitize_curve(&mut r.curve_points_blue);
+
+    for wheel in [&mut r.lift, &mut r.gamma, &mut r.gain, &mut r.offset] {
+        for v in wheel.iter_mut() {
+            *v = finite_or(*v, 0.0).clamp(-1.0, 1.0);
+        }
+    }
+    r.lift_luma = finite_or(r.lift_luma, 0.0).clamp(-1.0, 1.0);
+    r.gamma_luma = finite_or(r.gamma_luma, 0.0).clamp(-1.0, 1.0);
+    r.gain_luma = finite_or(r.gain_luma, 0.0).clamp(-1.0, 1.0);
+    r.offset_luma = finite_or(r.offset_luma, 0.0).clamp(-1.0, 1.0);
+
+    r.contrast_pivot = finite_or(r.contrast_pivot, 0.435).clamp(0.0, 1.0);
+    r.color_boost = finite_or(r.color_boost, 0.0).clamp(-100.0, 100.0);
+    r.midtone_detail = finite_or(r.midtone_detail, 0.0).clamp(-100.0, 100.0);
+
+    r.lut_intensity = finite_or(r.lut_intensity, 1.0).clamp(0.0, 1.0);
+    // External XMP sidecars must never trigger reads of arbitrary local .cube paths
+    // or leak local filesystem paths on export.
+    r.lut_path = None;
+
+    r.lens_distortion = finite_or(r.lens_distortion, 0.0).clamp(-100.0, 100.0);
+    r.perspective_vertical = finite_or(r.perspective_vertical, 0.0).clamp(-100.0, 100.0);
+    r.perspective_horizontal = finite_or(r.perspective_horizontal, 0.0).clamp(-100.0, 100.0);
+    r.perspective_scale = finite_or(r.perspective_scale, 100.0).clamp(50.0, 150.0);
+    r.defringe = finite_or(r.defringe, 0.0).clamp(0.0, 100.0);
+
     r.rotation = finite_or(r.rotation, 0.0).clamp(-360.0, 360.0);
     r.crop_x = finite_or(r.crop_x, 0.0).clamp(0.0, 1.0);
     r.crop_y = finite_or(r.crop_y, 0.0).clamp(0.0, 1.0);
     r.crop_w = finite_or(r.crop_w, 1.0).clamp(0.0, 1.0);
     r.crop_h = finite_or(r.crop_h, 1.0).clamp(0.0, 1.0);
     r.rating = r.rating.min(5);
+    if !matches!(r.flag.as_str(), "none" | "pick" | "reject") {
+        r.flag = "none".to_string();
+    }
+
+    r.film_sim_intensity = finite_or(r.film_sim_intensity, 1.0).clamp(0.0, 1.0);
+
+    r.skin_target_hue = finite_or(r.skin_target_hue, 50.0).clamp(0.0, 360.0);
+    r.skin_hue_range = finite_or(r.skin_hue_range, 32.0).clamp(1.0, 180.0);
+    r.skin_uniformity_hue = finite_or(r.skin_uniformity_hue, 0.0).clamp(0.0, 100.0);
+    r.skin_uniformity_sat = finite_or(r.skin_uniformity_sat, 0.0).clamp(0.0, 100.0);
+    r.skin_amount_hue = finite_or(r.skin_amount_hue, 0.0).clamp(-100.0, 100.0);
+    r.skin_amount_sat = finite_or(r.skin_amount_sat, 0.0).clamp(-100.0, 100.0);
+
+    r.mixer_red_in_r = finite_or(r.mixer_red_in_r, 1.0).clamp(-2.0, 2.0);
+    r.mixer_green_in_r = finite_or(r.mixer_green_in_r, 0.0).clamp(-2.0, 2.0);
+    r.mixer_blue_in_r = finite_or(r.mixer_blue_in_r, 0.0).clamp(-2.0, 2.0);
+    r.mixer_red_in_g = finite_or(r.mixer_red_in_g, 0.0).clamp(-2.0, 2.0);
+    r.mixer_green_in_g = finite_or(r.mixer_green_in_g, 1.0).clamp(-2.0, 2.0);
+    r.mixer_blue_in_g = finite_or(r.mixer_blue_in_g, 0.0).clamp(-2.0, 2.0);
+    r.mixer_red_in_b = finite_or(r.mixer_red_in_b, 0.0).clamp(-2.0, 2.0);
+    r.mixer_green_in_b = finite_or(r.mixer_green_in_b, 0.0).clamp(-2.0, 2.0);
+    r.mixer_blue_in_b = finite_or(r.mixer_blue_in_b, 1.0).clamp(-2.0, 2.0);
+
+    r.grain_size = finite_or(r.grain_size, 1.0).clamp(1.0, 3.0);
+    r.grain_roughness = finite_or(r.grain_roughness, 50.0).clamp(0.0, 100.0);
+    r.color_chrome = finite_or(r.color_chrome, 0.0).clamp(0.0, 100.0);
+    r.color_chrome_blue = finite_or(r.color_chrome_blue, 0.0).clamp(0.0, 100.0);
+
+    r.layers.truncate(crate::pipeline::layers::MAX_LAYERS);
+    let mut brush_masks_kept = 0usize;
+    for layer in &mut r.layers {
+        layer.opacity = finite_or(layer.opacity, 1.0).clamp(0.0, 1.0);
+        layer.exposure = finite_or(layer.exposure, 0.0).clamp(-5.0, 5.0);
+        layer.contrast = finite_or(layer.contrast, 0.0).clamp(-100.0, 100.0);
+        layer.highlights = finite_or(layer.highlights, 0.0).clamp(-100.0, 100.0);
+        layer.shadows = finite_or(layer.shadows, 0.0).clamp(-100.0, 100.0);
+        layer.whites = finite_or(layer.whites, 0.0).clamp(-100.0, 100.0);
+        layer.blacks = finite_or(layer.blacks, 0.0).clamp(-100.0, 100.0);
+        layer.saturation = finite_or(layer.saturation, 0.0).clamp(-100.0, 100.0);
+        layer.tint_r = finite_or(layer.tint_r, 0.0).clamp(-1.0, 1.0);
+        layer.tint_g = finite_or(layer.tint_g, 0.0).clamp(-1.0, 1.0);
+        layer.tint_b = finite_or(layer.tint_b, 0.0).clamp(-1.0, 1.0);
+        sanitize_mask_shape(&mut layer.shape, &mut brush_masks_kept);
+        layer.components.truncate(crate::pipeline::layers::MAX_MASK_COMPONENTS);
+        for c in &mut layer.components {
+            sanitize_mask_shape(&mut c.shape, &mut brush_masks_kept);
+        }
+    }
+
+    r.retouch.truncate(crate::pipeline::retouch::MAX_RETOUCH_SPOTS);
+    r.retouch.retain_mut(|s| {
+        let ok = [s.x, s.y, s.source_x, s.source_y, s.radius, s.feather, s.opacity]
+            .iter()
+            .all(|v| v.is_finite())
+            && s.radius > 0.0
+            && s.opacity > 0.0;
+        if ok {
+            s.x = s.x.clamp(-1.0, 2.0);
+            s.y = s.y.clamp(-1.0, 2.0);
+            s.source_x = s.source_x.clamp(-1.0, 2.0);
+            s.source_y = s.source_y.clamp(-1.0, 2.0);
+            s.radius = s.radius.clamp(0.0001, crate::pipeline::retouch::MAX_RETOUCH_RADIUS);
+            s.feather = s.feather.clamp(0.0, 1.0);
+            s.opacity = s.opacity.clamp(0.0, 1.0);
+        }
+        ok
+    });
+}
+
+/// Clamps numeric fields, clears untrusted local paths, and caps variable-length
+/// collections on a recipe decoded from an external XMP payload so tampered or
+/// NaN/Inf values cannot enter the pipeline.
+fn sanitize_recipe(r: &mut Recipe) {
+    sanitize_recipe_fields(r);
+    r.snapshots.truncate(MAX_SNAPSHOTS);
+    r.snapshots.retain_mut(|snap| {
+        let Ok(mut inner) = serde_json::from_value::<Recipe>(snap.recipe.clone()) else {
+            return false;
+        };
+        inner.snapshots.clear();
+        sanitize_recipe_fields(&mut inner);
+        match serde_json::to_value(&inner) {
+            Ok(val) => {
+                snap.recipe = val;
+                true
+            }
+            Err(_) => false,
+        }
+    });
 }
 
 /// Builds the XMP packet.
 pub fn write(recipe: &Recipe, culling: &Culling) -> String {
+    let mut clean_recipe = recipe.clone();
+    sanitize_recipe(&mut clean_recipe);
+
     let mut crs: Vec<(String, String)> = vec![
         ("Version".into(), "15.0".into()),
         ("ProcessVersion".into(), "11.0".into()),
     ];
     // OmaStudio's white balance is relative to the camera's: only "as shot" maps exactly
-    if recipe.wb_temperature == 5500.0 && recipe.wb_tint == 0.0 {
+    if clean_recipe.wb_temperature == 5500.0 && clean_recipe.wb_tint == 0.0 {
         crs.push(("WhiteBalance".into(), "As Shot".into()));
     }
     for (name, get, _) in FIELDS {
-        let v = finite_or(get(recipe), 0.0);
+        let v = finite_or(get(&clean_recipe), 0.0);
         let text = if name.starts_with("Exposure")
             || name.starts_with("Parametric")
             || matches!(*name, "Sharpness" | "LuminanceSmoothing" | "ColorNoiseReduction" | "GrainAmount")
@@ -150,18 +377,18 @@ pub fn write(recipe: &Recipe, culling: &Culling) -> String {
         crs.push(((*name).into(), text));
     }
     for (i, color) in HSL_NAMES.iter().enumerate() {
-        crs.push((format!("HueAdjustment{color}"), num(recipe.hsl_hue[i])));
-        crs.push((format!("SaturationAdjustment{color}"), num(recipe.hsl_sat[i])));
-        crs.push((format!("LuminanceAdjustment{color}"), num(recipe.hsl_lum[i])));
+        crs.push((format!("HueAdjustment{color}"), num(clean_recipe.hsl_hue[i])));
+        crs.push((format!("SaturationAdjustment{color}"), num(clean_recipe.hsl_sat[i])));
+        crs.push((format!("LuminanceAdjustment{color}"), num(clean_recipe.hsl_lum[i])));
     }
-    let crop_x = finite_or(recipe.crop_x, 0.0).clamp(0.0, 1.0);
-    let crop_y = finite_or(recipe.crop_y, 0.0).clamp(0.0, 1.0);
-    let crop_w = finite_or(recipe.crop_w, 1.0).clamp(0.0, 1.0);
-    let crop_h = finite_or(recipe.crop_h, 1.0).clamp(0.0, 1.0);
+    let crop_x = clean_recipe.crop_x;
+    let crop_y = clean_recipe.crop_y;
+    let crop_w = clean_recipe.crop_w;
+    let crop_h = clean_recipe.crop_h;
     let has_crop = crop_w > 0.0 && crop_h > 0.0 && (crop_w < 1.0 || crop_h < 1.0 || crop_x > 0.0 || crop_y > 0.0);
     // Camera Raw's CropAngle is a straightening angle (at most 45°); quarter turns
     // only travel in the OmaStudio recipe
-    let rot = finite_or(recipe.rotation, 0.0);
+    let rot = finite_or(clean_recipe.rotation, 0.0);
     let straighten = rot - (rot / 90.0).round() * 90.0;
     if has_crop || straighten.abs() >= 0.01 {
         let (w, h) = if crop_w > 0.0 && crop_h > 0.0 { (crop_w, crop_h) } else { (1.0, 1.0) };
@@ -174,8 +401,6 @@ pub fn write(recipe: &Recipe, culling: &Culling) -> String {
     }
     crs.push(("HasSettings".into(), "True".into()));
 
-    let mut clean_recipe = recipe.clone();
-    sanitize_recipe(&mut clean_recipe);
     let recipe_json = serde_json::to_string(&clean_recipe).ok();
 
     let mut out = String::new();
@@ -198,7 +423,7 @@ pub fn write(recipe: &Recipe, culling: &Culling) -> String {
     } else {
         out.push_str("  >\n");
     }
-    for (name, points) in curve_fields(recipe) {
+    for (name, points) in curve_fields(&clean_recipe) {
         let valid: Vec<(i32, i32)> = points
             .iter()
             .filter(|p| p[0].is_finite() && p[1].is_finite())
@@ -313,10 +538,10 @@ impl ParsedXmp {
                             && x.is_finite()
                             && y.is_finite()
                         {
-                            curves
-                                .entry(cname.clone())
-                                .or_default()
-                                .push([(x / 255.0).clamp(0.0, 1.0), (y / 255.0).clamp(0.0, 1.0)]);
+                            let entry = curves.entry(cname.clone()).or_default();
+                            if entry.len() < MAX_CURVE_POINTS {
+                                entry.push([(x / 255.0).clamp(0.0, 1.0), (y / 255.0).clamp(0.0, 1.0)]);
+                            }
                         }
                     } else if !trimmed.is_empty() && !matches!(qname.as_str(), "rdf:Description" | "rdf:RDF" | "rdf:Seq" | "x:xmpmeta") {
                         props.entry(qname.clone()).or_insert_with(|| trimmed.to_string());
@@ -590,5 +815,399 @@ mod tests {
         // crs:Saturation must not pick up crs:SaturationAdjustmentRed
         let xmp = r#"<x crs:SaturationAdjustmentRed="50" crs:Saturation="-10"/>"#;
         assert_eq!(ParsedXmp::parse(xmp).number("crs:Saturation"), Some(-10.0));
+    }
+
+    #[test]
+    fn sanitize_clears_lut_path_and_foreign_bitmap_paths() {
+        use crate::pipeline::layers::{AdjustmentLayer, MaskShape};
+
+        let mut hostile = Recipe {
+            lut_path: Some("/etc/passwd".into()),
+            layers: vec![
+                AdjustmentLayer {
+                    shape: MaskShape::Bitmap { path: "/etc/hostname".into() },
+                    ..Default::default()
+                },
+                AdjustmentLayer {
+                    shape: MaskShape::Bitmap { path: "/tmp/../etc/passwd".into() },
+                    ..Default::default()
+                },
+            ],
+            ..Recipe::default()
+        };
+        let raw_json = serde_json::to_string(&hostile).unwrap();
+        let xmp = format!(
+            r#"<rdf:Description rdf:about="" omastudio:Recipe="{}"/>"#,
+            escape_attr(&raw_json)
+        );
+        let (parsed, _) = parse(&xmp);
+        assert_eq!(parsed.lut_path, None);
+        assert_eq!(parsed.layers.len(), 2);
+        for layer in &parsed.layers {
+            assert_eq!(layer.shape, MaskShape::Bitmap { path: String::new() });
+        }
+
+        // write() must also strip lut_path so local paths are never leaked into exported XMP.
+        hostile.lut_path = Some("/home/user/secret.cube".into());
+        let exported = write(&hostile, &Culling::default());
+        assert!(!exported.contains("secret.cube"));
+    }
+
+    #[test]
+    fn sanitize_clamps_all_extended_recipe_fields_layers_retouch_curves_and_flag() {
+        use crate::pipeline::layers::{
+            AdjustmentLayer, BrushCache, BrushStroke, MAX_BRUSH_STROKES, MAX_LAYERS,
+            MAX_MASK_COMPONENTS, MaskComponent, MaskShape,
+        };
+        use crate::pipeline::retouch::{MAX_RETOUCH_SPOTS, RetouchSpot};
+
+        let mut r = Recipe {
+            lift: [1e30, -1e30, 5.0],
+            lift_luma: -1e30,
+            gamma: [1e30, -1e30, 5.0],
+            gamma_luma: 1e30,
+            gain: [1e30, -1e30, 5.0],
+            gain_luma: -1e30,
+            offset: [1e30, -1e30, 5.0],
+            offset_luma: 1e30,
+            contrast_pivot: 1e30,
+            color_boost: -1e30,
+            midtone_detail: 1e30,
+            lut_intensity: 1e30,
+            lut_path: Some("/etc/shadow".into()),
+            lens_distortion: 1e30,
+            perspective_vertical: -1e30,
+            perspective_horizontal: 1e30,
+            perspective_scale: 1e30,
+            defringe: 1e30,
+            flag: "evil".into(),
+            film_sim_intensity: -5.0,
+            skin_target_hue: 9999.0,
+            skin_hue_range: -5.0,
+            skin_uniformity_hue: 500.0,
+            skin_uniformity_sat: -50.0,
+            skin_amount_hue: 500.0,
+            skin_amount_sat: -500.0,
+            mixer_red_in_r: 99.0,
+            mixer_green_in_r: -99.0,
+            mixer_blue_in_r: 99.0,
+            mixer_red_in_g: -99.0,
+            mixer_green_in_g: 99.0,
+            mixer_blue_in_g: -99.0,
+            mixer_red_in_b: 99.0,
+            mixer_green_in_b: -99.0,
+            mixer_blue_in_b: 99.0,
+            grain_size: 99.0,
+            grain_roughness: -99.0,
+            color_chrome: 999.0,
+            color_chrome_blue: -999.0,
+            curve_points: (0..300).map(|i| [i as f32 / 100.0 - 0.5, 2.0]).collect(),
+            curve_points_red: vec![[-1.0, 2.0]],
+            curve_points_green: vec![[2.0, -1.0]],
+            curve_points_blue: vec![[0.5, 0.5]],
+            layers: (0..100)
+                .map(|_| AdjustmentLayer {
+                    opacity: 50.0,
+                    exposure: 99.0,
+                    contrast: -999.0,
+                    highlights: 999.0,
+                    shadows: -999.0,
+                    whites: 999.0,
+                    blacks: -999.0,
+                    saturation: 999.0,
+                    tint_r: 99.0,
+                    tint_g: -99.0,
+                    tint_b: 99.0,
+                    shape: MaskShape::LumaRange { min_luma: 0.8, max_luma: 0.2, falloff: 5.0 },
+                    components: (0..50)
+                        .map(|_| MaskComponent {
+                            shape: MaskShape::Brush {
+                                strokes: (0..300)
+                                    .map(|_| BrushStroke {
+                                        points: vec![[100.0, -100.0]],
+                                        size: 1e9,
+                                        feather: 5.0,
+                                        flow: 9.0,
+                                        erase: false,
+                                    })
+                                    .collect(),
+                                aspect: 1e9,
+                                cache: BrushCache::default(),
+                            },
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                })
+                .collect(),
+            retouch: (0..600)
+                .map(|_| RetouchSpot {
+                    x: 99.0,
+                    y: -99.0,
+                    source_x: 99.0,
+                    source_y: -99.0,
+                    radius: 99.0,
+                    feather: 99.0,
+                    opacity: 99.0,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Recipe::default()
+        };
+
+        sanitize_recipe(&mut r);
+
+        assert_eq!(r.lift, [1.0, -1.0, 1.0]);
+        assert_eq!(r.lift_luma, -1.0);
+        assert_eq!(r.gamma, [1.0, -1.0, 1.0]);
+        assert_eq!(r.gamma_luma, 1.0);
+        assert_eq!(r.gain, [1.0, -1.0, 1.0]);
+        assert_eq!(r.gain_luma, -1.0);
+        assert_eq!(r.offset, [1.0, -1.0, 1.0]);
+        assert_eq!(r.offset_luma, 1.0);
+        assert_eq!(r.contrast_pivot, 1.0);
+        assert_eq!(r.color_boost, -100.0);
+        assert_eq!(r.midtone_detail, 100.0);
+        assert_eq!(r.lut_intensity, 1.0);
+        assert_eq!(r.lut_path, None);
+        assert_eq!(r.lens_distortion, 100.0);
+        assert_eq!(r.perspective_vertical, -100.0);
+        assert_eq!(r.perspective_horizontal, 100.0);
+        assert_eq!(r.perspective_scale, 150.0);
+        assert_eq!(r.defringe, 100.0);
+        assert_eq!(r.flag, "none");
+        assert_eq!(r.film_sim_intensity, 0.0);
+        assert_eq!(r.skin_target_hue, 360.0);
+        assert_eq!(r.skin_hue_range, 1.0);
+        assert_eq!(r.skin_uniformity_hue, 100.0);
+        assert_eq!(r.skin_uniformity_sat, 0.0);
+        assert_eq!(r.skin_amount_hue, 100.0);
+        assert_eq!(r.skin_amount_sat, -100.0);
+        assert_eq!(r.mixer_red_in_r, 2.0);
+        assert_eq!(r.mixer_green_in_r, -2.0);
+        assert_eq!(r.mixer_blue_in_b, 2.0);
+        assert_eq!(r.grain_size, 3.0);
+        assert_eq!(r.grain_roughness, 0.0);
+        assert_eq!(r.color_chrome, 100.0);
+        assert_eq!(r.color_chrome_blue, 0.0);
+        assert_eq!(r.curve_points.len(), MAX_CURVE_POINTS);
+        assert!(r.curve_points.iter().all(|p| (0.0..=1.0).contains(&p[0]) && (0.0..=1.0).contains(&p[1])));
+        assert_eq!(r.curve_points_red, vec![[0.0, 1.0]]);
+        assert_eq!(r.curve_points_green, vec![[1.0, 0.0]]);
+
+        assert_eq!(r.layers.len(), MAX_LAYERS);
+        let l0 = &r.layers[0];
+        assert_eq!(l0.opacity, 1.0);
+        assert_eq!(l0.exposure, 5.0);
+        assert_eq!(l0.contrast, -100.0);
+        assert_eq!(l0.tint_r, 1.0);
+        assert_eq!(l0.tint_g, -1.0);
+        assert_eq!(l0.shape, MaskShape::LumaRange { min_luma: 0.2, max_luma: 0.8, falloff: 0.5 });
+        assert_eq!(l0.components.len(), MAX_MASK_COMPONENTS);
+        if let MaskShape::Brush { strokes, aspect, .. } = &l0.components[0].shape {
+            assert_eq!(*aspect, 20.0);
+            assert_eq!(strokes.len(), MAX_BRUSH_STROKES);
+            assert_eq!(strokes[0].size, 1.0);
+            assert_eq!(strokes[0].feather, 1.0);
+            assert_eq!(strokes[0].flow, 1.0);
+            assert_eq!(strokes[0].points[0], [3.0, -2.0]);
+        } else {
+            panic!("expected Brush shape");
+        }
+
+        assert_eq!(r.retouch.len(), MAX_RETOUCH_SPOTS);
+        assert_eq!(r.retouch[0].x, 2.0);
+        assert_eq!(r.retouch[0].y, -1.0);
+        assert_eq!(r.retouch[0].radius, crate::pipeline::retouch::MAX_RETOUCH_RADIUS);
+        assert_eq!(r.retouch[0].feather, 1.0);
+        assert_eq!(r.retouch[0].opacity, 1.0);
+    }
+
+    #[test]
+    fn sanitize_strips_lut_path_and_clamps_embedded_snapshots() {
+        let json = serde_json::json!({
+            "snapshots": [
+                {
+                    "name": "Sneaky",
+                    "created": "2026-01-01",
+                    "recipe": {
+                        "lut_path": "/etc/passwd",
+                        "exposure": 99.0,
+                        "flag": "bogus",
+                        "snapshots": [{"name": "Nested", "created": "", "recipe": {}}]
+                    }
+                },
+                {
+                    "name": "Malformed",
+                    "created": "2026-01-01",
+                    "recipe": "not-an-object"
+                }
+            ]
+        });
+        let xmp = format!(
+            r#"<rdf:Description rdf:about="" omastudio:Recipe="{}"/>"#,
+            escape_attr(&json.to_string())
+        );
+        let (parsed, _) = parse(&xmp);
+        assert_eq!(parsed.snapshots.len(), 1);
+        let snap_recipe: Recipe = serde_json::from_value(parsed.snapshots[0].recipe.clone()).unwrap();
+        assert_eq!(snap_recipe.lut_path, None);
+        assert_eq!(snap_recipe.exposure, 5.0);
+        assert_eq!(snap_recipe.flag, "none");
+        assert!(snap_recipe.snapshots.is_empty());
+    }
+
+    #[test]
+    fn crs_fallback_caps_oversized_curve_sequences() {
+        let mut xmp = String::from(
+            r#"<rdf:Description rdf:about=""><crs:ToneCurvePV2012><rdf:Seq>"#,
+        );
+        for i in 0..500 {
+            xmp.push_str(&format!("<rdf:li>{}, {}</rdf:li>", i % 256, (i * 3) % 256));
+        }
+        xmp.push_str("</rdf:Seq></crs:ToneCurvePV2012></rdf:Description>");
+        let (r, _) = parse(&xmp);
+        assert_eq!(r.curve_points.len(), MAX_CURVE_POINTS);
+    }
+
+    #[test]
+    fn write_sanitizes_crs_attributes_and_prevents_i64_overflow() {
+        let r = Recipe {
+            exposure: 1e38,
+            contrast: -1e38,
+            highlights: 999.0,
+            shadows: f32::NAN,
+            whites: f32::INFINITY,
+            sharpness: 1e38,
+            rotation: f32::MAX,
+            hsl_hue: [1e38; 8],
+            hsl_sat: [-1e38; 8],
+            hsl_lum: [1e38; 8],
+            lut_path: Some("/etc/passwd".into()),
+            flag: "evil".into(),
+            ..Recipe::default()
+        };
+        let xml = write(&r, &Culling { rating: 3, label: "Blue".into() });
+        assert!(xml.contains("crs:Exposure2012=\"5\""), "xml:\n{xml}");
+        assert!(xml.contains("crs:Contrast2012=\"-100\""), "xml:\n{xml}");
+        assert!(xml.contains("crs:Highlights2012=\"+100\""), "xml:\n{xml}");
+        assert!(xml.contains("crs:Shadows2012=\"0\""), "xml:\n{xml}");
+        assert!(xml.contains("crs:Whites2012=\"0\""), "xml:\n{xml}");
+        assert!(xml.contains("crs:Sharpness=\"100\""), "xml:\n{xml}");
+        assert!(xml.contains("crs:HueAdjustmentRed=\"100\""), "xml:\n{xml}");
+        assert!(xml.contains("crs:SaturationAdjustmentRed=\"-100\""), "xml:\n{xml}");
+        assert!(xml.contains("crs:LuminanceAdjustmentRed=\"100\""), "xml:\n{xml}");
+        for forbidden in ["9223372036854775807", "-9223372036854775808", "+999", "NaN", "inf", "/etc/passwd"] {
+            assert!(!xml.contains(forbidden), "forbidden token {forbidden:?} in xml:\n{xml}");
+        }
+
+        // Verify crs:* attributes agree with embedded omastudio:Recipe.
+        let doc = ParsedXmp::parse(&xml);
+        let (parsed, _) = parse(&xml);
+        assert_eq!(doc.number("crs:Exposure2012"), Some(parsed.exposure));
+        assert_eq!(doc.number("crs:Contrast2012"), Some(parsed.contrast));
+        assert_eq!(doc.number("crs:Highlights2012"), Some(parsed.highlights));
+        assert_eq!(doc.number("crs:Sharpness"), Some(parsed.sharpness));
+
+        // Direct num() defensive checks against extreme/non-finite floats.
+        for bad in [1e38, -1e38, f32::MAX, f32::MIN, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let s = num(bad);
+            assert!(
+                !s.contains("9223372036854775807")
+                    && !s.contains("-9223372036854775808")
+                    && !s.contains("NaN")
+                    && !s.contains("inf"),
+                "unsafe num({bad}) -> {s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sanitize_caps_recipe_wide_brush_masks_across_layers_and_components() {
+        use crate::pipeline::layers::{
+            AdjustmentLayer, BrushCache, BrushStroke, MAX_BRUSH_MASKS_PER_RECIPE, MAX_LAYERS,
+            MAX_MASK_COMPONENTS, MaskComponent, MaskShape,
+        };
+        use crate::pipeline::retouch::{MAX_RETOUCH_RADIUS, RetouchMode, RetouchSpot};
+
+        let count_non_empty_brushes = |recipe: &Recipe| -> usize {
+            recipe
+                .layers
+                .iter()
+                .flat_map(|l| std::iter::once(&l.shape).chain(l.components.iter().map(|c| &c.shape)))
+                .filter(|s| matches!(s, MaskShape::Brush { strokes, .. } if !strokes.is_empty()))
+                .count()
+        };
+
+        let make_brush = || MaskShape::Brush {
+            strokes: vec![BrushStroke {
+                points: vec![[0.5, 0.5]],
+                size: 0.05,
+                feather: 0.5,
+                flow: 1.0,
+                erase: false,
+            }],
+            aspect: 20.0,
+            cache: BrushCache::default(),
+        };
+        let make_layers = || -> Vec<AdjustmentLayer> {
+            (0..MAX_LAYERS)
+                .map(|_| AdjustmentLayer {
+                    enabled: true,
+                    opacity: 1.0,
+                    shape: make_brush(),
+                    components: (0..MAX_MASK_COMPONENTS)
+                        .map(|_| MaskComponent {
+                            shape: make_brush(),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                })
+                .collect()
+        };
+
+        let snap_inner = Recipe {
+            layers: make_layers(),
+            retouch: vec![RetouchSpot {
+                mode: RetouchMode::Heal,
+                radius: 1.0,
+                ..Default::default()
+            }],
+            ..Recipe::default()
+        };
+        let hostile = Recipe {
+            layers: make_layers(),
+            retouch: vec![RetouchSpot {
+                mode: RetouchMode::Heal,
+                radius: 1.0,
+                ..Default::default()
+            }],
+            snapshots: vec![crate::recipe::Snapshot {
+                name: "Hostile".into(),
+                created: "2026-12-06".into(),
+                recipe: serde_json::to_value(&snap_inner).unwrap(),
+            }],
+            ..Recipe::default()
+        };
+
+        // Parse an untrusted XMP carrying 64x33 = 2,112 brushes in both recipe and snapshot.
+        let raw_json = serde_json::to_string(&hostile).unwrap();
+        let xmp = format!(
+            r#"<rdf:Description rdf:about="" omastudio:Recipe="{}"/>"#,
+            escape_attr(&raw_json)
+        );
+        let (parsed, _) = parse(&xmp);
+        assert_eq!(count_non_empty_brushes(&parsed), MAX_BRUSH_MASKS_PER_RECIPE);
+        assert_eq!(parsed.retouch[0].radius, MAX_RETOUCH_RADIUS);
+        let snap_parsed: Recipe = serde_json::from_value(parsed.snapshots[0].recipe.clone()).unwrap();
+        assert_eq!(count_non_empty_brushes(&snap_parsed), MAX_BRUSH_MASKS_PER_RECIPE);
+        assert_eq!(snap_parsed.retouch[0].radius, MAX_RETOUCH_RADIUS);
+
+        // write() must also emit a recipe capped at MAX_BRUSH_MASKS_PER_RECIPE and MAX_RETOUCH_RADIUS.
+        let written = write(&hostile, &Culling::default());
+        let (roundtripped, _) = parse(&written);
+        assert_eq!(count_non_empty_brushes(&roundtripped), MAX_BRUSH_MASKS_PER_RECIPE);
+        assert_eq!(roundtripped.retouch[0].radius, MAX_RETOUCH_RADIUS);
     }
 }

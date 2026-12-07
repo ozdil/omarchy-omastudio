@@ -85,39 +85,39 @@ pub fn apply_matrix3x3(r: f32, g: f32, b: f32, m: &[f32; 9]) -> (f32, f32, f32) 
 pub const MAT_SRGB_TO_ACESCG: [f32; 9] = [
     0.613097, 0.339523, 0.047379,
     0.070194, 0.916354, 0.013452,
-    0.020616, 0.109570, 0.913844,
+    0.020616, 0.109570, 0.869815,
 ];
 
 pub const MAT_ACESCG_TO_SRGB: [f32; 9] = [
-    1.704969, -0.622242, -0.079236,
-   -0.130268,  1.140748, -0.010038,
-   -0.022844, -0.122738,  1.097270,
+    1.705051, -0.621792, -0.083259,
+   -0.130256,  1.140805, -0.010548,
+   -0.024003, -0.128969,  1.152972,
 ];
 
 // Linear Rec.2020 (D65) <-> ACEScg (AP1, D60)
 pub const MAT_REC2020_TO_ACESCG: [f32; 9] = [
-    0.695452, 0.141549, 0.163000,
-    0.045124, 0.859665, 0.095211,
-   -0.000553, 0.005187, 1.000366,
+    0.974895, 0.019599, 0.005506,
+    0.002180, 0.995535, 0.002285,
+    0.004797, 0.024532, 0.970671,
 ];
 
 pub const MAT_ACESCG_TO_REC2020: [f32; 9] = [
-    1.453185, -0.237984, -0.214132,
-   -0.076411,  1.176426, -0.099517,
-    0.001200, -0.006231,  1.000032,
+    1.025825, -0.020053, -0.005772,
+   -0.002234,  1.004587, -0.002352,
+   -0.005013, -0.025290,  1.030303,
 ];
 
 // Linear Display P3 (D65) <-> ACEScg (AP1, D60)
 pub const MAT_DISPLAY_P3_TO_ACESCG: [f32; 9] = [
-    0.695287, 0.244302, 0.060411,
-    0.060647, 0.932788, 0.006565,
-    0.018090, 0.084180, 0.897730,
+    0.735798, 0.212166, 0.052036,
+    0.047180, 0.938046, 0.014774,
+    0.003564, 0.041142, 0.955294,
 ];
 
 pub const MAT_ACESCG_TO_DISPLAY_P3: [f32; 9] = [
-    1.473670, -0.377261, -0.096409,
-   -0.095668,  1.097254, -0.001586,
-   -0.020725, -0.095287,  1.116012,
+    1.379214, -0.308864, -0.070350,
+   -0.069335,  1.082297, -0.012962,
+   -0.002159, -0.045459,  1.047618,
 ];
 
 /// Converts linear RGB from specified space to ACEScg
@@ -133,13 +133,19 @@ pub fn linear_to_acescg(r: f32, g: f32, b: f32, space: WorkingColorSpace) -> (f3
 
 /// Converts linear ACEScg to target display color space
 #[inline(always)]
-pub fn acesccg_to_linear(r: f32, g: f32, b: f32, space: WorkingColorSpace) -> (f32, f32, f32) {
+pub fn acescg_to_linear(r: f32, g: f32, b: f32, space: WorkingColorSpace) -> (f32, f32, f32) {
     match space {
         WorkingColorSpace::Srgb => apply_matrix3x3(r, g, b, &MAT_ACESCG_TO_SRGB),
         WorkingColorSpace::DisplayP3 => apply_matrix3x3(r, g, b, &MAT_ACESCG_TO_DISPLAY_P3),
         WorkingColorSpace::Rec2020 => apply_matrix3x3(r, g, b, &MAT_ACESCG_TO_REC2020),
         WorkingColorSpace::AcesCg => (r, g, b),
     }
+}
+
+/// Converts linear ACEScg to target display color space (legacy spelling preserved for API compatibility)
+#[inline(always)]
+pub fn acesccg_to_linear(r: f32, g: f32, b: f32, space: WorkingColorSpace) -> (f32, f32, f32) {
+    acescg_to_linear(r, g, b, space)
 }
 
 // ============================================================================
@@ -314,5 +320,42 @@ mod tests {
         assert!(g > 0.0 && g < 0.1 && b > 0.0 && b < 0.15, "{g} {b}");
         let mid = apply_aces_tonemap_encoded(0.18f32.powf(1.0 / 2.2));
         assert!(mid > 0.35 && mid < 0.50, "{mid}");
+    }
+
+    #[test]
+    fn all_spaces_preserve_d65_to_d60_white_point_and_roundtrip() {
+        for space in [WorkingColorSpace::Srgb, WorkingColorSpace::DisplayP3, WorkingColorSpace::Rec2020] {
+            let (wr, wg, wb) = linear_to_acescg(1.0, 1.0, 1.0, space);
+            assert!(
+                (wr - 1.0).abs() < 1e-5 && (wg - 1.0).abs() < 1e-5 && (wb - 1.0).abs() < 1e-5,
+                "{space:?} forward white point drift: ({wr}, {wg}, {wb})"
+            );
+            let (ir, ig, ib) = acescg_to_linear(1.0, 1.0, 1.0, space);
+            assert!(
+                (ir - 1.0).abs() < 1e-5 && (ig - 1.0).abs() < 1e-5 && (ib - 1.0).abs() < 1e-5,
+                "{space:?} inverse white point drift: ({ir}, {ig}, {ib})"
+            );
+            assert_eq!(acesccg_to_linear(1.0, 1.0, 1.0, space), (ir, ig, ib));
+
+            let (r, g, b) = (0.73f32, 0.41, 0.19);
+            let (ar, ag, ab) = linear_to_acescg(r, g, b, space);
+            let (r2, g2, b2) = acescg_to_linear(ar, ag, ab, space);
+            assert!(
+                (r - r2).abs() < 1e-5 && (g - g2).abs() < 1e-5 && (b - b2).abs() < 1e-5,
+                "{space:?} roundtrip drift: ({r2}, {g2}, {b2})"
+            );
+        }
+    }
+
+    #[test]
+    fn rec2020_and_p3_red_primaries_map_accurately_to_acescg() {
+        let (rr, rg, rb) = linear_to_acescg(1.0, 0.0, 0.0, WorkingColorSpace::Rec2020);
+        assert!((rr - 0.974895).abs() < 1e-6 && (rg - 0.002180).abs() < 1e-6 && (rb - 0.004797).abs() < 1e-6);
+
+        let (pr, pg, pb) = linear_to_acescg(1.0, 0.0, 0.0, WorkingColorSpace::DisplayP3);
+        assert!((pr - 0.735798).abs() < 1e-6 && (pg - 0.047180).abs() < 1e-6 && (pb - 0.003564).abs() < 1e-6);
+
+        let (sr, sg, sb) = linear_to_acescg(0.0, 0.0, 1.0, WorkingColorSpace::Srgb);
+        assert!((sr - 0.047379).abs() < 1e-6 && (sg - 0.013452).abs() < 1e-6 && (sb - 0.869815).abs() < 1e-6);
     }
 }

@@ -172,7 +172,7 @@ Rectangle {
                 spacing: 4
                 ToolTip.visible: snapHover.hovered && !nameInput.activeFocus && snap.createdText !== ""
                 ToolTip.delay: 500
-                ToolTip.text: snap.createdText
+                ToolTip.text: Theme.safeToolTip(snap.createdText)
 
                 HoverHandler {
                     id: snapHover

@@ -8,6 +8,7 @@ use crate::raw::OutputColorSpace;
 use crate::recipe::Recipe;
 use rayon::prelude::*;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::ffi::OsString;
 use std::path::Path;
 
 /// ITU-R BT.2408-7 / ISO 21496-1 SDR diffuse white luminance in cd/m² (nits).
@@ -590,36 +591,36 @@ pub fn resize_f32(
 ///
 /// Lossless (`quality >= 100`) uses CICP matrix `0` (Identity GBR); lossy YUV uses matrix `9`
 /// (ITU-R BT.2020 NCL) per `libavif` CICP rules.
-pub fn build_avifenc_args(input_png: &Path, output: &Path, depth: u8, quality: u32, mode: HdrMode) -> Vec<String> {
+pub fn build_avifenc_args(input_png: &Path, output: &Path, depth: u8, quality: u32, mode: HdrMode) -> Vec<OsString> {
     let mut args = vec![
-        "-s".to_string(),
-        "4".to_string(),
-        "-d".to_string(),
-        depth.to_string(),
+        OsString::from("-s"),
+        OsString::from("4"),
+        OsString::from("-d"),
+        OsString::from(depth.to_string()),
     ];
     let matrix = if quality >= 100 { "0" } else { "9" };
     match mode {
         HdrMode::Pq10 => {
-            args.push("--cicp".to_string());
-            args.push(format!("9/16/{matrix}"));
-            args.push("--ignore-icc".to_string());
+            args.push(OsString::from("--cicp"));
+            args.push(OsString::from(format!("9/16/{matrix}")));
+            args.push(OsString::from("--ignore-icc"));
         }
         HdrMode::Hlg10 => {
-            args.push("--cicp".to_string());
-            args.push(format!("9/18/{matrix}"));
-            args.push("--ignore-icc".to_string());
+            args.push(OsString::from("--cicp"));
+            args.push(OsString::from(format!("9/18/{matrix}")));
+            args.push(OsString::from("--ignore-icc"));
         }
         HdrMode::Sdr | HdrMode::GainMap { .. } => {}
     }
     if quality >= 100 {
-        args.push("--lossless".to_string());
+        args.push(OsString::from("--lossless"));
     } else {
-        args.push("-q".to_string());
-        args.push(quality.to_string());
+        args.push(OsString::from("-q"));
+        args.push(OsString::from(quality.to_string()));
     }
-    args.push("--".to_string());
-    args.push(input_png.to_string_lossy().to_string());
-    args.push(output.to_string_lossy().to_string());
+    args.push(OsString::from("--"));
+    args.push(input_png.as_os_str().to_os_string());
+    args.push(output.as_os_str().to_os_string());
     args
 }
 
@@ -630,120 +631,128 @@ pub fn build_avifgainmaputil_args(
     output: &Path,
     depth: u8,
     quality: u32,
-) -> Vec<String> {
+) -> Vec<OsString> {
     vec![
-        "combine".to_string(),
-        "-d".to_string(),
-        depth.to_string(),
-        "-q".to_string(),
-        quality.to_string(),
-        "--qgain-map".to_string(),
-        quality.to_string(),
-        "-s".to_string(),
-        "4".to_string(),
-        "--cicp-base".to_string(),
-        "1/13/1".to_string(),
-        "--cicp-alternate".to_string(),
-        "9/16/9".to_string(),
-        "--ignore-profile".to_string(),
-        "--".to_string(),
-        sdr_png.to_string_lossy().to_string(),
-        hdr_pq_png.to_string_lossy().to_string(),
-        output.to_string_lossy().to_string(),
+        OsString::from("combine"),
+        OsString::from("-d"),
+        OsString::from(depth.to_string()),
+        OsString::from("-q"),
+        OsString::from(quality.to_string()),
+        OsString::from("--qgain-map"),
+        OsString::from(quality.to_string()),
+        OsString::from("-s"),
+        OsString::from("4"),
+        OsString::from("--cicp-base"),
+        OsString::from("1/13/1"),
+        OsString::from("--cicp-alternate"),
+        OsString::from("9/16/9"),
+        OsString::from("--ignore-profile"),
+        OsString::from("--"),
+        sdr_png.as_os_str().to_os_string(),
+        hdr_pq_png.as_os_str().to_os_string(),
+        output.as_os_str().to_os_string(),
     ]
 }
 
-/// Builds FFmpeg AVIF encoding arguments without `--` (unsupported by FFmpeg), using the
-/// `file:` protocol to guard leading `-` or protocol-like filenames, selecting 10-bit pixel
-/// format for >8-bit depths or HDR modes, and tagging BT.2020 PQ/HLG signaling when requested.
+fn ffmpeg_file_arg(path: &Path) -> OsString {
+    let mut arg = OsString::from("file:");
+    arg.push(path.as_os_str());
+    arg
+}
+
+/// Builds FFmpeg AVIF encoding arguments without `--` (unsupported by FFmpeg), using
+/// `-nostdin` (preventing interactive stdin reads) and the `file:` protocol to guard leading
+/// `-` or protocol-like filenames, selecting 10-bit pixel format for >8-bit depths or HDR
+/// modes, and tagging BT.2020 PQ/HLG signaling when requested.
 pub fn build_ffmpeg_avif_args(
     input: &Path,
     output: &Path,
     depth: u8,
     quality: u32,
     mode: HdrMode,
-) -> Vec<String> {
+) -> Vec<OsString> {
     let pix_fmt = if depth > 8 || matches!(mode, HdrMode::Pq10 | HdrMode::Hlg10) {
         "yuv420p10le"
     } else {
         "yuv420p"
     };
     let mut args = vec![
-        "-y".to_string(),
-        "-i".to_string(),
-        format!("file:{}", input.display()),
-        "-c:v".to_string(),
-        "libsvtav1".to_string(),
-        "-pix_fmt".to_string(),
-        pix_fmt.to_string(),
+        OsString::from("-nostdin"),
+        OsString::from("-y"),
+        OsString::from("-i"),
+        ffmpeg_file_arg(input),
+        OsString::from("-c:v"),
+        OsString::from("libsvtav1"),
+        OsString::from("-pix_fmt"),
+        OsString::from(pix_fmt),
     ];
     match mode {
         HdrMode::Pq10 => {
             args.extend([
-                "-color_primaries".to_string(),
-                "bt2020".to_string(),
-                "-color_trc".to_string(),
-                "smpte2084".to_string(),
-                "-colorspace".to_string(),
-                "bt2020nc".to_string(),
+                OsString::from("-color_primaries"),
+                OsString::from("bt2020"),
+                OsString::from("-color_trc"),
+                OsString::from("smpte2084"),
+                OsString::from("-colorspace"),
+                OsString::from("bt2020nc"),
             ]);
         }
         HdrMode::Hlg10 => {
             args.extend([
-                "-color_primaries".to_string(),
-                "bt2020".to_string(),
-                "-color_trc".to_string(),
-                "arib-std-b67".to_string(),
-                "-colorspace".to_string(),
-                "bt2020nc".to_string(),
+                OsString::from("-color_primaries"),
+                OsString::from("bt2020"),
+                OsString::from("-color_trc"),
+                OsString::from("arib-std-b67"),
+                OsString::from("-colorspace"),
+                OsString::from("bt2020nc"),
             ]);
         }
         HdrMode::Sdr | HdrMode::GainMap { .. } => {}
     }
     if quality >= 100 {
-        args.push("-crf".to_string());
-        args.push("0".to_string());
-        args.push("-svtav1-params".to_string());
-        args.push("lossless=1".to_string());
+        args.push(OsString::from("-crf"));
+        args.push(OsString::from("0"));
+        args.push(OsString::from("-svtav1-params"));
+        args.push(OsString::from("lossless=1"));
     } else {
         let crf = (35u32.saturating_sub(quality * 20 / 100)).to_string();
-        args.push("-crf".to_string());
-        args.push(crf);
+        args.push(OsString::from("-crf"));
+        args.push(OsString::from(crf));
     }
-    args.push("-f".to_string());
-    args.push("avif".to_string());
-    args.push(format!("file:{}", output.display()));
+    args.push(OsString::from("-f"));
+    args.push(OsString::from("avif"));
+    args.push(ffmpeg_file_arg(output));
     args
 }
 
 /// Builds `cjxl` arguments for SDR, PQ10, or HLG10 JPEG XL output.
-pub fn build_cjxl_args(input_png: &Path, output: &Path, quality: u32, mode: HdrMode) -> Vec<String> {
+pub fn build_cjxl_args(input_png: &Path, output: &Path, quality: u32, mode: HdrMode) -> Vec<OsString> {
     let distance = if quality >= 100 {
         "0".to_string()
     } else {
         ((100 - quality) as f32 / 10.0).to_string()
     };
     let mut args = vec![
-        "-d".to_string(),
-        distance,
-        "-e".to_string(),
-        "7".to_string(),
-        "--container=1".to_string(),
+        OsString::from("-d"),
+        OsString::from(distance),
+        OsString::from("-e"),
+        OsString::from("7"),
+        OsString::from("--container=1"),
     ];
     match mode {
         HdrMode::Pq10 => {
-            args.push("-x".to_string());
-            args.push("color_space=RGB_D65_202_Rel_PeQ".to_string());
+            args.push(OsString::from("-x"));
+            args.push(OsString::from("color_space=RGB_D65_202_Rel_PeQ"));
         }
         HdrMode::Hlg10 => {
-            args.push("-x".to_string());
-            args.push("color_space=RGB_D65_202_Rel_HLG".to_string());
+            args.push(OsString::from("-x"));
+            args.push(OsString::from("color_space=RGB_D65_202_Rel_HLG"));
         }
         HdrMode::Sdr | HdrMode::GainMap { .. } => {}
     }
-    args.push("--".to_string());
-    args.push(input_png.to_string_lossy().to_string());
-    args.push(output.to_string_lossy().to_string());
+    args.push(OsString::from("--"));
+    args.push(input_png.as_os_str().to_os_string());
+    args.push(output.as_os_str().to_os_string());
     args
 }
 
@@ -752,52 +761,52 @@ pub fn build_cjxl_args(input_png: &Path, output: &Path, quality: u32, mode: HdrM
 /// Note `libheif`'s singular `--transfer_characteristic` option and that
 /// `--matrix_coefficients 0` (Identity) is paired with `--lossless` (`chroma=444`)
 /// while lossy YUV uses `--matrix_coefficients 9` (BT.2020 NCL).
-pub fn build_heif_enc_args(input_png: &Path, output: &Path, depth: u8, quality: u32, mode: HdrMode) -> Vec<String> {
+pub fn build_heif_enc_args(input_png: &Path, output: &Path, depth: u8, quality: u32, mode: HdrMode) -> Vec<OsString> {
     let mut args = Vec::new();
     if quality >= 100 {
-        args.push("--lossless".to_string());
+        args.push(OsString::from("--lossless"));
     } else {
-        args.push("-q".to_string());
-        args.push(quality.to_string());
+        args.push(OsString::from("-q"));
+        args.push(OsString::from(quality.to_string()));
     }
-    args.push("-b".to_string());
-    args.push(depth.to_string());
+    args.push(OsString::from("-b"));
+    args.push(OsString::from(depth.to_string()));
     let matrix = if quality >= 100 { "0" } else { "9" };
     match mode {
         HdrMode::Pq10 => {
             if quality >= 100 {
-                args.push("-p".to_string());
-                args.push("chroma=444".to_string());
+                args.push(OsString::from("-p"));
+                args.push(OsString::from("chroma=444"));
             }
             args.extend([
-                "--colour_primaries".to_string(),
-                "9".to_string(),
-                "--transfer_characteristic".to_string(),
-                "16".to_string(),
-                "--matrix_coefficients".to_string(),
-                matrix.to_string(),
+                OsString::from("--colour_primaries"),
+                OsString::from("9"),
+                OsString::from("--transfer_characteristic"),
+                OsString::from("16"),
+                OsString::from("--matrix_coefficients"),
+                OsString::from(matrix),
             ]);
         }
         HdrMode::Hlg10 => {
             if quality >= 100 {
-                args.push("-p".to_string());
-                args.push("chroma=444".to_string());
+                args.push(OsString::from("-p"));
+                args.push(OsString::from("chroma=444"));
             }
             args.extend([
-                "--colour_primaries".to_string(),
-                "9".to_string(),
-                "--transfer_characteristic".to_string(),
-                "18".to_string(),
-                "--matrix_coefficients".to_string(),
-                matrix.to_string(),
+                OsString::from("--colour_primaries"),
+                OsString::from("9"),
+                OsString::from("--transfer_characteristic"),
+                OsString::from("18"),
+                OsString::from("--matrix_coefficients"),
+                OsString::from(matrix),
             ]);
         }
         HdrMode::Sdr | HdrMode::GainMap { .. } => {}
     }
-    args.push("-o".to_string());
-    args.push(output.to_string_lossy().to_string());
-    args.push("--".to_string());
-    args.push(input_png.to_string_lossy().to_string());
+    args.push(OsString::from("-o"));
+    args.push(output.as_os_str().to_os_string());
+    args.push(OsString::from("--"));
+    args.push(input_png.as_os_str().to_os_string());
     args
 }
 
@@ -810,30 +819,30 @@ pub fn build_ultrahdr_args(
     width: u32,
     height: u32,
     quality: u32,
-) -> Vec<String> {
+) -> Vec<OsString> {
     vec![
-        "-m".to_string(),
-        "0".to_string(),
-        "-p".to_string(),
-        hdr_raw.to_string_lossy().to_string(),
-        "-i".to_string(),
-        sdr_jpeg.to_string_lossy().to_string(),
-        "-w".to_string(),
-        width.to_string(),
-        "-h".to_string(),
-        height.to_string(),
-        "-a".to_string(),
-        "5".to_string(),
-        "-C".to_string(),
-        "2".to_string(),
-        "-c".to_string(),
-        "0".to_string(),
-        "-t".to_string(),
-        "2".to_string(),
-        "-Q".to_string(),
-        quality.to_string(),
-        "-z".to_string(),
-        output.to_string_lossy().to_string(),
+        OsString::from("-m"),
+        OsString::from("0"),
+        OsString::from("-p"),
+        hdr_raw.as_os_str().to_os_string(),
+        OsString::from("-i"),
+        sdr_jpeg.as_os_str().to_os_string(),
+        OsString::from("-w"),
+        OsString::from(width.to_string()),
+        OsString::from("-h"),
+        OsString::from(height.to_string()),
+        OsString::from("-a"),
+        OsString::from("5"),
+        OsString::from("-C"),
+        OsString::from("2"),
+        OsString::from("-c"),
+        OsString::from("0"),
+        OsString::from("-t"),
+        OsString::from("2"),
+        OsString::from("-Q"),
+        OsString::from(quality.to_string()),
+        OsString::from("-z"),
+        output.as_os_str().to_os_string(),
     ]
 }
 
@@ -959,17 +968,17 @@ mod tests {
         // avifenc: lossy uses matrix 9 (BT.2020 NCL), lossless uses matrix 0 (Identity)
         let avif_pq_lossy = build_avifenc_args(inp, out, 10, 90, HdrMode::Pq10);
         assert!(avif_pq_lossy.windows(2).any(|w| w == ["--cicp", "9/16/9"]));
-        assert!(avif_pq_lossy.contains(&"--ignore-icc".to_string()));
+        assert!(avif_pq_lossy.iter().any(|a| a == "--ignore-icc"));
         let avif_hlg_lossless = build_avifenc_args(inp, out, 12, 100, HdrMode::Hlg10);
         assert!(avif_hlg_lossless.windows(2).any(|w| w == ["--cicp", "9/18/0"]));
-        assert!(avif_hlg_lossless.contains(&"--lossless".to_string()));
+        assert!(avif_hlg_lossless.iter().any(|a| a == "--lossless"));
 
         // avifgainmaputil combine
         let avif_gm = build_avifgainmaputil_args(inp, hdr, out, 10, 88);
         assert_eq!(avif_gm[0], "combine");
         assert!(avif_gm.windows(2).any(|w| w == ["--cicp-base", "1/13/1"]));
         assert!(avif_gm.windows(2).any(|w| w == ["--cicp-alternate", "9/16/9"]));
-        assert!(avif_gm.contains(&"--ignore-profile".to_string()));
+        assert!(avif_gm.iter().any(|a| a == "--ignore-profile"));
 
         // cjxl
         let cjxl_pq = build_cjxl_args(inp, out, 90, HdrMode::Pq10);
@@ -996,13 +1005,70 @@ mod tests {
         assert!(uhdr.windows(2).any(|w| w == ["-t", "2"]));
         assert!(uhdr.windows(2).any(|w| w == ["-Q", "92"]));
 
-        // ffmpeg HDR AVIF fallback
+        // ffmpeg HDR AVIF fallback (Y-03: -nostdin must be index 0)
         let ff_pq = build_ffmpeg_avif_args(inp, out, 10, 90, HdrMode::Pq10);
+        assert_eq!(ff_pq.first().map(OsString::as_os_str), Some(std::ffi::OsStr::new("-nostdin")));
         assert!(ff_pq.windows(2).any(|w| w == ["-color_primaries", "bt2020"]));
         assert!(ff_pq.windows(2).any(|w| w == ["-color_trc", "smpte2084"]));
         assert!(ff_pq.windows(2).any(|w| w == ["-colorspace", "bt2020nc"]));
-        assert!(ff_pq.contains(&"yuv420p10le".to_string()));
+        assert!(ff_pq.iter().any(|a| a == "yuv420p10le"));
         let ff_hlg = build_ffmpeg_avif_args(inp, out, 10, 90, HdrMode::Hlg10);
+        assert_eq!(ff_hlg.first().map(OsString::as_os_str), Some(std::ffi::OsStr::new("-nostdin")));
         assert!(ff_hlg.windows(2).any(|w| w == ["-color_trc", "arib-std-b67"]));
+    }
+
+    #[test]
+    fn d15_encoder_arg_builders_preserve_raw_non_utf8_unix_path_bytes() {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        use std::path::PathBuf;
+
+        let inp = PathBuf::from(OsString::from_vec(b"/tmp/dir_\xff/in_\xfe.png".to_vec()));
+        let hdr = PathBuf::from(OsString::from_vec(b"/tmp/dir_\xff/hdr_\xfd.png".to_vec()));
+        let raw = PathBuf::from(OsString::from_vec(b"/tmp/dir_\xff/raw_\xfc.raw".to_vec()));
+        let jpg = PathBuf::from(OsString::from_vec(b"/tmp/dir_\xff/sdr_\xfb.jpg".to_vec()));
+        let out = PathBuf::from(OsString::from_vec(b"/tmp/dir_\xff/out_\xfa.bin".to_vec()));
+
+        let assert_no_replacement = |args: &[OsString]| {
+            for a in args {
+                assert!(
+                    !a.as_bytes().windows(3).any(|w| w == [0xef, 0xbf, 0xbd]),
+                    "unexpected UTF-8 replacement sequence in arg {:?}",
+                    a
+                );
+            }
+        };
+
+        let avif = build_avifenc_args(&inp, &out, 10, 90, HdrMode::Pq10);
+        assert_no_replacement(&avif);
+        assert!(avif.iter().any(|a| a.as_bytes() == b"/tmp/dir_\xff/in_\xfe.png"));
+        assert!(avif.iter().any(|a| a.as_bytes() == b"/tmp/dir_\xff/out_\xfa.bin"));
+
+        let gm = build_avifgainmaputil_args(&inp, &hdr, &out, 10, 88);
+        assert_no_replacement(&gm);
+        assert!(gm.iter().any(|a| a.as_bytes() == b"/tmp/dir_\xff/in_\xfe.png"));
+        assert!(gm.iter().any(|a| a.as_bytes() == b"/tmp/dir_\xff/hdr_\xfd.png"));
+        assert!(gm.iter().any(|a| a.as_bytes() == b"/tmp/dir_\xff/out_\xfa.bin"));
+
+        let ff = build_ffmpeg_avif_args(&inp, &out, 10, 90, HdrMode::Sdr);
+        assert_no_replacement(&ff);
+        assert_eq!(ff[0], "-nostdin");
+        assert!(ff.iter().any(|a| a.as_bytes() == b"file:/tmp/dir_\xff/in_\xfe.png"));
+        assert!(ff.iter().any(|a| a.as_bytes() == b"file:/tmp/dir_\xff/out_\xfa.bin"));
+
+        let cjxl = build_cjxl_args(&inp, &out, 90, HdrMode::Hlg10);
+        assert_no_replacement(&cjxl);
+        assert!(cjxl.iter().any(|a| a.as_bytes() == b"/tmp/dir_\xff/in_\xfe.png"));
+        assert!(cjxl.iter().any(|a| a.as_bytes() == b"/tmp/dir_\xff/out_\xfa.bin"));
+
+        let heif = build_heif_enc_args(&inp, &out, 10, 90, HdrMode::Pq10);
+        assert_no_replacement(&heif);
+        assert!(heif.iter().any(|a| a.as_bytes() == b"/tmp/dir_\xff/in_\xfe.png"));
+        assert!(heif.iter().any(|a| a.as_bytes() == b"/tmp/dir_\xff/out_\xfa.bin"));
+
+        let uhdr = build_ultrahdr_args(&raw, &jpg, &out, 1920, 1080, 90);
+        assert_no_replacement(&uhdr);
+        assert!(uhdr.iter().any(|a| a.as_bytes() == b"/tmp/dir_\xff/raw_\xfc.raw"));
+        assert!(uhdr.iter().any(|a| a.as_bytes() == b"/tmp/dir_\xff/sdr_\xfb.jpg"));
+        assert!(uhdr.iter().any(|a| a.as_bytes() == b"/tmp/dir_\xff/out_\xfa.bin"));
     }
 }
