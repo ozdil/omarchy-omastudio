@@ -405,6 +405,18 @@
         <source>Omarchy&apos;s default AI %1 cannot edit photos; choose claude or codex</source>
         <translation>Omarchys standard-KI %1 kan ikke redigere bilder; velg claude eller codex</translation>
     </message>
+    <message>
+        <source>Omarchy&apos;s default AI switched from local to %1 (cloud). Send this photo and prompt to the cloud?</source>
+        <translation>Omarchys standard-KI byttet fra lokal til %1 (sky). Sende dette bildet og ledeteksten til skyen?</translation>
+    </message>
+    <message>
+        <source>Confirm</source>
+        <translation>Bekreft</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Avbryt</translation>
+    </message>
 </context>
 <context>
     <name>AiChatPanel</name>

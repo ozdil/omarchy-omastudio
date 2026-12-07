@@ -405,6 +405,18 @@
         <source>Omarchy&apos;s default AI %1 cannot edit photos; choose claude or codex</source>
         <translation>Omarchy&apos;nin varsayılan YZ&apos;si %1 fotoğraf düzenleyemez; claude veya codex seçin</translation>
     </message>
+    <message>
+        <source>Omarchy&apos;s default AI switched from local to %1 (cloud). Send this photo and prompt to the cloud?</source>
+        <translation>Omarchy&apos;nin varsayılan YZ&apos;si yerelden %1 (bulut) sağlayıcısına geçti. Bu fotoğraf ve istem buluta gönderilsin mi?</translation>
+    </message>
+    <message>
+        <source>Confirm</source>
+        <translation>Onayla</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>İptal</translation>
+    </message>
 </context>
 <context>
     <name>AiChatPanel</name>

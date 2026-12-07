@@ -405,6 +405,18 @@
         <source>Omarchy&apos;s default AI %1 cannot edit photos; choose claude or codex</source>
         <translation>Ní féidir le IS réamhshocraithe Omarchy (%1) grianghraif a chur in eagar; roghnaigh claude nó codex</translation>
     </message>
+    <message>
+        <source>Omarchy&apos;s default AI switched from local to %1 (cloud). Send this photo and prompt to the cloud?</source>
+        <translation>D&apos;athraigh réamhshocrú AI Omarchy ó áitiúil go %1 (néal). An bhfuil fonn ort an grianghraf seo agus an leid a sheoladh chuig an néal?</translation>
+    </message>
+    <message>
+        <source>Confirm</source>
+        <translation>Deimhnigh</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Cealaigh</translation>
+    </message>
 </context>
 <context>
     <name>AiChatPanel</name>

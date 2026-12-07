@@ -405,6 +405,18 @@
         <source>Omarchy&apos;s default AI %1 cannot edit photos; choose claude or codex</source>
         <translation>AI mặc định của Omarchy, %1, không chỉnh sửa được ảnh; hãy chọn claude hoặc codex</translation>
     </message>
+    <message>
+        <source>Omarchy&apos;s default AI switched from local to %1 (cloud). Send this photo and prompt to the cloud?</source>
+        <translation>AI mặc định của Omarchy đã chuyển từ cục bộ sang %1 (đám mây). Gửi ảnh và yêu cầu này lên đám mây?</translation>
+    </message>
+    <message>
+        <source>Confirm</source>
+        <translation>Xác nhận</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Hủy</translation>
+    </message>
 </context>
 <context>
     <name>AiChatPanel</name>

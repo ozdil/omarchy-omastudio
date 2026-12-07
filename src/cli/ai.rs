@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use omastudio_engine::{
-    ai::{assistant, provider},
+    ai::{agent, assistant, provider},
     ml, pipeline,
     raw::RawImage,
     recipe::Recipe,
@@ -35,6 +35,7 @@ pub(crate) enum AiCommand {
         recipe: Option<String>,
         provider_id: Option<String>,
         model: Option<String>,
+        confirm_cloud: bool,
     },
 }
 
@@ -87,7 +88,7 @@ pub(crate) fn parse_command(args: &[String]) -> Result<AiCommand, String> {
             let parsed = parse_args(
                 &args[1..],
                 &["--prompt", "--recipe", "--provider", "--model"],
-                &[],
+                &["--confirm-cloud"],
             )?;
             check_max_positionals(&parsed.positionals, 1)?;
             let photo = parsed
@@ -101,6 +102,7 @@ pub(crate) fn parse_command(args: &[String]) -> Result<AiCommand, String> {
                 recipe: parsed.value("--recipe").map(str::to_string),
                 provider_id: parsed.value("--provider").map(str::to_string),
                 model: parsed.value("--model").map(str::to_string),
+                confirm_cloud: parsed.has("--confirm-cloud"),
             })
         }
         Some(other) => Err(format!("Unknown ai command: {other}")),
@@ -181,15 +183,24 @@ pub fn run(args: &[String]) {
             provider::store_key(p, &key)
                 .map(|_| serde_json::json!({ "provider": p.id, "stored": true }))
         }
-        AiCommand::Use { choice } => provider::save_choice(&choice)
-            .and_then(|_| serde_json::to_value(&choice).map_err(|e| e.to_string())),
+        AiCommand::Use { mut choice } => {
+            if choice.provider == "omarchy"
+                && choice.model.trim().is_empty()
+                && let Some(active) = agent::default_agent()
+            {
+                choice.model = active;
+            }
+            provider::save_choice(&choice)
+                .and_then(|_| serde_json::to_value(&choice).map_err(|e| e.to_string()))
+        }
         AiCommand::Edit {
             photo,
             prompt,
             recipe,
             provider_id,
             model,
-        } => ai_edit(&photo, &prompt, recipe, provider_id, model),
+            confirm_cloud,
+        } => ai_edit(&photo, &prompt, recipe, provider_id, model, confirm_cloud),
     });
     match result {
         Ok(v) => print_json(&ResponseWrapper::ok(v)),
@@ -204,12 +215,13 @@ fn ai_edit(
     recipe: Option<String>,
     provider_id: Option<String>,
     model: Option<String>,
+    confirm_cloud: bool,
 ) -> Result<serde_json::Value, String> {
     let current: Recipe = match recipe {
         Some(r) => read_recipe_arg(&r)?,
         None => Recipe::default(),
     };
-    let target = provider::resolve(provider_id.as_deref(), model.as_deref())?;
+    let target = provider::resolve_for_edit(provider_id.as_deref(), model.as_deref(), confirm_cloud)?;
 
     let (guard, _file) =
         create_secure_preview_temp(&security::get_secure_preview_dir(), "omastudio_ai", ".ppm")?;

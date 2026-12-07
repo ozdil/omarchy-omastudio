@@ -961,6 +961,41 @@ where
     })
 }
 
+/// Whether an Omarchy default agent name routes photos to a cloud service.
+pub fn is_cloud_omarchy_agent(agent: &str) -> bool {
+    matches!(agent.trim(), "claude" | "codex")
+}
+
+/// Checks whether a followed `omarchy` default transitioned from `local` to a cloud agent
+/// (`claude` / `codex`). Returns `Ok(true)` when the user explicitly confirmed the cloud
+/// transition (`confirm_cloud == true`), `Ok(false)` when no confirmation was needed, and
+/// `Err(...)` when the transition must be blocked until confirmed.
+fn check_omarchy_cloud_transition(
+    explicit_provider: Option<&str>,
+    saved: &Choice,
+    target: &Target,
+    confirm_cloud: bool,
+) -> Result<bool, String> {
+    let has_explicit_provider = explicit_provider.is_some_and(|p| !p.trim().is_empty());
+    if has_explicit_provider {
+        return Ok(false);
+    }
+    if saved.provider.trim() == "omarchy"
+        && saved.model.trim() == "local"
+        && target.provider.id == "omarchy"
+        && is_cloud_omarchy_agent(&target.model)
+    {
+        if !confirm_cloud {
+            return Err(format!(
+                "Omarchy's default AI switched from local to {} (cloud). Confirm in OmaStudio or re-run with --confirm-cloud to send this photo to {}.",
+                target.model, target.model
+            ));
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// Resolves the provider: explicit arguments, then the saved choice, then the first
 /// local server that runs, then the first provider with a key.
 pub fn resolve(provider: Option<&str>, model: Option<&str>) -> Result<Target, String> {
@@ -983,6 +1018,41 @@ pub fn resolve(provider: Option<&str>, model: Option<&str>) -> Result<Target, St
     )
 }
 
+/// Resolves the provider for an AI edit, blocking silent local -> cloud transitions on a
+/// followed `omarchy` default until `confirm_cloud` is explicitly true.
+pub fn resolve_for_edit(
+    provider: Option<&str>,
+    model: Option<&str>,
+    confirm_cloud: bool,
+) -> Result<Target, String> {
+    let saved = load_choice();
+    let dirs = OmarchyDirs::from_env();
+    let target = resolve_with(
+        provider,
+        model,
+        &saved,
+        local_models,
+        api_key,
+        || {
+            super::agent::available()
+                .map(|(name, _)| name)
+                .ok_or_else(super::agent::unavailable_error)
+        },
+        |explicit_model, saved_model, saved_endpoint| {
+            resolve_omarchy_local_with_choice_in(&dirs, explicit_model, saved_model, saved_endpoint)
+        },
+    )?;
+    if check_omarchy_cloud_transition(provider, &saved, &target, confirm_cloud)? {
+        let updated = Choice {
+            provider: "omarchy".to_string(),
+            model: target.model.clone(),
+            endpoint: saved.endpoint.clone(),
+        };
+        save_choice(&updated)?;
+    }
+    Ok(target)
+}
+
 fn should_fallback_openai_schema(status: Option<u16>) -> bool {
     matches!(status, Some(400 | 422))
 }
@@ -994,7 +1064,7 @@ fn downgrade_openai_response_format(body: &mut Value) {
 /// Sends a system prompt, a JPEG and a text, and asks for JSON matching `schema`.
 pub fn ask_json(target: &Target, system: &str, jpeg: &[u8], text: &str, schema: &Value) -> Result<Value, String> {
     if target.provider.wire == Wire::Agent {
-        return super::agent::ask_json(system, jpeg, text, schema);
+        return super::agent::ask_json_for_expected(&target.model, system, jpeg, text, schema);
     }
     let image = base64(jpeg);
     let (mut body, mut headers) = match target.provider.wire {
@@ -2708,5 +2778,86 @@ mod tests {
             resolve_omarchy_local_in(&tmp.dirs(), Some("spark/remote-qwen")).is_err(),
             "intermediate symlink remotes must fail closed"
         );
+    }
+
+    #[test]
+    fn omarchy_local_to_cloud_transition_requires_explicit_confirmation() {
+        let saved_local = Choice {
+            provider: "omarchy".to_string(),
+            model: "local".to_string(),
+            endpoint: None,
+        };
+        let target_claude = Target {
+            provider: find("omarchy").unwrap(),
+            model: "claude".to_string(),
+            endpoint: String::new(),
+            key: None,
+        };
+        let target_codex = Target {
+            provider: find("omarchy").unwrap(),
+            model: "codex".to_string(),
+            endpoint: String::new(),
+            key: None,
+        };
+        let target_local = Target {
+            provider: find("omarchy").unwrap(),
+            model: "local".to_string(),
+            endpoint: String::new(),
+            key: None,
+        };
+
+        // 1. Followed local -> claude or codex is blocked without confirm_cloud
+        let err_claude = check_omarchy_cloud_transition(None, &saved_local, &target_claude, false)
+            .err()
+            .expect("local -> claude without confirmation must fail");
+        assert!(err_claude.contains("--confirm-cloud") && err_claude.contains("claude"));
+
+        let err_codex = check_omarchy_cloud_transition(None, &saved_local, &target_codex, false)
+            .err()
+            .expect("local -> codex without confirmation must fail");
+        assert!(err_codex.contains("--confirm-cloud") && err_codex.contains("codex"));
+
+        // 2. Confirming unlocks the edit and signals choice update
+        assert!(check_omarchy_cloud_transition(None, &saved_local, &target_claude, true).unwrap());
+
+        // 3. Staying local never prompts
+        assert!(!check_omarchy_cloud_transition(None, &saved_local, &target_local, false).unwrap());
+
+        // 4. Already confirmed cloud (saved.model == "claude") does not block
+        let saved_claude = Choice {
+            provider: "omarchy".to_string(),
+            model: "claude".to_string(),
+            endpoint: None,
+        };
+        assert!(!check_omarchy_cloud_transition(None, &saved_claude, &target_codex, false).unwrap());
+
+        // 5. Explicit --provider omarchy CLI override is not blocked
+        assert!(
+            !check_omarchy_cloud_transition(Some("omarchy"), &saved_local, &target_claude, false)
+                .unwrap()
+        );
+
+        // 6. Explicit non-omarchy local provider (ollama) is preserved by resolve_with even when omarchy agent is claude
+        let saved_ollama = Choice {
+            provider: "ollama".to_string(),
+            model: "qwen2.5vl".to_string(),
+            endpoint: None,
+        };
+        let resolved = resolve_with(
+            None,
+            None,
+            &saved_ollama,
+            |p| match p.id {
+                "omarchy" => Some(vec!["claude".to_string()]),
+                "ollama" => Some(vec!["qwen2.5vl".to_string()]),
+                _ => None,
+            },
+            |_| None,
+            || Ok("claude".to_string()),
+            |_, _, _| Err("unused".into()),
+        )
+        .unwrap();
+        assert_eq!(resolved.provider.id, "ollama");
+        assert_eq!(resolved.model, "qwen2.5vl");
     }
 }

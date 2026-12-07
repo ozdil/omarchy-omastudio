@@ -37,10 +37,11 @@ Rectangle {
             root.append("error", qsTr("Open a photo first"));
             return;
         }
-        root.append("user", text);
         root.assistant.promptText = text;
-        root.assistant.runEdit();
-        input.text = "";
+        if (root.assistant.requestEdit(true)) {
+            root.append("user", text);
+            input.text = "";
+        }
     }
 
     function focusInput() { input.forceActiveFocus(); }
@@ -52,6 +53,10 @@ Rectangle {
         }
         function onEditFailed(error) {
             root.append("error", error);
+        }
+        function onCloudEditConfirmedForChat(prompt) {
+            root.append("user", prompt);
+            if (input.text.trim() === prompt) input.text = "";
         }
     }
 
@@ -175,6 +180,86 @@ Rectangle {
             font.family: Theme.fontFamily
             font.pixelSize: Theme.px(9)
             color: Theme.textMuted
+        }
+
+        Rectangle {
+            id: cloudConfirmBar
+            visible: root.assistant !== null && root.assistant.awaitingCloudConfirmation
+            Layout.fillWidth: true
+            implicitHeight: cloudConfirmChatCol.implicitHeight + Theme.px(12)
+            radius: Theme.radiusSm
+            color: Theme.bgCard
+            border.color: Theme.accentOrange
+            border.width: 1
+            ColumnLayout {
+                id: cloudConfirmChatCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: Theme.px(6)
+                spacing: Theme.px(6)
+                Text {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: root.assistant ? root.assistant.cloudConfirmText : ""
+                    textFormat: Text.PlainText
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.px(9)
+                    color: Theme.textMain
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: Theme.px(24)
+                        radius: Theme.radiusSm
+                        enabled: !root.busy
+                        opacity: enabled ? 1.0 : 0.4
+                        color: ccOkMouse.containsMouse ? Theme.accentHover : Theme.accent
+                        Text {
+                            anchors.centerIn: parent
+                            text: root.assistant ? root.assistant.cloudConfirmActionLabel : ""
+                            textFormat: Text.PlainText
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.px(9)
+                            font.weight: Font.Bold
+                            color: Theme.onColor(ccOkMouse.containsMouse ? Theme.accentHover : Theme.accent)
+                        }
+                        MouseArea {
+                            id: ccOkMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: if (root.assistant) root.assistant.confirmCloudEdit()
+                        }
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: Theme.px(24)
+                        radius: Theme.radiusSm
+                        color: ccCancelMouse.containsMouse ? Theme.bgCardHover : Theme.bgDark
+                        border.color: Theme.controlBorder("normal")
+                        border.width: 1
+                        Text {
+                            anchors.centerIn: parent
+                            text: root.assistant ? root.assistant.cloudCancelActionLabel : ""
+                            textFormat: Text.PlainText
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.px(9)
+                            font.weight: Font.Bold
+                            color: Theme.textMain
+                        }
+                        MouseArea {
+                            id: ccCancelMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: if (root.assistant) root.assistant.cancelCloudEdit()
+                        }
+                    }
+                }
+            }
         }
 
         RowLayout {

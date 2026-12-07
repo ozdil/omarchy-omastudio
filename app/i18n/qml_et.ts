@@ -405,6 +405,18 @@
         <source>Omarchy&apos;s default AI %1 cannot edit photos; choose claude or codex</source>
         <translation>Omarchy vaike-TI (%1) ei saa fotosid töödelda; vali claude või codex</translation>
     </message>
+    <message>
+        <source>Omarchy&apos;s default AI switched from local to %1 (cloud). Send this photo and prompt to the cloud?</source>
+        <translation>Omarchy vaike-AI lülitus kohalikult üle %1 (pilv) peale. Kas saata see foto ja päring pilve?</translation>
+    </message>
+    <message>
+        <source>Confirm</source>
+        <translation>Kinnita</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Loobu</translation>
+    </message>
 </context>
 <context>
     <name>AiChatPanel</name>

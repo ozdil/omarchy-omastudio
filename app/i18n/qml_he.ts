@@ -405,6 +405,18 @@
         <source>Omarchy&apos;s default AI %1 cannot edit photos; choose claude or codex</source>
         <translation>הבינה המלאכותית ברירת המחדל של Omarchy (%1) אינה עורכת תמונות; בחרו claude או codex</translation>
     </message>
+    <message>
+        <source>Omarchy&apos;s default AI switched from local to %1 (cloud). Send this photo and prompt to the cloud?</source>
+        <translation>הבינה המלאכותית ברירת המחדל של Omarchy עברה ממקומית אל %1 (ענן). לשלוח את התמונה וההנחיה הזו לענן?</translation>
+    </message>
+    <message>
+        <source>Confirm</source>
+        <translation>אישור</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>ביטול</translation>
+    </message>
 </context>
 <context>
     <name>AiChatPanel</name>

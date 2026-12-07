@@ -221,6 +221,68 @@ fn apply_agent_env_for(agent: &str, cmd: &mut std::process::Command) {
     apply_agent_env_for_from(agent, cmd, |k| std::env::var_os(k));
 }
 
+struct PromptPayload<'a> {
+    system: &'a str,
+    jpeg: &'a [u8],
+    text: &'a str,
+    schema: &'a Value,
+}
+
+fn ask_json_expected_in(
+    dirs: &OmarchyDirs,
+    path_env: Option<&OsStr>,
+    home: Option<&Path>,
+    expected_agent: Option<&str>,
+    payload: PromptPayload<'_>,
+) -> Result<Value, String> {
+    let live = default_agent_in(&dirs.config_primary, dirs.config_fallback.as_deref());
+    if let Some(expected) = expected_agent
+        && !expected.is_empty()
+        && live.as_deref() != Some(expected)
+    {
+        return Err(format!(
+            "Omarchy's default AI changed from {expected} to {} while preparing the photo; confirm and retry",
+            live.as_deref().unwrap_or("none")
+        ));
+    }
+    if live.as_deref() == Some("local") {
+        let target = super::provider::resolve_omarchy_local_in(dirs, None)?;
+        return super::provider::ask_json(
+            &target,
+            payload.system,
+            payload.jpeg,
+            payload.text,
+            payload.schema,
+        );
+    }
+    let Some((agent, program)) = available_in(dirs, path_env, home) else {
+        return Err(unavailable_error_in(dirs));
+    };
+    if let Some(expected) = expected_agent
+        && !expected.is_empty()
+        && agent != expected
+    {
+        return Err(format!(
+            "Omarchy's default AI changed from {expected} to {agent} while preparing the photo; confirm and retry"
+        ));
+    }
+    let guard = security::TempDirGuard::create_private(
+        &security::get_secure_preview_dir(),
+        "omastudio_agent",
+    )
+    .map_err(|e| e.to_string())?;
+    run(
+        &agent,
+        &program,
+        guard.path(),
+        payload.system,
+        payload.jpeg,
+        payload.text,
+        payload.schema,
+    )
+}
+
+#[cfg(test)]
 fn ask_json_in(
     dirs: &OmarchyDirs,
     path_env: Option<&OsStr>,
@@ -230,21 +292,13 @@ fn ask_json_in(
     text: &str,
     schema: &Value,
 ) -> Result<Value, String> {
-    if default_agent_in(&dirs.config_primary, dirs.config_fallback.as_deref()).as_deref()
-        == Some("local")
-    {
-        let target = super::provider::resolve_omarchy_local_in(dirs, None)?;
-        return super::provider::ask_json(&target, system, jpeg, text, schema);
-    }
-    let Some((agent, program)) = available_in(dirs, path_env, home) else {
-        return Err(unavailable_error_in(dirs));
-    };
-    let guard = security::TempDirGuard::create_private(
-        &security::get_secure_preview_dir(),
-        "omastudio_agent",
+    ask_json_expected_in(
+        dirs,
+        path_env,
+        home,
+        None,
+        PromptPayload { system, jpeg, text, schema },
     )
-    .map_err(|e| e.to_string())?;
-    run(&agent, &program, guard.path(), system, jpeg, text, schema)
 }
 
 /// Shows the agent the photo and returns the JSON object it answers with.
@@ -252,7 +306,34 @@ pub fn ask_json(system: &str, jpeg: &[u8], text: &str, schema: &Value) -> Result
     let dirs = OmarchyDirs::from_env();
     let path_env = std::env::var_os("PATH");
     let home = home_dir_abs();
-    ask_json_in(&dirs, path_env.as_deref(), home.as_deref(), system, jpeg, text, schema)
+    ask_json_expected_in(
+        &dirs,
+        path_env.as_deref(),
+        home.as_deref(),
+        None,
+        PromptPayload { system, jpeg, text, schema },
+    )
+}
+
+/// Shows the expected Omarchy default agent the photo, failing closed if the default
+/// agent changed between provider resolution and execution.
+pub fn ask_json_for_expected(
+    expected_agent: &str,
+    system: &str,
+    jpeg: &[u8],
+    text: &str,
+    schema: &Value,
+) -> Result<Value, String> {
+    let dirs = OmarchyDirs::from_env();
+    let path_env = std::env::var_os("PATH");
+    let home = home_dir_abs();
+    ask_json_expected_in(
+        &dirs,
+        path_env.as_deref(),
+        home.as_deref(),
+        Some(expected_agent),
+        PromptPayload { system, jpeg, text, schema },
+    )
 }
 
 fn run(
@@ -679,5 +760,33 @@ mod tests {
         assert_eq!(req_line, "POST /v1/chat/completions HTTP/1.1");
         assert_eq!(auth.as_deref(), Some("Bearer agent-local-token"));
         assert_eq!(body["model"], "gemma-vl");
+    }
+
+    #[test]
+    fn ask_json_expected_in_fails_closed_when_default_agent_switches_local_to_cloud() {
+        let tmp = TestDir::new("expected_agent_toctou");
+        let dirs = tmp.dirs();
+        let schema = json!({"type": "object", "properties": {"exposure": {"type": "number"}}});
+
+        // Simulate defaults/agent flipping to claude after resolution selected "local"
+        tmp.write("xdg_config/omarchy/defaults/agent", b"claude\n");
+        let err = ask_json_expected_in(
+            &dirs,
+            None,
+            None,
+            Some("local"),
+            PromptPayload {
+                system: "sys",
+                jpeg: b"\xff\xd8\xff",
+                text: "warmer",
+                schema: &schema,
+            },
+        )
+        .err()
+        .expect("must refuse sending photo when default agent flipped from local to claude");
+        assert!(
+            err.contains("changed from local to claude"),
+            "expected clear transition error, got: {err}"
+        );
     }
 }

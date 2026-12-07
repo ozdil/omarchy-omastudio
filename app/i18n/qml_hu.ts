@@ -405,6 +405,18 @@
         <source>Omarchy&apos;s default AI %1 cannot edit photos; choose claude or codex</source>
         <translation>Az Omarchy alapértelmezett MI-je (%1) nem tud fotót szerkeszteni; válassza a claude-ot vagy a codexet</translation>
     </message>
+    <message>
+        <source>Omarchy&apos;s default AI switched from local to %1 (cloud). Send this photo and prompt to the cloud?</source>
+        <translation>Az Omarchy alapértelmezett MI-je helyiről %1 (felhő) szolgáltatóra váltott. Elküldi ezt a fényképet és utasítást a felhőbe?</translation>
+    </message>
+    <message>
+        <source>Confirm</source>
+        <translation>Megerősítés</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Mégse</translation>
+    </message>
 </context>
 <context>
     <name>AiChatPanel</name>

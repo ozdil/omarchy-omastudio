@@ -405,6 +405,18 @@
         <source>Omarchy&apos;s default AI %1 cannot edit photos; choose claude or codex</source>
         <translation>IA implicită din Omarchy, %1, nu poate edita fotografii; alegeți claude sau codex</translation>
     </message>
+    <message>
+        <source>Omarchy&apos;s default AI switched from local to %1 (cloud). Send this photo and prompt to the cloud?</source>
+        <translation>AI-ul implicit din Omarchy a trecut de la local la %1 (cloud). Trimiteți această fotografie și cererea în cloud?</translation>
+    </message>
+    <message>
+        <source>Confirm</source>
+        <translation>Confirmă</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Anulează</translation>
+    </message>
 </context>
 <context>
     <name>AiChatPanel</name>

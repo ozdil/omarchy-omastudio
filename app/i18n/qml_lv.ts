@@ -405,6 +405,18 @@
         <source>Omarchy&apos;s default AI %1 cannot edit photos; choose claude or codex</source>
         <translation>Omarchy noklusējuma MI %1 nevar rediģēt fotoattēlus; izvēlieties claude vai codex</translation>
     </message>
+    <message>
+        <source>Omarchy&apos;s default AI switched from local to %1 (cloud). Send this photo and prompt to the cloud?</source>
+        <translation>Omarchy noklusējuma MI pārslēdzās no vietējā uz %1 (mākonis). Nosūtīt šo fotoattēlu un uzvedni uz mākoni?</translation>
+    </message>
+    <message>
+        <source>Confirm</source>
+        <translation>Apstiprināt</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Atcelt</translation>
+    </message>
 </context>
 <context>
     <name>AiChatPanel</name>

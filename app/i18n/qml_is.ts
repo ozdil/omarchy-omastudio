@@ -405,6 +405,18 @@
         <source>Omarchy&apos;s default AI %1 cannot edit photos; choose claude or codex</source>
         <translation>Sjálfgefin gervigreind Omarchy (%1) getur ekki unnið myndir; veldu claude eða codex</translation>
     </message>
+    <message>
+        <source>Omarchy&apos;s default AI switched from local to %1 (cloud). Send this photo and prompt to the cloud?</source>
+        <translation>Sjálfgefin gervigreind Omarchy skipti úr staðbundinni yfir í %1 (ský). Senda þessa mynd og beiðni í skýið?</translation>
+    </message>
+    <message>
+        <source>Confirm</source>
+        <translation>Staðfesta</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Hætta við</translation>
+    </message>
 </context>
 <context>
     <name>AiChatPanel</name>

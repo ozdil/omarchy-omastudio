@@ -405,6 +405,18 @@
         <source>Omarchy&apos;s default AI %1 cannot edit photos; choose claude or codex</source>
         <translation>Privzeta UI sistema Omarchy (%1) ne more urejati fotografij; izberite claude ali codex</translation>
     </message>
+    <message>
+        <source>Omarchy&apos;s default AI switched from local to %1 (cloud). Send this photo and prompt to the cloud?</source>
+        <translation>Privzeti UI v Omarchyju je preklopil z lokalnega na %1 (oblak). Pošljem to fotografijo in poziv v oblak?</translation>
+    </message>
+    <message>
+        <source>Confirm</source>
+        <translation>Potrdi</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Prekliči</translation>
+    </message>
 </context>
 <context>
     <name>AiChatPanel</name>

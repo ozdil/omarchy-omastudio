@@ -62,6 +62,10 @@ ColumnLayout {
     // "omarchy" provider always go to whichever agent is set there
     property string omarchyAgent: ""
     property bool agentSeen: false
+    property bool sawLocalOmarchyAgent: false
+    property bool awaitingCloudConfirmation: false
+    property string pendingCloudPrompt: ""
+    property bool pendingCloudFromChat: false
     property bool xdgAgentReady: false
     property bool xdgAgentPresent: false
     property string xdgAgentName: ""
@@ -80,6 +84,16 @@ ColumnLayout {
     readonly property bool omarchyAgentUsable: root.omarchyAgent === "claude"
         || root.omarchyAgent === "codex"
         || (root.omarchyAgent === "local" && root.omarchyLocalReady)
+    readonly property bool cloudTransitionPending: {
+        var prov = String(root.choice.provider || "").trim();
+        if (prov !== "" && prov !== "omarchy") return false;
+        if (!root.isCloudOmarchyAgent(root.omarchyAgent)) return false;
+        if (root.sawLocalOmarchyAgent) return true;
+        return prov === "omarchy" && String(root.choice.model || "").trim() === "local";
+    }
+    readonly property string cloudConfirmText: qsTr("Omarchy's default AI switched from local to %1 (cloud). Send this photo and prompt to the cloud?").arg(root.agentLabel(root.omarchyAgent))
+    readonly property string cloudConfirmActionLabel: qsTr("Confirm")
+    readonly property string cloudCancelActionLabel: qsTr("Cancel")
     // The saved choice is a local server (Omarchy AI, Omarchy Local, Ollama, LM Studio) that answers
     readonly property bool localConnected: {
         var i = 0;
@@ -97,6 +111,8 @@ ColumnLayout {
     signal editFailed(string error)
     // A local AI answered the connect request
     signal localConnectedNow()
+    // Emitted when the user confirms a pending cloud edit initiated from AiChatPanel
+    signal cloudEditConfirmedForChat(string prompt)
 
     Component.onCompleted: root.refresh()
 
@@ -148,15 +164,62 @@ ColumnLayout {
         return qsTr("No provider set up");
     }
 
-    function runEdit() {
+    function isCloudOmarchyAgent(name) {
+        return name === "claude" || name === "codex";
+    }
+
+    function hasExplicitNonOmarchyChoice() {
+        var prov = String(root.choice.provider || "").trim();
+        return prov !== "" && prov !== "omarchy";
+    }
+
+    function executeEdit(confirmCloud) {
         if (root.activePhotoPath === "" || editProc.running) return;
         var recipe = root.recipeProvider ? root.recipeProvider() : {};
         editProc.targetPhotoPath = root.activePhotoPath;
         editProc.recipeJson = JSON.stringify(recipe);
-        editProc.command = [root.enginePath, "ai", "edit",
-                            "--prompt", promptInput.text, "--recipe", "-", "--", root.activePhotoPath];
+        editProc.confirmedCloud = !!confirmCloud;
+        var cmd = [root.enginePath, "ai", "edit", "--prompt", promptInput.text, "--recipe", "-"];
+        if (confirmCloud) cmd.push("--confirm-cloud");
+        cmd.push("--", root.activePhotoPath);
+        editProc.command = cmd;
         root.explanation = "";
         editProc.running = true;
+    }
+
+    function requestEdit(fromChat) {
+        if (root.activePhotoPath === "" || editProc.running) return false;
+        if (root.cloudTransitionPending) {
+            root.pendingCloudPrompt = promptInput.text;
+            root.pendingCloudFromChat = !!fromChat;
+            root.awaitingCloudConfirmation = true;
+            return false;
+        }
+        root.executeEdit(false);
+        return true;
+    }
+
+    function runEdit() {
+        return root.requestEdit(false);
+    }
+
+    function confirmCloudEdit() {
+        if (!root.awaitingCloudConfirmation || editProc.running) return;
+        var fromChat = root.pendingCloudFromChat;
+        var prompt = root.pendingCloudPrompt;
+        root.awaitingCloudConfirmation = false;
+        root.pendingCloudPrompt = "";
+        root.pendingCloudFromChat = false;
+        root.sawLocalOmarchyAgent = false;
+        promptInput.text = prompt;
+        if (fromChat) root.cloudEditConfirmedForChat(prompt);
+        root.executeEdit(true);
+    }
+
+    function cancelCloudEdit() {
+        root.awaitingCloudConfirmation = false;
+        root.pendingCloudPrompt = "";
+        root.pendingCloudFromChat = false;
     }
 
     function parse(output) {
@@ -175,6 +238,11 @@ ColumnLayout {
             if (resp.success) {
                 root.providers = resp.data.providers || [];
                 root.choice = resp.data.choice || {};
+                if (root.hasExplicitNonOmarchyChoice() || !root.cloudTransitionPending) {
+                    root.awaitingCloudConfirmation = false;
+                    root.pendingCloudPrompt = "";
+                    root.pendingCloudFromChat = false;
+                }
             }
             if (listProc.pendingRefresh) {
                 listProc.pendingRefresh = false;
@@ -194,17 +262,22 @@ ColumnLayout {
         stdinEnabled: true
         property string recipeJson: ""
         property string targetPhotoPath: ""
+        property bool confirmedCloud: false
         onStarted: {
             var payload = editProc.recipeJson + "\n";
             editProc.recipeJson = "";
             if (!editProc.write(payload)) {
                 editProc.running = false;
+                editProc.confirmedCloud = false;
                 var err = qsTr("AI edit failed");
                 root.notify(err, true);
                 root.editFailed(err);
             }
         }
         onFinished: function(exitCode, output) {
+            var wasConfirmedCloud = editProc.confirmedCloud;
+            editProc.confirmedCloud = false;
+            if (wasConfirmedCloud) root.refresh();
             if (editProc.targetPhotoPath !== "" && editProc.targetPhotoPath !== root.activePhotoPath) {
                 return;
             }
@@ -242,9 +315,14 @@ ColumnLayout {
                 : "";
             var ok = setupProc.action === "key" ? qsTr("API key stored in the keyring")
                    : setupProc.action === "local" ? qsTr("Connected to local AI: %1").arg(localModel)
-                   : setupProc.action === "follow" ? qsTr("Omarchy's default AI is now %1").arg(root.agentLabel(root.omarchyAgent))
                    : qsTr("Provider saved");
             root.notify(resp.success ? ok : String(resp.error || qsTr("Failed")).split("\n")[0], !resp.success);
+            if (resp.success && (setupProc.action === "local" || setupProc.action === "use")) {
+                root.sawLocalOmarchyAgent = (root.omarchyAgent === "local");
+                root.awaitingCloudConfirmation = false;
+                root.pendingCloudPrompt = "";
+                root.pendingCloudFromChat = false;
+            }
             if (resp.success && setupProc.action === "local") root.localConnectedNow();
             root.refresh();
         }
@@ -410,34 +488,43 @@ ColumnLayout {
         onLoadFailed: root.handleLocalWatchUpdate(localNetworkFallbackFile, "")
     }
 
+    // Preserve any explicitly selected provider (e.g. omarchy-local, ollama, lmstudio).
+    // Only notify when OmaStudio is explicitly following Omarchy's default ("omarchy").
     function followOrNotifyOmarchyAgent(name) {
-        if (root.omarchyAgentUsable && root.choice.provider !== "omarchy" && !setupProc.running) {
-            setupProc.action = "follow";
-            setupProc.command = [root.enginePath, "ai", "use", "--", "omarchy"];
-            setupProc.running = true;
-        } else if (root.choice.provider === "omarchy") {
-            root.notify(root.omarchyAgentUsable ? qsTr("Omarchy's default AI is now %1").arg(root.agentLabel(name))
-                                                : qsTr("Omarchy's default AI %1 cannot edit photos; choose claude or codex").arg(name || "-"),
-                        !root.omarchyAgentUsable);
-        }
+        if (root.hasExplicitNonOmarchyChoice()) return;
+        if (root.choice.provider !== "omarchy") return;
+        root.notify(root.omarchyAgentUsable ? qsTr("Omarchy's default AI is now %1").arg(root.agentLabel(name))
+                                            : qsTr("Omarchy's default AI %1 cannot edit photos; choose claude or codex").arg(name || "-"),
+                    !root.omarchyAgentUsable);
     }
 
-    // When the user picks another default agent in Omarchy, OmaStudio follows it
-    // without a restart: the button and chat show the new agent, and a local server
-    // chosen earlier gives way to it
+    // When Omarchy's default agent changes, refresh readiness without overwriting an
+    // explicitly selected provider. If a followed default switches from local to cloud
+    // (claude/codex), track the transition so the next Edit asks for confirmation first.
     function agentChanged(name) {
         var first = !root.agentSeen;
+        var prev = root.omarchyAgent;
         root.agentSeen = true;
-        if (!first && name === root.omarchyAgent) return;
+        if (!first && name === prev) return;
         root.omarchyAgent = name;
         root.pendingLocalAgentFollow = false;
+        if (name === "local") {
+            root.sawLocalOmarchyAgent = true;
+            root.awaitingCloudConfirmation = false;
+            root.pendingCloudPrompt = "";
+            root.pendingCloudFromChat = false;
+        } else if (!root.isCloudOmarchyAgent(name)) {
+            root.awaitingCloudConfirmation = false;
+            root.pendingCloudPrompt = "";
+            root.pendingCloudFromChat = false;
+        }
         if (first) {
             if (root.providers.length === 0 && !listProc.running) root.refresh();
             return;
         }
         if (root.enginePath === "") return;
         if (name === "local") {
-            // Re-probe omarchy-local readiness before deciding whether to auto-follow or error
+            // Re-probe omarchy-local readiness before deciding whether to notify or error
             root.pendingLocalAgentFollow = true;
             root.refresh();
             return;
@@ -573,6 +660,50 @@ ColumnLayout {
         label: root.busy ? qsTr("Working…") : qsTr("Edit")
         enabled: !root.busy && root.activePhotoPath !== ""
         onClicked: root.runEdit()
+    }
+
+    Rectangle {
+        id: cloudConfirmBox
+        visible: root.awaitingCloudConfirmation
+        Layout.fillWidth: true
+        implicitHeight: cloudConfirmCol.implicitHeight + 12
+        radius: Theme.r(4)
+        color: Theme.bgCard
+        border.color: Theme.accentOrange
+        border.width: 1
+        ColumnLayout {
+            id: cloudConfirmCol
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 6
+            spacing: 6
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: root.cloudConfirmText
+                textFormat: Text.PlainText
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.px(9)
+                color: Theme.textMain
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                SmallButton {
+                    Layout.fillWidth: true
+                    primary: true
+                    label: root.cloudConfirmActionLabel
+                    enabled: !root.busy
+                    onClicked: root.confirmCloudEdit()
+                }
+                SmallButton {
+                    Layout.fillWidth: true
+                    label: root.cloudCancelActionLabel
+                    onClicked: root.cancelCloudEdit()
+                }
+            }
+        }
     }
 
     Text {

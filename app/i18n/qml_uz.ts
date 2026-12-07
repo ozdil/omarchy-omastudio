@@ -405,6 +405,18 @@
         <source>Omarchy&apos;s default AI %1 cannot edit photos; choose claude or codex</source>
         <translation>Omarchy standart SI %1 rasmlarni tahrirlay olmaydi; claude yoki codex ni tanlang</translation>
     </message>
+    <message>
+        <source>Omarchy&apos;s default AI switched from local to %1 (cloud). Send this photo and prompt to the cloud?</source>
+        <translation>Omarchy standart SI mahalliydan %1 (bulut) ga o&apos;tdi. Ushbu surat va so&apos;rov bulutga yuborilsinmi?</translation>
+    </message>
+    <message>
+        <source>Confirm</source>
+        <translation>Tasdiqlash</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Bekor qilish</translation>
+    </message>
 </context>
 <context>
     <name>AiChatPanel</name>

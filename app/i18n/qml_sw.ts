@@ -405,6 +405,18 @@
         <source>Omarchy&apos;s default AI %1 cannot edit photos; choose claude or codex</source>
         <translation>AB chaguo-msingi ya Omarchy %1 haiwezi kuhariri picha; chagua claude au codex</translation>
     </message>
+    <message>
+        <source>Omarchy&apos;s default AI switched from local to %1 (cloud). Send this photo and prompt to the cloud?</source>
+        <translation>AI chaguomsingi ya Omarchy imebadilika kutoka ya ndani kwenda %1 (wingu). Tuma picha hii na agizo kwenye wingu?</translation>
+    </message>
+    <message>
+        <source>Confirm</source>
+        <translation>Thibitisha</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Ghairi</translation>
+    </message>
 </context>
 <context>
     <name>AiChatPanel</name>

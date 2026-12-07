@@ -511,7 +511,7 @@ class M4AppQmlAuditTests(unittest.TestCase):
         self.assertEqual(safe_counts, dynamic_files_expected)
         self.assertEqual(static_counts, static_files_expected)
 
-        # Confirm i18n check passes 707 strings x 50 languages with 0 errors
+        # Confirm i18n check passes 710 strings x 50 languages with 0 errors
         check = subprocess.run(
             [sys.executable, "-B", str(REPO_ROOT / "tools" / "i18n" / "check.py")],
             capture_output=True,
@@ -519,7 +519,7 @@ class M4AppQmlAuditTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(check.returncode, 0, f"i18n check failed:\n{check.stdout}\n{check.stderr}")
-        self.assertIn("707 strings, 50 languages", check.stdout)
+        self.assertIn("710 strings, 50 languages", check.stdout)
 
     def test_o06_ai_assist_local_first_priority(self) -> None:
         src = (QML_DIR / "AiAssistPanel.qml").read_text(encoding="utf-8")
@@ -586,12 +586,11 @@ class M4AppQmlAuditTests(unittest.TestCase):
         self.assertIn("omarchy-notification-send", notify_fn)
         self.assertNotRegex(notify_fn, r'"omarchy-notification-send"[^;\n]*"--"')
 
-        # All 4 positional sites in AiAssistPanel.qml
-        self.assertRegex(
-            ai,
-            r'editProc\.command\s*=\s*\[root\.enginePath,\s*"ai",\s*"edit",\s*"--prompt",\s*promptInput\.text,\s*"--recipe",\s*"-",\s*"--",\s*root\.activePhotoPath\]',
-        )
-        self.assertIn('[root.enginePath, "ai", "use", "--", "omarchy"]', ai)
+        # All 3 positional sites in AiAssistPanel.qml (automatic ai use -- omarchy override removed)
+        self.assertIn('var cmd = [root.enginePath, "ai", "edit", "--prompt", promptInput.text, "--recipe", "-"];', ai)
+        self.assertIn('if (confirmCloud) cmd.push("--confirm-cloud");', ai)
+        self.assertIn('cmd.push("--", root.activePhotoPath);', ai)
+        self.assertNotIn('[root.enginePath, "ai", "use", "--", "omarchy"]', ai)
         self.assertIn('[root.enginePath, "ai", "key", "--", root.setupProvider]', ai)
         self.assertIn('var cmd = [root.enginePath, "ai", "use", "--", root.setupProvider];', ai)
 
@@ -963,6 +962,117 @@ class M4AppQmlAuditTests(unittest.TestCase):
         self.assertIn("const qint64 resyncGen = m_resyncGen;", early_return)
         self.assertIn("m_resyncGen = 0;", early_return)
         self.assertIn("postImportResult(resyncGen, false, 0, 0, 0);", early_return)
+
+    def test_omarchy_default_agent_preserves_explicit_provider_and_confirms_local_to_cloud(self) -> None:
+        ai_src = (QML_DIR / "AiAssistPanel.qml").read_text(encoding="utf-8")
+        fns = [
+            _extract_js_function_body(ai_src, r"function\s+isCloudOmarchyAgent\s*\([^)]*\)\s*\{"),
+            _extract_js_function_body(ai_src, r"function\s+hasExplicitNonOmarchyChoice\s*\([^)]*\)\s*\{"),
+            _extract_js_function_body(ai_src, r"function\s+executeEdit\s*\([^)]*\)\s*\{"),
+            _extract_js_function_body(ai_src, r"function\s+requestEdit\s*\([^)]*\)\s*\{"),
+            _extract_js_function_body(ai_src, r"function\s+runEdit\s*\([^)]*\)\s*\{"),
+            _extract_js_function_body(ai_src, r"function\s+confirmCloudEdit\s*\([^)]*\)\s*\{"),
+            _extract_js_function_body(ai_src, r"function\s+cancelCloudEdit\s*\([^)]*\)\s*\{"),
+            _extract_js_function_body(ai_src, r"function\s+followOrNotifyOmarchyAgent\s*\([^)]*\)\s*\{"),
+            _extract_js_function_body(ai_src, r"function\s+agentChanged\s*\([^)]*\)\s*\{"),
+            _extract_js_function_body(ai_src, r"function\s+agentLabel\s*\([^)]*\)\s*\{"),
+        ]
+        pending_block = _extract_js_function_body(
+            ai_src, r"readonly\s+property\s+bool\s+cloudTransitionPending\s*:\s*\{"
+        )
+        pending_body = pending_block[pending_block.index("{") :]
+
+        node_script = (
+            "function qsTr(s) { return { arg(x) { return s.replace(/%1/g, String(x)); }, toString() { return s; } }; }\n"
+            + "function makePanel(choice) {\n"
+            + "  const promptInput = { text: 'warmer' };\n"
+            + "  const editProc = { running: false, command: null, confirmedCloud: false, recipeJson: '', targetPhotoPath: '' };\n"
+            + "  const setupProc = { running: false, command: null, action: '' };\n"
+            + "  const listProc = { running: false };\n"
+            + "  const notifications = [];\n"
+            + "  const chatConfirmed = [];\n"
+            + "  let refreshes = 0;\n"
+            + "  const root = {\n"
+            + "    enginePath: '/usr/bin/omastudio-engine',\n"
+            + "    activePhotoPath: '/tmp/photo.raf',\n"
+            + "    recipeProvider: () => ({ exposure: 0.1 }),\n"
+            + "    providers: [{ id: 'omarchy-local', ready: true }],\n"
+            + "    choice,\n"
+            + "    omarchyAgent: '',\n"
+            + "    agentSeen: false,\n"
+            + "    sawLocalOmarchyAgent: false,\n"
+            + "    awaitingCloudConfirmation: false,\n"
+            + "    pendingCloudPrompt: '',\n"
+            + "    pendingCloudFromChat: false,\n"
+            + "    pendingLocalAgentFollow: false,\n"
+            + "    explanation: '',\n"
+            + "    get omarchyAgentUsable() { return root.omarchyAgent === 'claude' || root.omarchyAgent === 'codex' || root.omarchyAgent === 'local'; },\n"
+            + f"    get cloudTransitionPending() {pending_body},\n"
+            + "    refresh() { refreshes += 1; },\n"
+            + "    notify(text, isError) { notifications.push({ text: String(text), isError }); },\n"
+            + "    cloudEditConfirmedForChat(p) { chatConfirmed.push(p); },\n"
+            + "  };\n"
+            + "\n".join(fns)
+            + "\n"
+            + "  Object.assign(root, {\n"
+            + "    isCloudOmarchyAgent, hasExplicitNonOmarchyChoice, executeEdit, requestEdit,\n"
+            + "    runEdit, confirmCloudEdit, cancelCloudEdit, followOrNotifyOmarchyAgent, agentChanged, agentLabel\n"
+            + "  });\n"
+            + "  return { root, promptInput, editProc, setupProc, notifications, chatConfirmed, getRefreshes: () => refreshes };\n"
+            + "}\n"
+            + "// 1. Explicit local provider (ollama) is preserved when Omarchy agent switches to claude\n"
+            + "const p1 = makePanel({ provider: 'ollama', model: 'qwen2.5vl' });\n"
+            + "p1.root.agentChanged('local');\n"
+            + "p1.root.agentChanged('claude');\n"
+            + "const p1Ran = p1.root.runEdit();\n"
+            + "// 2. Followed omarchy default switching local -> claude blocks Edit until confirmed\n"
+            + "const p2 = makePanel({ provider: 'omarchy', model: 'local' });\n"
+            + "p2.root.agentChanged('local');\n"
+            + "p2.root.agentChanged('claude');\n"
+            + "const p2Blocked = p2.root.runEdit();\n"
+            + "const p2AwaitingBeforeCancel = p2.root.awaitingCloudConfirmation;\n"
+            + "const p2RunningBeforeConfirm = p2.editProc.running;\n"
+            + "p2.root.cancelCloudEdit();\n"
+            + "const p2StillBlockedAfterCancel = p2.root.requestEdit(true);\n"
+            + "p2.root.confirmCloudEdit();\n"
+            + "// 3. Cold restart with saved omarchy/local while agent is already codex also gates confirmation\n"
+            + "const p3 = makePanel({ provider: 'omarchy', model: 'local' });\n"
+            + "p3.root.agentChanged('codex');\n"
+            + "const p3Blocked = p3.root.runEdit();\n"
+            + "console.log(JSON.stringify({\n"
+            + "  p1Choice: p1.root.choice.provider,\n"
+            + "  p1SetupCmd: p1.setupProc.command,\n"
+            + "  p1Ran,\n"
+            + "  p1EditRunning: p1.editProc.running,\n"
+            + "  p1ConfirmFlag: (p1.editProc.command || []).includes('--confirm-cloud'),\n"
+            + "  p2Blocked,\n"
+            + "  p2AwaitingBeforeCancel,\n"
+            + "  p2RunningBeforeConfirm,\n"
+            + "  p2StillBlockedAfterCancel,\n"
+            + "  p2EditRunningAfterConfirm: p2.editProc.running,\n"
+            + "  p2ConfirmFlagAfterConfirm: (p2.editProc.command || []).includes('--confirm-cloud'),\n"
+            + "  p2ChatConfirmed: p2.chatConfirmed,\n"
+            + "  p3Blocked,\n"
+            + "  p3Awaiting: p3.root.awaitingCloudConfirmation,\n"
+            + "  p3EditRunning: p3.editProc.running,\n"
+            + "}));\n"
+        )
+        res = _run_node(node_script)
+        self.assertEqual(res["p1Choice"], "ollama")
+        self.assertIsNone(res["p1SetupCmd"])
+        self.assertTrue(res["p1Ran"])
+        self.assertTrue(res["p1EditRunning"])
+        self.assertFalse(res["p1ConfirmFlag"])
+        self.assertFalse(res["p2Blocked"])
+        self.assertTrue(res["p2AwaitingBeforeCancel"])
+        self.assertFalse(res["p2RunningBeforeConfirm"])
+        self.assertFalse(res["p2StillBlockedAfterCancel"])
+        self.assertTrue(res["p2EditRunningAfterConfirm"])
+        self.assertTrue(res["p2ConfirmFlagAfterConfirm"])
+        self.assertEqual(res["p2ChatConfirmed"], ["warmer"])
+        self.assertFalse(res["p3Blocked"])
+        self.assertTrue(res["p3Awaiting"])
+        self.assertFalse(res["p3EditRunning"])
 
 
 if __name__ == "__main__":

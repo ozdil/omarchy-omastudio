@@ -405,6 +405,18 @@
         <source>Omarchy&apos;s default AI %1 cannot edit photos; choose claude or codex</source>
         <translation>Omarchy-এর ডিফল্ট এআই %1 ছবি সম্পাদনা করতে পারে না; claude বা codex বেছে নিন</translation>
     </message>
+    <message>
+        <source>Omarchy&apos;s default AI switched from local to %1 (cloud). Send this photo and prompt to the cloud?</source>
+        <translation>Omarchy-এর ডিফল্ট AI স্থানীয় থেকে %1 (ক্লাউড)-এ পরিবর্তিত হয়েছে। এই ছবি এবং প্রম্পট কি ক্লাউডে পাঠাবেন?</translation>
+    </message>
+    <message>
+        <source>Confirm</source>
+        <translation>নিশ্চিত করুন</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>বাতিল</translation>
+    </message>
 </context>
 <context>
     <name>AiChatPanel</name>

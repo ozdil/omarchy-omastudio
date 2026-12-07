@@ -405,6 +405,18 @@
         <source>Omarchy&apos;s default AI %1 cannot edit photos; choose claude or codex</source>
         <translation>هوش مصنوعی پیش‌فرض Omarchy (%1) نمی‌تواند عکس ویرایش کند؛ claude یا codex را انتخاب کنید</translation>
     </message>
+    <message>
+        <source>Omarchy&apos;s default AI switched from local to %1 (cloud). Send this photo and prompt to the cloud?</source>
+        <translation>هوش مصنوعی پیش‌فرض Omarchy از محلی به %1 (ابری) تغییر کرد. این عکس و دستور به فضای ابری ارسال شود؟</translation>
+    </message>
+    <message>
+        <source>Confirm</source>
+        <translation>تأیید</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>لغو</translation>
+    </message>
 </context>
 <context>
     <name>AiChatPanel</name>

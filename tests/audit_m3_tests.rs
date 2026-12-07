@@ -737,3 +737,110 @@ exit 1
     );
 }
 
+#[test]
+fn ai_edit_blocks_omarchy_local_to_cloud_transition_until_confirmed() {
+    let tmp = TempTestDir::new("omarchy_cloud_confirm");
+    std::fs::create_dir_all(tmp.path().join("home")).unwrap();
+    let omarchy_defaults = tmp.path().join("xdg_config/omarchy/defaults");
+    std::fs::create_dir_all(&omarchy_defaults).unwrap();
+    let agent_file = omarchy_defaults.join("agent");
+    std::fs::write(&agent_file, "local\n").unwrap();
+
+    let fake_bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&fake_bin).unwrap();
+    let claude_log = tmp.path().join("claude_invoked.log");
+    let fake_claude = fake_bin.join("claude");
+    let script = format!(
+        r#"#!/bin/sh
+set -eu
+printf 'invoked\n' >> "{log}"
+printf '{{"is_error":false,"result":"{{\\"exposure\\":0.2,\\"explanation\\":\\"Warmer\\"}}"}}\n'
+"#,
+        log = claude_log.display(),
+    );
+    std::fs::write(&fake_claude, script).unwrap();
+    std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut path_env = fake_bin.to_string_lossy().into_owned();
+    if let Ok(existing) = std::env::var("PATH") {
+        path_env.push(':');
+        path_env.push_str(&existing);
+    }
+
+    // 1. Choosing "omarchy" while defaults/agent is "local" records model="local"
+    let use_out = engine_cmd(&tmp, &["ai", "use", "--", "omarchy"])
+        .env("PATH", &path_env)
+        .output()
+        .expect("spawn ai use omarchy");
+    let use_json: Value = serde_json::from_str(String::from_utf8_lossy(&use_out.stdout).trim())
+        .expect("valid JSON from ai use");
+    assert_eq!(use_json["success"], true, "ai use omarchy failed: {use_json}");
+    assert_eq!(use_json["data"]["provider"], "omarchy");
+    assert_eq!(use_json["data"]["model"], "local");
+
+    let photo = tmp.path().join("sample.png");
+    let img = image::RgbImage::from_fn(16, 16, |x, y| {
+        image::Rgb([(x * 16) as u8, (y * 16) as u8, 128])
+    });
+    img.save(&photo).unwrap();
+
+    // 2. Switching Omarchy's default agent from local to claude must block unconfirmed edits
+    std::fs::write(&agent_file, "claude\n").unwrap();
+    let blocked = engine_cmd(
+        &tmp,
+        &["ai", "edit", "--prompt", "warmer", "--", &photo.to_string_lossy()],
+    )
+    .env("PATH", &path_env)
+    .output()
+    .expect("spawn unconfirmed ai edit");
+    let blocked_json: Value =
+        serde_json::from_str(String::from_utf8_lossy(&blocked.stdout).trim())
+            .expect("valid JSON from blocked ai edit");
+    assert_eq!(
+        blocked_json["success"], false,
+        "unconfirmed local->claude edit must be blocked: {blocked_json}"
+    );
+    let err_msg = blocked_json["error"].as_str().unwrap_or("");
+    assert!(
+        err_msg.contains("--confirm-cloud") && err_msg.contains("claude"),
+        "unexpected error message: {err_msg}"
+    );
+    assert!(
+        !claude_log.exists(),
+        "claude binary must never be invoked before cloud confirmation"
+    );
+
+    // 3. Re-running with --confirm-cloud allows the edit and updates saved model to "claude"
+    let confirmed = engine_cmd(
+        &tmp,
+        &[
+            "ai",
+            "edit",
+            "--prompt",
+            "warmer",
+            "--confirm-cloud",
+            "--",
+            &photo.to_string_lossy(),
+        ],
+    )
+    .env("PATH", &path_env)
+    .output()
+    .expect("spawn confirmed ai edit");
+    let confirmed_json: Value =
+        serde_json::from_str(String::from_utf8_lossy(&confirmed.stdout).trim())
+            .expect("valid JSON from confirmed ai edit");
+    assert_eq!(
+        confirmed_json["success"], true,
+        "confirmed local->claude edit should succeed: {confirmed_json}"
+    );
+    assert!(claude_log.is_file(), "claude binary should run after confirmation");
+
+    let saved_raw =
+        std::fs::read_to_string(tmp.path().join("xdg_config/omastudio/ai-provider.json"))
+            .expect("ai-provider.json exists");
+    let saved: Value = serde_json::from_str(&saved_raw).expect("valid saved choice JSON");
+    assert_eq!(saved["provider"], "omarchy");
+    assert_eq!(saved["model"], "claude");
+}
+
+

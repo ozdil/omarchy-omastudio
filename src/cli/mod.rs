@@ -747,9 +747,31 @@ mod tests {
                     recipe: Some("-".into()),
                     provider_id: None,
                     model: None,
+                    confirm_cloud: false,
                 }
             );
         }
+        assert_eq!(
+            ai::parse_command(&sv(&[
+                "edit",
+                "--prompt",
+                "warmer",
+                "--recipe",
+                "-",
+                "--confirm-cloud",
+                "--",
+                "a.raf",
+            ]))
+            .unwrap(),
+            ai::AiCommand::Edit {
+                photo: "a.raf".into(),
+                prompt: "warmer".into(),
+                recipe: Some("-".into()),
+                provider_id: None,
+                model: None,
+                confirm_cloud: true,
+            }
+        );
 
         // xmp import --from --save and xmp import -- --save
         assert_eq!(

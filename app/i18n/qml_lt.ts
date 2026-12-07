@@ -405,6 +405,18 @@
         <source>Omarchy&apos;s default AI %1 cannot edit photos; choose claude or codex</source>
         <translation>Numatytasis „Omarchy“ DI %1 negali redaguoti nuotraukų; pasirinkite claude arba codex</translation>
     </message>
+    <message>
+        <source>Omarchy&apos;s default AI switched from local to %1 (cloud). Send this photo and prompt to the cloud?</source>
+        <translation>Numatytasis Omarchy DI persijungė iš vietinio į %1 (debesija). Siųsti šią nuotrauką ir užklausą į debesį?</translation>
+    </message>
+    <message>
+        <source>Confirm</source>
+        <translation>Patvirtinti</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Atšaukti</translation>
+    </message>
 </context>
 <context>
     <name>AiChatPanel</name>

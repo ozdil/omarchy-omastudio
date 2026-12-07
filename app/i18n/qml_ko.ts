@@ -405,6 +405,18 @@
         <source>Omarchy&apos;s default AI %1 cannot edit photos; choose claude or codex</source>
         <translation>Omarchy 기본 AI(%1)는 사진을 편집할 수 없습니다. claude 또는 codex를 선택하세요</translation>
     </message>
+    <message>
+        <source>Omarchy&apos;s default AI switched from local to %1 (cloud). Send this photo and prompt to the cloud?</source>
+        <translation>Omarchy 기본 AI가 로컬에서 %1(클라우드)로 전환되었습니다. 이 사진과 프롬프트를 클라우드로 보낼까요?</translation>
+    </message>
+    <message>
+        <source>Confirm</source>
+        <translation>확인</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>취소</translation>
+    </message>
 </context>
 <context>
     <name>AiChatPanel</name>
