@@ -388,7 +388,10 @@ fn run(gpu: &Gpu, m: &Mosaic, matrix: [[f32; 3]; 3], max_rows: usize) -> Result<
                 let k = band_i % 2;
                 let out_len = ((band.out_y1 - band.out_y0) * row_bytes) as u64;
                 enc.copy_buffer_to_buffer(&bufs.out, 0, &bufs.staging[k], 0, out_len);
-                let idx = gpu.queue.submit([enc.finish()]);
+                let idx = gpu
+                    .queue
+                    .submit([enc.finish()])
+                    .ok_or_else(|| "GPU demosaic submission failed".to_string())?;
 
                 let (tx, rx) = mpsc::channel();
                 bufs.staging[k].map_async(wgpu::MapMode::Read, 0..out_len, move |r| {

@@ -147,7 +147,7 @@ pub struct Gpu {
     pub info: wgpu::AdapterInfo,
     pub limits: wgpu::Limits,
     /// Opportunistically enabled optional features (`PIPELINE_CACHE`, `SHADER_F16`,
-    /// `SUBGROUP`, `TIMESTAMP_QUERY`, `VULKAN_EXTERNAL_MEMORY_FD`, `VULKAN_EXTERNAL_MEMORY_DMA_BUF`).
+    /// `SUBGROUP`, `TIMESTAMP_QUERY`).
     pub features: wgpu::Features,
     /// Vulkan DMA-BUF + `SYNC_FD` capabilities probed at device creation.
     pub dmabuf_caps: Option<dmabuf::DmaBufCaps>,
@@ -459,6 +459,7 @@ pub(super) fn upload_proof_lut_unchecked(
         format: wgpu::TextureFormat::Rgba16Float,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     gpu.queue.write_texture(
         texture.as_image_copy(),
@@ -632,8 +633,6 @@ fn feature_names(features: wgpu::Features) -> Vec<&'static str> {
         (wgpu::Features::SHADER_F16, "SHADER_F16"),
         (wgpu::Features::SUBGROUP, "SUBGROUP"),
         (wgpu::Features::TIMESTAMP_QUERY, "TIMESTAMP_QUERY"),
-        (wgpu::Features::VULKAN_EXTERNAL_MEMORY_FD, "VULKAN_EXTERNAL_MEMORY_FD"),
-        (wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF, "VULKAN_EXTERNAL_MEMORY_DMA_BUF"),
     ] {
         if features.contains(flag) {
             out.push(name);
@@ -858,14 +857,13 @@ fn init() -> Result<Gpu, InitError> {
     let optional = wgpu::Features::PIPELINE_CACHE
         | wgpu::Features::SHADER_F16
         | wgpu::Features::SUBGROUP
-        | wgpu::Features::TIMESTAMP_QUERY
-        | wgpu::Features::VULKAN_EXTERNAL_MEMORY_FD
-        | wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF;
+        | wgpu::Features::TIMESTAMP_QUERY;
     let features = adapter.features() & optional;
     let device_desc = wgpu::DeviceDescriptor {
         label: Some("omastudio"),
         required_features: features,
         required_limits: limits.clone(),
+        default_queue: wgpu::QueueDescriptor { label: None },
         experimental_features: wgpu::ExperimentalFeatures::default(),
         memory_hints: wgpu::MemoryHints::Performance,
         trace: wgpu::Trace::Off,
@@ -875,9 +873,6 @@ fn init() -> Result<Gpu, InitError> {
     let mut hal_opened: Option<(wgpu::Device, wgpu::Queue)> = None;
 
     if info.backend == wgpu::Backend::Vulkan {
-        let has_dmabuf_features = features.contains(
-            wgpu::Features::VULKAN_EXTERNAL_MEMORY_FD | wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF,
-        );
         // SAFETY: `adapter` is live and uses the Vulkan backend; `as_hal` borrows the HAL adapter
         // solely for capability inspection and optional `open_with_callback` device creation.
         let hal_guard = unsafe { adapter.as_hal::<wgpu::hal::api::Vulkan>() };
@@ -887,8 +882,9 @@ fn init() -> Result<Gpu, InitError> {
                 hal_adapter.raw_physical_device(),
             );
             let caps = hal_adapter.physical_device_capabilities();
-            let supports_ext_mem = has_dmabuf_features
-                && caps.supports_extension(ash::khr::external_memory_fd::NAME)
+            // wgpu 31 enables VK_KHR_external_memory_fd and VK_EXT_external_memory_dma_buf
+            // automatically whenever the physical device supports them.
+            let supports_ext_mem = caps.supports_extension(ash::khr::external_memory_fd::NAME)
                 && caps.supports_extension(ash::ext::external_memory_dma_buf::NAME);
             let supports_drm_mod = caps.supports_extension(ash::ext::image_drm_format_modifier::NAME);
             let supports_ext_sem_fd = caps.supports_extension(ash::khr::external_semaphore_fd::NAME);

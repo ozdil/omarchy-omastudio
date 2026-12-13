@@ -2458,7 +2458,10 @@ fn execute_bands(
             if let Some((hist_buf, staging_hist)) = read_hist {
                 enc.copy_buffer_to_buffer(hist_buf, 0, staging_hist, 0, hist_len);
             }
-            let idx = gpu.queue.submit([enc.finish()]);
+            let idx = gpu
+                .queue
+                .submit([enc.finish()])
+                .ok_or_else(|| "GPU local submission failed".to_string())?;
 
             let map = |buf: &wgpu::Buffer, len: u64| {
                 let (tx, rx) = mpsc::channel();
@@ -3923,7 +3926,7 @@ mod tests {
             std::time::Instant::now(),
             |pool, enc, _rgb| {
                 pool.ensure_proof_lut(&gpu, &valid_lut)?;
-                Ok((gpu.queue.submit([enc.finish()]), ()))
+                Ok((gpu.queue.submit([enc.finish()]).ok_or_else(|| "GPU submission failed".to_string())?, ()))
             },
         )
         .expect("initial dmabuf_with_submit");
@@ -3967,7 +3970,7 @@ mod tests {
             std::time::Instant::now(),
             |pool, enc, _rgb| {
                 pool.ensure_proof_lut(&gpu, &valid_lut)?;
-                Ok((gpu.queue.submit([enc.finish()]), ()))
+                Ok((gpu.queue.submit([enc.finish()]).ok_or_else(|| "GPU submission failed".to_string())?, ()))
             },
         )
         .expect("recovery dmabuf_with_submit with same key");
@@ -4013,7 +4016,7 @@ mod tests {
             super::super::preview_vram_cap(),
             super::super::oversized_idle_evict(),
             std::time::Instant::now(),
-            |_pool, enc, _rgb| Ok((gpu.queue.submit([enc.finish()]), ())),
+            |_pool, enc, _rgb| Ok((gpu.queue.submit([enc.finish()]).ok_or_else(|| "GPU submission failed".to_string())?, ())),
         )
         .expect("fresh dmabuf_with_submit");
         assert_eq!(hist.red.iter().sum::<u32>(), (w * h) as u32);
@@ -4052,7 +4055,7 @@ mod tests {
             super::super::preview_vram_cap(),
             super::super::oversized_idle_evict(),
             std::time::Instant::now(),
-            |_pool, enc, _rgb| Ok((gpu.queue.submit([enc.finish()]), ())),
+            |_pool, enc, _rgb| Ok((gpu.queue.submit([enc.finish()]).ok_or_else(|| "GPU submission failed".to_string())?, ())),
         )
         .expect("F32 -> DMA-BUF");
         {
@@ -4097,7 +4100,7 @@ mod tests {
             super::super::preview_vram_cap(),
             super::super::oversized_idle_evict(),
             std::time::Instant::now(),
-            |_pool, enc, _rgb| Ok((gpu.queue.submit([enc.finish()]), ())),
+            |_pool, enc, _rgb| Ok((gpu.queue.submit([enc.finish()]).ok_or_else(|| "GPU submission failed".to_string())?, ())),
         )
         .expect("Display(ch=3) -> DMA-BUF");
         {
@@ -4180,7 +4183,7 @@ mod tests {
             vram_cap,
             idle_evict,
             t0,
-            |_pool, enc, _rgb| Ok((gpu.queue.submit([enc.finish()]), ())),
+            |_pool, enc, _rgb| Ok((gpu.queue.submit([enc.finish()]).ok_or_else(|| "GPU submission failed".to_string())?, ())),
         )
         .expect("frame 1");
         {
@@ -4205,7 +4208,7 @@ mod tests {
             vram_cap,
             idle_evict,
             t0 + Duration::from_secs(5),
-            |_pool, enc, _rgb| Ok((gpu.queue.submit([enc.finish()]), ())),
+            |_pool, enc, _rgb| Ok((gpu.queue.submit([enc.finish()]).ok_or_else(|| "GPU submission failed".to_string())?, ())),
         )
         .expect("frame 2 warm reuse");
         {
@@ -4230,7 +4233,7 @@ mod tests {
             vram_cap,
             idle_evict,
             t0 + Duration::from_secs(14),
-            |_pool, enc, _rgb| Ok((gpu.queue.submit([enc.finish()]), ())),
+            |_pool, enc, _rgb| Ok((gpu.queue.submit([enc.finish()]).ok_or_else(|| "GPU submission failed".to_string())?, ())),
         )
         .expect("frame 3 warm reuse after refresh");
         {
@@ -4254,7 +4257,7 @@ mod tests {
             vram_cap,
             idle_evict,
             t0 + Duration::from_secs(25),
-            |_pool, enc, _rgb| Ok((gpu.queue.submit([enc.finish()]), ())),
+            |_pool, enc, _rgb| Ok((gpu.queue.submit([enc.finish()]).ok_or_else(|| "GPU submission failed".to_string())?, ())),
         )
         .expect("frame 4 post-idle eviction");
         {
