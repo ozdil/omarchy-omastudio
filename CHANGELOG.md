@@ -12,6 +12,14 @@ Removed, Fixed and Security. Releases up to 3.1.0 group their entries by area.
 
 ## [Unreleased]
 
+## [3.4.5] - 2026-12-14
+
+Upgrades the Vulkan/WebGPU graphics stack to `wgpu 31.0.1` with API adaptations across the GPU pipeline and updates core build and serialization crates (`serde` and `cc`) to resolve yanked lockfile entries.
+
+### Changed
+- **GPU stack upgraded to `wgpu 31.0.1`:** Updated `wgpu` from `30.0.2` to `31.0.1` and adapted the GPU pipeline (`src/gpu/{mod,dmabuf,demosaic,local,point_ops}.rs`) for `wgpu 31` API changes — handling fallible `Option<SubmissionIndex>` returns from `Queue::submit`, setting `DeviceDescriptor::default_queue` and `TextureDescriptor::texture_binding_view_dimension`, and relying on `wgpu 31`'s automatic enablement of Vulkan external memory extensions (`VK_KHR_external_memory_fd`, `VK_EXT_external_memory_dma_buf`).
+- **Dependency maintenance:** Updated `cc` from `1.12.0` to `1.13.0` and replaced yanked `serde` `1.0.229` crates (`serde`, `serde_core`, `serde_derive`) with `1.0.230` to keep `cargo audit` clean.
+
 ## [3.4.4] - 2026-12-07
 
 Adapts OmaStudio's launcher, dock, and About dialog icons (Papercraft and Arcade) plus every QML control, scrollbar, tooltip, scope, and live theme switch to Omarchy 4.6 themes.
@@ -469,7 +477,12 @@ A large stability and correctness release covering the engine, the UI, colour ha
 ### CI
 - Build, test and `clippy -D warnings` run on every pull request on a pinned toolchain; the workflow token is read-only.
 
-[Unreleased]: https://github.com/ozdil/omarchy-omastudio/compare/v3.4.0...HEAD
+[Unreleased]: https://github.com/ozdil/omarchy-omastudio/compare/v3.4.5...HEAD
+[3.4.5]: https://github.com/ozdil/omarchy-omastudio/compare/v3.4.4...v3.4.5
+[3.4.4]: https://github.com/ozdil/omarchy-omastudio/compare/v3.4.3...v3.4.4
+[3.4.3]: https://github.com/ozdil/omarchy-omastudio/compare/v3.4.2...v3.4.3
+[3.4.2]: https://github.com/ozdil/omarchy-omastudio/compare/v3.4.1...v3.4.2
+[3.4.1]: https://github.com/ozdil/omarchy-omastudio/compare/v3.4.0...v3.4.1
 [3.4.0]: https://github.com/ozdil/omarchy-omastudio/compare/v3.3.0...v3.4.0
 [3.3.0]: https://github.com/ozdil/omarchy-omastudio/compare/v3.2.1...v3.3.0
 [3.2.1]: https://github.com/ozdil/omarchy-omastudio/compare/v3.2.0...v3.2.1
