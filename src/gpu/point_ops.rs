@@ -358,6 +358,7 @@ impl CachedLut3D {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         // Pad each row to COPY_BYTES_PER_ROW_ALIGNMENT (256 B) for queue.write_texture.
         let unpadded_row = (n as usize) * 8;
@@ -980,12 +981,17 @@ fn run_bands(
             let out_len = ((by1 - by0) as u64) * row_out_bytes;
             if let Some(dst) = sink {
                 enc.copy_buffer_to_buffer(&bufs.out, 0, dst, ((by0 - y0) as u64) * row_out_bytes, out_len);
-                gpu.queue.submit([enc.finish()]);
+                if gpu.queue.submit([enc.finish()]).is_none() {
+                    return Err("GPU point_ops submission failed".to_string());
+                }
                 continue;
             }
             let staging = &bufs.staging.as_ref().expect("staging")[k];
             enc.copy_buffer_to_buffer(&bufs.out, 0, staging, 0, out_len);
-            let idx = gpu.queue.submit([enc.finish()]);
+            let idx = gpu
+                .queue
+                .submit([enc.finish()])
+                .ok_or_else(|| "GPU point_ops submission failed".to_string())?;
 
             let (tx, rx) = mpsc::channel();
             staging.map_async(wgpu::MapMode::Read, 0..out_len, move |r| {

@@ -397,6 +397,7 @@ impl ExportableSlot {
                 | wgpu::wgt::TextureUses::COPY_SRC
                 | wgpu::wgt::TextureUses::COPY_DST,
             memory_flags: wgpu::hal::MemoryFlags::empty(),
+            texture_binding_view_dimension: None,
             view_formats: Vec::new(),
         };
         let wgpu_desc = wgpu::TextureDescriptor {
@@ -411,6 +412,7 @@ impl ExportableSlot {
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         };
 
         let val_scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -427,13 +429,16 @@ impl ExportableSlot {
                 wgpu::hal::vulkan::TextureMemory::External,
             )
         };
-        // SAFETY: `hal_tex` was created on this exact Vulkan device and starts in UNINITIALIZED state;
-        // `pack_rgba16f` overwrites every pixel before export.
+        // SAFETY: `hal_tex` was created on this exact Vulkan device and starts in UNINITIALIZED
+        // layout; `wgpu-core`'s `create_texture_from_hal` uses `TextureClearMode::None` (so passing
+        // `cleared: false` rejects storage-texture submission with `NoValidTextureClearMode`), and
+        // `pack_rgba16f` is write-only and overwrites every pixel before DMA-BUF export.
         let texture = unsafe {
             gpu.device.create_texture_from_hal::<wgpu::hal::api::Vulkan>(
                 hal_tex,
                 &wgpu_desc,
                 wgpu::wgt::TextureUses::UNINITIALIZED,
+                true,
             )
         };
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -764,6 +769,7 @@ impl DmaBufPool {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let dummy_proof_view = dummy_tex.create_view(&wgpu::TextureViewDescriptor::default());
         if let Some(err) = pollster::block_on(scope.pop()) {
@@ -898,20 +904,25 @@ impl DmaBufPool {
         let still_queued = match sem_guard.take_still_queued() {
             Ok(still) => still,
             Err(e) => {
-                let _ = gpu.wait_submission(Some(submission_index), gpu.poll_timeout(true));
+                if submission_index.is_some() {
+                    let _ = gpu.wait_submission(submission_index, gpu.poll_timeout(true));
+                }
                 self.clear_slots();
                 return Err(e);
             }
         };
         if still_queued {
             // Pre-HAL rejection: `remove_signal_semaphore` cleanly removed `raw_semaphore`,
-            // so it was NOT signaled. Do NOT call `wait_submission(Some(submission_index), ...)`
-            // because wgpu-core did not advance `last_successful_submission_index` (calling
-            // `wait_submission` would hit `WrongSubmissionIndex` and falsely mark `Gpu` lost).
-            // Clear `self.slots` so no potentially poisoned slot remains cached (`Y-02`).
+            // so it was NOT signaled. Do NOT call `wait_submission` and clear `self.slots`
+            // so no potentially poisoned slot remains cached (`Y-02`).
             self.clear_slots();
             return Err("DMA-BUF submission rejected before Vulkan submit".to_string());
         }
+        let Some(submission_index) = submission_index else {
+            let _ = gpu.wait_submission(None, gpu.poll_timeout(true));
+            self.clear_slots();
+            return Err("DMA-BUF submission failed without submission index".to_string());
+        };
 
         let export_res = {
             let slot = &self.slots.as_ref().expect("just initialized")[slot_idx];
@@ -1376,7 +1387,7 @@ mod tests {
         let rgb64 = test_rgb_buffer(&gpu, 64, 48);
         let cmd = encode_pack_into_slot(&pool, &gpu, &pool.slots.as_ref().unwrap()[0], &rgb64);
         let idx = gpu.queue.submit([cmd]);
-        gpu.wait_submission(Some(idx), gpu.poll_timeout(true))
+        gpu.wait_submission(Some(idx.expect("submit")), gpu.poll_timeout(true))
             .expect("wait 64x48 pack");
         drop(rgb64);
 
@@ -1392,7 +1403,7 @@ mod tests {
         let rgb96 = test_rgb_buffer(&gpu, 96, 64);
         let cmd2 = encode_pack_into_slot(&pool, &gpu, &pool.slots.as_ref().unwrap()[0], &rgb96);
         let idx2 = gpu.queue.submit([cmd2]);
-        gpu.wait_submission(Some(idx2), gpu.poll_timeout(true))
+        gpu.wait_submission(Some(idx2.expect("submit")), gpu.poll_timeout(true))
             .expect("wait 96x64 pack");
         drop(rgb96);
 
@@ -1441,7 +1452,7 @@ mod tests {
         let rgb = test_rgb_buffer(&gpu, 64, 48);
         let cmd = encode_pack_into_slot(&pool, &gpu, &slot, &rgb);
         let idx = gpu.queue.submit([cmd]);
-        gpu.wait_submission(Some(idx), gpu.poll_timeout(true))
+        gpu.wait_submission(Some(idx.expect("submit")), gpu.poll_timeout(true))
             .expect("wait pack");
         drop(rgb);
         drop(pool);
@@ -1489,7 +1500,7 @@ mod tests {
             unsafe { raw_device.destroy_semaphore(sem, None) };
 
             let idx = gpu.queue.submit(std::iter::empty());
-            gpu.wait_submission(Some(idx), gpu.poll_timeout(true))
+            gpu.wait_submission(Some(idx.expect("submit")), gpu.poll_timeout(true))
                 .expect("subsequent empty submit after guard drop");
         }
 
@@ -1535,7 +1546,7 @@ mod tests {
 
         // Subsequent valid submit must succeed cleanly with zero dangling semaphores.
         let idx = gpu.queue.submit(std::iter::empty());
-        gpu.wait_submission(Some(idx), gpu.poll_timeout(true))
+        gpu.wait_submission(Some(idx.expect("submit")), gpu.poll_timeout(true))
             .expect("subsequent submit after pre-HAL rejection");
     }
 
@@ -1586,7 +1597,7 @@ mod tests {
         assert!(!gpu.is_lost(), "export failure must not mark Gpu lost");
 
         let idx = gpu.queue.submit(std::iter::empty());
-        gpu.wait_submission(Some(idx), gpu.poll_timeout(true))
+        gpu.wait_submission(Some(idx.expect("submit")), gpu.poll_timeout(true))
             .expect("subsequent submit after export failure");
     }
 
