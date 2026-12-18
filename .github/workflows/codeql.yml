@@ -30,14 +30,14 @@ jobs:
           persist-credentials: false
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           # The Rust engine, application, workflows, Python tools, and showcase site JS are analysed from source
           languages: actions, rust, python, javascript-typescript
           build-mode: none
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
 
   analyze-c:
     name: CodeQL C/C++ Scan (libraw shim & Qt RHI)
@@ -79,7 +79,7 @@ jobs:
           rm -rf "$CARGO_TARGET_DIR"/debug/build/omastudio-{engine,app} "$CARGO_TARGET_DIR"/debug/build/omastudio-{engine,app}-*
 
       - name: Initialize CodeQL (C/C++)
-        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: c-cpp
           build-mode: manual
@@ -95,4 +95,4 @@ jobs:
             -o "$RUNNER_TEMP/viewport_rhi_stub.o" $(pkg-config --cflags Qt6Quick Qt6Qml)
 
       - name: Perform CodeQL Analysis (C/C++)
-        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
