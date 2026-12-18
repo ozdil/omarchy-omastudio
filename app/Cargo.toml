@@ -12,7 +12,7 @@ name = "omastudio-app"
 path = "src/main.rs"
 
 [dependencies]
-cxx = "1.0.205"
+cxx = "1.0.206"
 cxx-qt = "0.10.0"
 cxx-qt-lib = { version = "0.10.0", features = ["qt_full"] }
 libc = "0.2"
@@ -20,5 +20,9 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
 [build-dependencies]
+# Keep cxx-gen as a direct build-dependency so Dependabot updates it alongside
+# `cxx` in the rust-minor-patch group; both crates encode their patch version
+# into `cxxbridge1$<patch>$` link symbols and must stay in lockstep.
+cxx-gen = "0.7.206"
 cxx-qt-build = { version = "0.10.0", features = ["link_qt_object_files"] }
 qt-build-utils = "0.10.0"

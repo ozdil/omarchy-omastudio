@@ -41,6 +41,36 @@ def lock_version(name: str) -> str:
     return m.group(1)
 
 
+def lock_versions(name: str) -> list[str]:
+    text = (ROOT / "Cargo.lock").read_text(encoding="utf-8")
+    return re.findall(r'name = "' + re.escape(name) + r'"\nversion = "([^"]+)"', text)
+
+
+def check_cxx_lockstep() -> list[str]:
+    """Ensure cxx (1.0.N) and cxx-gen (0.7.N) share the same patch version.
+
+    Both cxxbridge-macro and cxx-gen encode CARGO_PKG_VERSION_PATCH into
+    generated symbol names (`cxxbridge1$<patch>$`), so bumping `cxx` without
+    `cxx-gen` (used by `cxx-qt-build` / `cxx-qt-gen`) causes link failures.
+    """
+    cxx_vers = lock_versions("cxx")
+    cxx_gen_vers = lock_versions("cxx-gen")
+    if len(cxx_vers) != 1 or len(cxx_gen_vers) != 1:
+        return [
+            f"Cargo.lock: expected exactly 1 cxx and 1 cxx-gen entry, "
+            f"found cxx={cxx_vers} and cxx-gen={cxx_gen_vers}"
+        ]
+    cxx_ver, cxx_gen_ver = cxx_vers[0], cxx_gen_vers[0]
+    cxx_parts = cxx_ver.split("-")[0].split("+")[0].split(".")
+    cxx_gen_parts = cxx_gen_ver.split("-")[0].split("+")[0].split(".")
+    if len(cxx_parts) < 3 or len(cxx_gen_parts) < 3 or cxx_parts[2] != cxx_gen_parts[2]:
+        return [
+            f"Cargo.lock: cxx {cxx_ver} and cxx-gen {cxx_gen_ver} patch versions diverge "
+            f"(update both together with `cargo update -p cxx -p cxx-gen`)"
+        ]
+    return []
+
+
 def pkgbuild_version() -> str:
     m = re.search(r"^pkgver=(\S+)$", (ROOT / "PKGBUILD").read_text(encoding="utf-8"), re.MULTILINE)
     if not m:
@@ -120,6 +150,7 @@ def main() -> int:
         errors.append(f"docs/guide/en.md: OmaStudio {guide_match.group(1)} (Cargo.toml says {major_minor})")
 
     errors.extend(check_site_versions(ROOT, version, major_minor))
+    errors.extend(check_cxx_lockstep())
 
     if len(sys.argv) > 1:
         tag = sys.argv[1].removeprefix("refs/tags/")
