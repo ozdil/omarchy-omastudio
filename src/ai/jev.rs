@@ -1,9 +1,9 @@
 use crate::ai::SceneAnalysis;
 use crate::raw::RawMetadata;
 use crate::recipe::Recipe;
-use crate::security::{run_bounded_command_with_stdin, secure_command, SecureDir};
+use crate::security::{get_secure_preview_dir, run_bounded_command_with_stdin, secure_command, TempFileGuard};
 use serde::{Deserialize, Serialize};
-use std::io::Read;
+use std::path::Path;
 use std::time::Duration;
 
 /// Configuration for TypeSafe AI Jev Decision Engine
@@ -118,42 +118,23 @@ impl JevClient {
         let mut config = JevConfig::default();
 
         // 1. Try reading $XDG_CONFIG_HOME/omastudio/ai.json (or ~/.config/omastudio/ai.json)
-        // with strict bounds (max 64 KiB, 0600 mode, UID check)
+        // with strict bounds (max 64 KiB, 0600 mode, UID check, never creating missing dirs).
         const MAX_CONFIG_BYTES: usize = 64 * 1024;
-        let config_dir = crate::paths::app_config_dir();
-
-        if let Ok(sec_dir) = SecureDir::open_or_create_hierarchy(&config_dir)
-            && let Ok(c_name) = std::ffi::CString::new("ai.json")
-            && let Ok(mut file) = sec_dir.open_existing_file_ro(&c_name)
+        let config_path = crate::paths::app_config_dir().join("ai.json");
+        if let Ok(bytes) = crate::security::read_private_config_file(&config_path, MAX_CONFIG_BYTES)
+            && let Ok(parsed) = serde_json::from_slice::<JevConfig>(&bytes)
         {
-            // 0600 mode, S_IFREG, UID ownership, and size limit verification
-            if crate::security::verify_secure_open_file(&file, MAX_CONFIG_BYTES).is_ok() {
-                let mut content = String::new();
-                // take(MAX + 1) to prevent silent truncation
-                if file.by_ref().take((MAX_CONFIG_BYTES as u64) + 1).read_to_string(&mut content).is_ok()
-                    && content.len() <= MAX_CONFIG_BYTES
-                    && let Ok(parsed) = serde_json::from_str::<JevConfig>(&content)
-                {
-                    config = parsed;
-                }
-            }
+            config = parsed;
         }
 
-        // 2. Environment variables take precedence if present
+        // 2. Environment variables take precedence if present; always pin canonical endpoint
+        // so ambient TYPESAFE_API_KEY is never sent to a custom endpoint from ai.json.
         if let Ok(val) = std::env::var("TYPESAFE_API_KEY") {
             let trimmed = val.trim().to_string();
             if Self::is_valid_api_key(&trimmed) {
                 config.api_key = trimmed;
                 config.provider = "typesafe".to_string();
-            }
-        } else if let Ok(val) = std::env::var("OPENROUTER_API_KEY") {
-            let trimmed = val.trim().to_string();
-            if Self::is_valid_api_key(&trimmed) {
-                config.api_key = trimmed;
-                config.provider = "openrouter".to_string();
-                if config.endpoint == "https://api.typesafe.ai/v1/systemone" {
-                    config.endpoint = "https://openrouter.ai/api/v1/chat/completions".to_string();
-                }
+                config.endpoint = JevConfig::default().endpoint;
             }
         }
 
@@ -178,12 +159,10 @@ impl JevClient {
             return Err("Missing or invalid API key for Jev decision engine".to_string());
         }
 
-        // Validate endpoint URL (HTTPS mandatory, no control characters, no whitespace or CRLF)
+        // Validate endpoint URL (strict HTTPS authority, no userinfo/backslashes/control chars)
+        super::provider::checked_endpoint(&self.config.endpoint)?;
         if !self.config.endpoint.starts_with("https://") {
             return Err("Security policy violation: Endpoint must use HTTPS".to_string());
-        }
-        if !self.config.endpoint.chars().all(|c| c.is_ascii_graphic()) {
-            return Err("Security policy violation: Endpoint contains control characters or whitespace".to_string());
         }
 
         let state_str = state.to_compact_state_string();
@@ -248,12 +227,17 @@ impl JevClient {
         let payload_str = serde_json::to_string(&request_payload)
             .map_err(|e| format!("Failed to serialize Jev request: {}", e))?;
 
-        // Prepare bounded curl invocation so the request cannot hang or grow unbounded.
-        // Never pass API keys via cmdline (-H "Authorization: Bearer <key>")
-        // because arguments are visible to all system users in /proc/<pid>/cmdline.
-        // Pass sensitive authorization headers securely via stdin config (-K -).
+        // Pass sensitive authorization headers via stdin config (-K -) and payload via a
+        // 0600 temporary file so neither appears in /proc/<pid>/cmdline.
         let effective_timeout = self.config.timeout_secs.clamp(1, 30);
-        let cmd = build_jev_curl_command(&self.config.endpoint, &payload_str, effective_timeout);
+        let body_guard = TempFileGuard::write_private(
+            &get_secure_preview_dir(),
+            "omastudio_jev",
+            ".json",
+            payload_str.as_bytes(),
+        )
+        .map_err(|e| format!("Failed to stage Jev request body: {e}"))?;
+        let cmd = build_jev_curl_command(&self.config.endpoint, body_guard.path(), effective_timeout);
 
         let escaped_header = crate::security::escape_curl_config_value(&format!(
             "Authorization: Bearer {}",
@@ -269,16 +253,27 @@ impl JevClient {
             return Err(format!("Jev HTTP request failed (code {}): {}", exit_code, err_msg.trim()));
         }
 
-        let resp_str = String::from_utf8(stdout)
+        let (body_bytes, http_status) = super::provider::split_curl_status(&stdout);
+        if let Some(status) = http_status
+            && !(200..300).contains(&status)
+        {
+            return Err(format!("Jev HTTP request returned status {status}"));
+        }
+
+        let resp_str = std::str::from_utf8(body_bytes)
             .map_err(|e| format!("Invalid UTF-8 in Jev response: {}", e))?;
 
-        Self::parse_jev_response(&resp_str)
+        Self::parse_jev_response(resp_str)
     }
 
-    /// Tolerant parser for TypeSafe AI / OpenRouter response formats
+    /// Tolerant parser for TypeSafe AI response formats
     pub fn parse_jev_response(json_str: &str) -> Result<JevDecisions, String> {
         let root: serde_json::Value = serde_json::from_str(json_str)
             .map_err(|e| format!("Failed to parse Jev JSON response: {}", e))?;
+
+        if let Some(err) = root.get("error").filter(|v| !v.is_null()) {
+            return Err(format!("Jev returned an error: {err}"));
+        }
 
         // Extract decisions map from root or "decisions" or "answers"
         let decisions = if let Some(d) = root.get("decisions").and_then(|v| v.as_object()) {
@@ -357,26 +352,32 @@ impl JevClient {
 
 fn build_jev_curl_command(
     endpoint: &str,
-    payload_str: &str,
+    body_path: &Path,
     effective_timeout: u64,
 ) -> std::process::Command {
+    let mut data_arg = std::ffi::OsString::from("@");
+    data_arg.push(body_path.as_os_str());
     let mut cmd = secure_command("curl");
     cmd.arg("-q")
         .arg("-g")
+        .arg("--max-redirs")
+        .arg("0")
         .arg("--proto")
         .arg("=https")
         .arg("-s")
         .arg("-S")
         .arg("--max-time")
         .arg(effective_timeout.to_string())
+        .arg("-w")
+        .arg("\n%{http_code}")
         .arg("-X")
         .arg("POST")
         .arg("-K")
         .arg("-")
         .arg("-H")
         .arg("Content-Type: application/json")
-        .arg("--data-raw")
-        .arg(payload_str)
+        .arg("--data-binary")
+        .arg(data_arg)
         .arg("--")
         .arg(endpoint);
     cmd
@@ -420,12 +421,12 @@ pub fn extract_photographic_state(
     let mut sum_r: f64 = 0.0;
     let mut sum_g: f64 = 0.0;
     let mut sum_b: f64 = 0.0;
-    let mut luma_hist = [0u32; 256];
+    let mut luma_hist = [0u64; 256];
 
-    let mut green_count = 0u32;
-    let mut blue_count = 0u32;
-    let mut warm_count = 0u32;
-    let mut dark_count = 0u32;
+    let mut green_count = 0u64;
+    let mut blue_count = 0u64;
+    let mut warm_count = 0u64;
+    let mut dark_count = 0u64;
 
     for chunk in buffer.chunks_exact(ch) {
         let r = chunk[0];
@@ -462,11 +463,11 @@ pub fn extract_photographic_state(
     let avg_g = (sum_g / tot_f) as f32;
     let avg_b = (sum_b / tot_f) as f32;
 
-    let p5_idx = (tot_f * 0.05) as u32;
-    let p50_idx = (tot_f * 0.50) as u32;
-    let p95_idx = (tot_f * 0.95) as u32;
+    let p5_idx = ((tot_f * 0.05) as u64).max(1);
+    let p50_idx = ((tot_f * 0.50) as u64).max(1);
+    let p95_idx = ((tot_f * 0.95) as u64).max(1);
 
-    let mut accum = 0u32;
+    let mut accum = 0u64;
     let mut p5: Option<u8> = None;
     let mut p50: Option<u8> = None;
     let mut p95: Option<u8> = None;
@@ -679,7 +680,7 @@ mod tests {
     #[test]
     fn o04_jev_curl_command_uses_disable_globoff_and_https_proto() {
         let endpoint = "https://api.typesafe.ai/v1/systemone";
-        let cmd = build_jev_curl_command(endpoint, r#"{"model":"jev"}"#, 5);
+        let cmd = build_jev_curl_command(endpoint, Path::new("/tmp/jev-body.json"), 5);
         let args: Vec<String> = cmd
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -694,6 +695,18 @@ mod tests {
         assert!(
             args[..dd_pos].windows(2).any(|w| w == ["--proto", "=https"]),
             "--proto =https must precede '--': {args:?}"
+        );
+        assert!(
+            args[..dd_pos].windows(2).any(|w| w == ["--max-redirs", "0"]),
+            "--max-redirs 0 must precede '--': {args:?}"
+        );
+        assert!(
+            args[..dd_pos].windows(2).any(|w| w == ["-w", "\n%{http_code}"]),
+            "-w status format must precede '--': {args:?}"
+        );
+        assert!(
+            !args[..dd_pos].iter().any(|a| a == "--data-raw"),
+            "payload must not be passed via --data-raw on cmdline: {args:?}"
         );
         assert_eq!(args.get(dd_pos + 1).map(String::as_str), Some(endpoint));
     }

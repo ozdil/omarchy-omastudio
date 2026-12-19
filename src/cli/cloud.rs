@@ -38,6 +38,7 @@ pub(crate) enum CloudCommand {
         account: String,
         file: String,
         dir: Option<String>,
+        allow_public: bool,
     },
 }
 
@@ -98,15 +99,29 @@ pub(crate) fn parse_command(args: &[String]) -> Result<CloudCommand, String> {
             })
         }
         Some("upload") => {
-            let pos = parse_positionals(&args[1..]);
+            let mut allow_public = false;
+            let mut saw_dd = false;
+            let mut rest = Vec::with_capacity(args.len().saturating_sub(1));
+            for tok in &args[1..] {
+                if !saw_dd && tok == "--" {
+                    saw_dd = true;
+                    rest.push(tok.clone());
+                } else if !saw_dd && tok == "--allow-public" {
+                    allow_public = true;
+                } else {
+                    rest.push(tok.clone());
+                }
+            }
+            let pos = parse_positionals(&rest);
             check_max_positionals(&pos, 3)?;
             if pos.len() < 2 {
-                return Err("Usage: cloud upload <account> <file> [dir]".to_string());
+                return Err("Usage: cloud upload [--allow-public] <account> <file> [dir]".to_string());
             }
             Ok(CloudCommand::Upload {
                 account: pos[0].clone(),
                 file: pos[1].clone(),
                 dir: pos.get(2).cloned(),
+                allow_public,
             })
         }
         Some(other) => Err(format!("Unknown cloud command: {other}")),
@@ -193,8 +208,13 @@ pub fn run(args: &[String]) {
             };
             Ok(serde_json::json!({ "local_path": local, "thumbnail": thumbnail }))
         }
-        CloudCommand::Upload { account, file, dir } => {
-            let remote = cloud::upload(&account, Path::new(&file), dir.as_deref())?;
+        CloudCommand::Upload {
+            account,
+            file,
+            dir,
+            allow_public,
+        } => {
+            let remote = cloud::upload(&account, Path::new(&file), dir.as_deref(), allow_public)?;
             Ok(serde_json::json!({ "remote_path": remote }))
         }
     });

@@ -94,12 +94,23 @@ pub fn serve(dispatch: impl Fn(i32, Request) -> bool + Send + Sync + 'static) ->
 }
 
 fn serve_at(path: &Path, dispatch: impl Fn(i32, Request) -> bool + Send + Sync + 'static) -> std::io::Result<()> {
-    let dir = path.parent().expect("socket directory");
+    use std::os::unix::fs::MetadataExt;
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing socket directory"))?;
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    if std::fs::symlink_metadata(dir)?.file_type().is_symlink() {
+    let dir_meta = std::fs::symlink_metadata(dir)?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
-            "refusing to bind IPC socket inside a symlinked directory",
+            "refusing to bind IPC socket inside a symlinked or non-directory path",
+        ));
+    }
+    if dir_meta.uid() != current_uid() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "refusing to bind IPC socket inside a directory owned by another user",
         ));
     }
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
@@ -177,6 +188,11 @@ fn handle(stream: UnixStream, dispatch: &dyn Fn(i32, Request) -> bool, window_go
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let mut line = String::new();
     if BufReader::new((&stream).take(MAX_REQUEST)).read_line(&mut line).is_err() {
+        return;
+    }
+    if !line.ends_with('\n') && line.len() as u64 >= MAX_REQUEST {
+        let mut stream = stream;
+        let _ = stream.write_all(b"Error: request exceeded maximum line length\n");
         return;
     }
     let answer = match serde_json::from_str::<Request>(&line) {

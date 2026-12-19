@@ -121,12 +121,21 @@ pub fn run_mask(photo: &str, kind: &str, model: Option<String>) -> Result<serde_
     if !kind.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') || kind.is_empty() {
         return Err("Invalid mask kind".to_string());
     }
+    const MAX_MODEL_BYTES: u64 = 1 << 30;
     let model = model.map(PathBuf::from).unwrap_or_else(|| ml::models_dir().join(format!("{kind}.onnx")));
     if !model.is_file() {
         return Err(format!(
             "No {kind} model: put an ONNX segmentation model at {} (for example U2-Net, IS-Net or BiRefNet)",
             model.display()
         ));
+    }
+    security::verify_safe_file(&model)
+        .map_err(|e| format!("Invalid model file {}: {e}", model.display()))?;
+    let model_len = std::fs::metadata(&model)
+        .map_err(|e| format!("Cannot inspect model {}: {e}", model.display()))?
+        .len();
+    if model_len > MAX_MODEL_BYTES {
+        return Err(format!("Model {} exceeds maximum allowed size (1 GiB)", model.display()));
     }
     // The neutral development of the whole frame, which Bitmap layers are mapped onto
     let (guard, _file) =

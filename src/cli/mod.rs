@@ -886,6 +886,7 @@ mod tests {
                 account: "acc".into(),
                 file: "photo.jpg".into(),
                 dir: Some("--Favorites".into()),
+                allow_public: false,
             }
         );
         assert_eq!(
@@ -894,6 +895,7 @@ mod tests {
                 account: "acc".into(),
                 file: "--f.jpg".into(),
                 dir: Some("--Dest".into()),
+                allow_public: false,
             }
         );
         assert_eq!(
@@ -902,6 +904,25 @@ mod tests {
                 account: "acc".into(),
                 file: "--f.jpg".into(),
                 dir: Some("--Dest".into()),
+                allow_public: false,
+            }
+        );
+        assert_eq!(
+            cloud::parse_command(&sv(&["upload", "--allow-public", "--", "acc", "photo.jpg", "owner/repo"])).unwrap(),
+            cloud::CloudCommand::Upload {
+                account: "acc".into(),
+                file: "photo.jpg".into(),
+                dir: Some("owner/repo".into()),
+                allow_public: true,
+            }
+        );
+        assert_eq!(
+            cloud::parse_command(&sv(&["upload", "--", "acc", "photo.jpg", "--allow-public"])).unwrap(),
+            cloud::CloudCommand::Upload {
+                account: "acc".into(),
+                file: "photo.jpg".into(),
+                dir: Some("--allow-public".into()),
+                allow_public: false,
             }
         );
         assert_eq!(

@@ -57,6 +57,30 @@ pub fn schema() -> Value {
     json!({ "type": "object", "properties": props, "required": required, "additionalProperties": false })
 }
 
+const MAX_PROMPT_CHARS: usize = 4000;
+const MAX_CAMERA_FIELD_CHARS: usize = 256;
+
+fn sanitize_prompt_text(raw: &str, max_chars: usize) -> String {
+    raw.chars()
+        .filter(|&c| c == '\n' || c == '\t' || !c.is_control())
+        .take(max_chars)
+        .collect()
+}
+
+fn sanitize_camera_json(val: &Value) -> Value {
+    match val {
+        Value::String(s) => Value::String(sanitize_prompt_text(s, MAX_CAMERA_FIELD_CHARS)),
+        Value::Array(arr) => Value::Array(arr.iter().take(64).map(sanitize_camera_json).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .take(64)
+                .map(|(k, v)| (sanitize_prompt_text(k, 64), sanitize_camera_json(v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 /// The text part of the request: the user's wish, current values and camera data.
 pub fn request_text(prompt: &str, current: &Recipe, camera: &Value) -> String {
     let cur = serde_json::to_value(current).unwrap_or_default();
@@ -66,11 +90,17 @@ pub fn request_text(prompt: &str, current: &Recipe, camera: &Value) -> String {
     }
     let sim = cur.get("film_simulation").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or("none");
     values.insert("film_simulation".into(), json!(sim));
-    let wish = if prompt.trim().is_empty() { "No specific request: make a natural, balanced edit." } else { prompt.trim() };
+    let clean_prompt = sanitize_prompt_text(prompt.trim(), MAX_PROMPT_CHARS);
+    let wish = if clean_prompt.is_empty() {
+        "No specific request: make a natural, balanced edit."
+    } else {
+        clean_prompt.as_str()
+    };
+    let clean_camera = sanitize_camera_json(camera);
     format!(
         "Request: {wish}\n\nCurrent values: {}\n\nCamera data: {}",
         Value::Object(values),
-        camera
+        clean_camera
     )
 }
 
