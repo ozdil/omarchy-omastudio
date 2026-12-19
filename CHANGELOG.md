@@ -12,12 +12,16 @@ Removed, Fixed and Security. Releases up to 3.1.0 group their entries by area.
 
 ## [Unreleased]
 
+## [3.4.6] - 2026-12-19
+
+Full-stack audit release: hardens security across the engine, IPC, CLI, launcher and release workflows, fixes color/HDR handling and GPU/CPU parity, repairs desktop Qt6/QML, RHI and translation issues, adds missing desktop editing controls and catalog filters, and tightens site accessibility, packaging and CI verification gates.
+
 ### Added
 - **Desktop UI controls & catalog filtering:** Added `Highlight Reconstruction` and `Filmic / AgX Tone Map` switches in `AdjustTab.qml` (`Tone`), `-45°..+45°` `Straighten` slider plus `90° CCW`/`90° CW`/`Flip H`/`Flip V` controls in `AdjustTab.qml` and bounded horizontal `Flickable` crop toolbar in `Viewport.qml`, PNG `FileDialog` watermark picker (`WatermarkConfig.qml`), local-layer `tint_r/g/b` sliders (`LayersPanel.qml`, removing dead `"clarity"`), and debounced search / min star-rating / `Picked` filter bar in `Filmstrip.qml` (`50`-language translations updated to `732` strings).
 - **Optional GPG signing for `[omastudio]` pacman repo:** `.github/workflows/pacman-repo.yml` now supports optional `PACMAN_GPG_PRIVATE_KEY` signing of `.pkg.tar.zst` archives and `repo-add` databases (declared on `workflow_call` and forwarded from `release.yml`).
 
 ### Changed
-- **Documentation & packaging alignment:** Updated `.SRCINFO`/`PKGBUILD` for `omastudio-bin` `3.4.5-1` (matching root `PKGBUILD` `depends` including `diffutils` and all `22` `optdepends`), updated `docs/development/security-standards.md` §8.1 `.cube` 3D LUT ceiling to `12 MiB` (`65³` ASCII LUTs with strict rejection of `LUT_1D_SIZE`, duplicate headers, non-finite values, and malformed rows), refreshed `README.md`, `README.tr.md`, `CONTRIBUTING.md`, `skill/omastudio/SKILL.md`, `docs/technology/{en,tr}.md`, `docs/guide/*.md`, `docs/brand_identity*.json`, and `.github/FUNDING.yml`, and expanded `tools/release/check-version.py` to check `README*.md` `VER=` and AUR `pkgver=`.
+- **Documentation & packaging alignment:** Updated `.SRCINFO`/`PKGBUILD` for `omastudio-bin` `3.4.6-1` (matching root `PKGBUILD` `depends` including `diffutils` and all `22` `optdepends`), updated `docs/development/security-standards.md` §8.1 `.cube` 3D LUT ceiling to `12 MiB` (`65³` ASCII LUTs with strict rejection of `LUT_1D_SIZE`, duplicate headers, non-finite values, and malformed rows), refreshed `README.md`, `README.tr.md`, `CONTRIBUTING.md`, `skill/omastudio/SKILL.md`, `docs/technology/{en,tr}.md`, `docs/guide/*.md`, `docs/brand_identity*.json`, and `.github/FUNDING.yml`, and expanded `tools/release/check-version.py` to check `README*.md` `VER=` and AUR `pkgver=`.
 - **CI/CD verification gates:** Added Arch keyring refreshes across `ci.yml`, `release.yml`, and `pacman-repo.yml`; added C++ RHI unit test, `cargo check --manifest-path fuzz/Cargo.toml --bins`, PKGBUILD `shellcheck`, `udevadm verify`, `ruff`, and M4/M5 audit test suites to `ci.yml`; added `i18n` and `cargo test --release` gates to `release.yml`; added static asset checks to `pages.yml`.
 
 ### Fixed
@@ -494,7 +498,8 @@ A large stability and correctness release covering the engine, the UI, colour ha
 ### CI
 - Build, test and `clippy -D warnings` run on every pull request on a pinned toolchain; the workflow token is read-only.
 
-[Unreleased]: https://github.com/ozdil/omarchy-omastudio/compare/v3.4.5...HEAD
+[Unreleased]: https://github.com/ozdil/omarchy-omastudio/compare/v3.4.6...HEAD
+[3.4.6]: https://github.com/ozdil/omarchy-omastudio/compare/v3.4.5...v3.4.6
 [3.4.5]: https://github.com/ozdil/omarchy-omastudio/compare/v3.4.4...v3.4.5
 [3.4.4]: https://github.com/ozdil/omarchy-omastudio/compare/v3.4.3...v3.4.4
 [3.4.3]: https://github.com/ozdil/omarchy-omastudio/compare/v3.4.2...v3.4.3
