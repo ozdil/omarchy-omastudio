@@ -511,7 +511,7 @@ class M4AppQmlAuditTests(unittest.TestCase):
         self.assertEqual(safe_counts, dynamic_files_expected)
         self.assertEqual(static_counts, static_files_expected)
 
-        # Confirm i18n check passes 711 strings x 50 languages with 0 errors
+        # Confirm i18n check passes >= 711 strings x 50 languages with 0 errors
         check = subprocess.run(
             [sys.executable, "-B", str(REPO_ROOT / "tools" / "i18n" / "check.py")],
             capture_output=True,
@@ -519,7 +519,11 @@ class M4AppQmlAuditTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(check.returncode, 0, f"i18n check failed:\n{check.stdout}\n{check.stderr}")
-        self.assertIn("711 strings, 50 languages", check.stdout)
+        m = re.search(r"\b(\d+) strings, 50 languages\b", check.stdout)
+        self.assertIsNotNone(m, f"Unexpected check.py summary:\n{check.stdout}")
+        assert m is not None
+        self.assertGreaterEqual(int(m.group(1)), 711)
+        self.assertIn(": OK", check.stdout)
 
     def test_o06_ai_assist_local_first_priority(self) -> None:
         src = (QML_DIR / "AiAssistPanel.qml").read_text(encoding="utf-8")
@@ -783,8 +787,35 @@ class M4AppQmlAuditTests(unittest.TestCase):
         self.assertEqual(lut_res, {"inf": 1, "neg": 0, "high": 1, "empty": 1, "nan": 1, "half": 0.5, "zero": 0})
 
         cloud = (QML_DIR / "CloudDialog.qml").read_text(encoding="utf-8")
-        self.assertIn("visible: /^https?:\\/\\//i.test(root.signInUrl)", cloud)
-        self.assertIn("onClicked: if (/^https?:\\/\\//i.test(root.signInUrl)) Qt.openUrlExternally(root.signInUrl)", cloud)
+        self.assertIn("visible: root.isSafeSignInUrl(root.signInUrl)", cloud)
+        self.assertIn("onClicked: if (root.isSafeSignInUrl(root.signInUrl)) Qt.openUrlExternally(root.signInUrl)", cloud)
+        safe_url_fn = _extract_js_function_body(cloud, r"function\s+isSafeSignInUrl\s*\([^)]*\)\s*\{")
+        url_res = _run_node(
+            safe_url_fn
+            + "\nconsole.log(JSON.stringify({\n"
+            + "  https: isSafeSignInUrl('https://github.com/login/device'),\n"
+            + "  loopback: isSafeSignInUrl('http://127.0.0.1:53682/auth'),\n"
+            + "  localhost: isSafeSignInUrl('http://localhost:8080/cb'),\n"
+            + "  httpRemote: isSafeSignInUrl('http://evil.example/login'),\n"
+            + "  userinfo: isSafeSignInUrl('https://user@github.com/'),\n"
+            + "  backslash: isSafeSignInUrl('https://github.com\\\\@evil.com'),\n"
+            + "  js: isSafeSignInUrl('javascript:alert(1)'),\n"
+            + "  space: isSafeSignInUrl('https://github.com/a b')\n"
+            + "}));\n"
+        )
+        self.assertEqual(
+            url_res,
+            {
+                "https": True,
+                "loopback": True,
+                "localhost": True,
+                "httpRemote": False,
+                "userinfo": False,
+                "backslash": False,
+                "js": False,
+                "space": False,
+            },
+        )
 
         ai = (QML_DIR / "AiAssistPanel.qml").read_text(encoding="utf-8")
         self.assertIn("(p.models || []).join(\", \")", ai)

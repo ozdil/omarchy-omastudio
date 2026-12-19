@@ -139,6 +139,10 @@
         <source>Close</source>
         <translation>Uždaryti</translation>
     </message>
+    <message>
+        <source>CPU</source>
+        <translation>CPU</translation>
+    </message>
 </context>
 <context>
     <name>AdjustTab</name>
@@ -1021,6 +1025,10 @@
     <message>
         <source>Encoded in BT.2020 with CICP metadata; ignores the SDR ICC profile.</source>
         <translation>Koduojama BT.2020 su CICP metaduomenimis; nepaiso SDR ICC profilio.</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 px</translation>
     </message>
 </context>
 <context>
@@ -2737,6 +2745,10 @@
     <message>
         <source>Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.</source>
         <translation>Purpurine spalva pažymimos spalvos, kurių profilis negali atkurti. Peržiūra yra sRGB, todėl platesnės erdvės, tokios kaip „Adobe RGB“, įspėjimų nerodo.</translation>
+    </message>
+    <message>
+        <source>Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.</source>
+        <translation>Rausvai violetinė spalva žymi spalvas, kurių profilis negali atkurti. Aktyvi plačios gamos peržiūra (%1).</translation>
     </message>
 </context>
 <context>

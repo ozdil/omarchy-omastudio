@@ -139,6 +139,10 @@
         <source>Close</source>
         <translation>Закрыть</translation>
     </message>
+    <message>
+        <source>CPU</source>
+        <translation>ЦП</translation>
+    </message>
 </context>
 <context>
     <name>AdjustTab</name>
@@ -1021,6 +1025,10 @@
     <message>
         <source>Encoded in BT.2020 with CICP metadata; ignores the SDR ICC profile.</source>
         <translation>Кодируется в BT.2020 с метаданными CICP; профиль ICC для SDR игнорируется.</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 пикс.</translation>
     </message>
 </context>
 <context>
@@ -2737,6 +2745,10 @@
     <message>
         <source>Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.</source>
         <translation>Пурпурным отмечены цвета, которые профиль не может воспроизвести. Превью в sRGB, поэтому более широкие пространства, такие как Adobe RGB, предупреждений не дают.</translation>
+    </message>
+    <message>
+        <source>Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.</source>
+        <translation>Пурпурный цвет отмечает оттенки, которые профиль не может воспроизвести. Активен предпросмотр широкого охвата (%1).</translation>
     </message>
 </context>
 <context>

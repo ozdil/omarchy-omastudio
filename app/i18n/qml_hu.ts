@@ -139,6 +139,10 @@
         <source>Close</source>
         <translation>Bezárás</translation>
     </message>
+    <message>
+        <source>CPU</source>
+        <translation>CPU</translation>
+    </message>
 </context>
 <context>
     <name>AdjustTab</name>
@@ -1019,6 +1023,10 @@
     <message>
         <source>Encoded in BT.2020 with CICP metadata; ignores the SDR ICC profile.</source>
         <translation>BT.2020 térben, CICP metaadatokkal kódolva; figyelmen kívül hagyja az SDR ICC-profilt.</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 px</translation>
     </message>
 </context>
 <context>
@@ -2723,6 +2731,10 @@
     <message>
         <source>Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.</source>
         <translation>A bíbor jelöli azokat a színeket, amelyeket a profil nem tud visszaadni. Az előnézet sRGB, így a szélesebb terek, mint az Adobe RGB, nem jeleznek.</translation>
+    </message>
+    <message>
+        <source>Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.</source>
+        <translation>A bíborvörös azokat a színeket jelöli, amelyeket a profil nem tud visszaadni. A széles színterű előnézet (%1) aktív.</translation>
     </message>
 </context>
 <context>

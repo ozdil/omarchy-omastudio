@@ -35,7 +35,7 @@ Item {
             height: width
             radius: width / 2
             anchors.verticalCenter: parent.verticalCenter
-            x: root.checked ? parent.width - width - 2 : 2
+            x: (root.LayoutMirroring.enabled ? !root.checked : root.checked) ? parent.width - width - 2 : 2
             color: root.thumbColor
 
             Behavior on x { NumberAnimation { duration: Theme.duration(120); easing.type: Easing.OutQuad } }

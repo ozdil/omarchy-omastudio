@@ -139,6 +139,10 @@
         <source>Close</source>
         <translation>閉じる</translation>
     </message>
+    <message>
+        <source>CPU</source>
+        <translation>CPU</translation>
+    </message>
 </context>
 <context>
     <name>AdjustTab</name>
@@ -1019,6 +1023,10 @@
     <message>
         <source>Encoded in BT.2020 with CICP metadata; ignores the SDR ICC profile.</source>
         <translation>CICPメタデータ付きBT.2020でエンコードされます。SDRのICCプロファイルは無視されます。</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 px</translation>
     </message>
 </context>
 <context>
@@ -2723,6 +2731,10 @@
     <message>
         <source>Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.</source>
         <translation>マゼンタはプロファイルで再現できない色を示します。プレビューは sRGB のため、Adobe RGB などのより広い色空間では警告は表示されません。</translation>
+    </message>
+    <message>
+        <source>Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.</source>
+        <translation>プロファイルで再現できない色をマゼンタで示します。広色域プレビュー（%1）が有効です。</translation>
     </message>
 </context>
 <context>

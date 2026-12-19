@@ -26,7 +26,7 @@ Item {
 
         MouseArea {
             anchors.fill: parent
-            onClicked: if (modals.host) modals.host.showExportModal = false
+            onClicked: if (modals.host && !exportDialog.isExporting) modals.host.showExportModal = false
         }
 
         ExportDialog {

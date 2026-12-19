@@ -19,7 +19,6 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime;
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
@@ -73,7 +72,8 @@ const INOTIFY_MASK: u32 = libc::IN_CLOSE_WRITE
 /// so repointing a symlink to a different file of the same length/mtime still triggers).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct FileStamp {
-    modified: Option<SystemTime>,
+    mtime_sec: i64,
+    mtime_nsec: i64,
     len: u64,
     dev: u64,
     ino: u64,
@@ -85,7 +85,8 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
         return None;
     }
     Some(FileStamp {
-        modified: meta.modified().ok(),
+        mtime_sec: meta.mtime(),
+        mtime_nsec: meta.mtime_nsec(),
         len: meta.len(),
         dev: meta.dev(),
         ino: meta.ino(),
@@ -340,9 +341,17 @@ fn check_entries(state: &Arc<Mutex<HubState>>, candidate_ids: Option<&HashSet<u6
 
     let mut any_changed = false;
     for (id, path, prev_stamp) in checks {
-        let now_stamp = file_stamp(&path);
+        let mut now_stamp = file_stamp(&path);
         if now_stamp == prev_stamp {
             continue;
+        }
+        // In-place writers that open with O_TRUNC briefly present a 0-byte file; retry once.
+        if prev_stamp.is_some_and(|p| p.len > 0) && now_stamp.is_some_and(|n| n.len == 0) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            now_stamp = file_stamp(&path);
+            if now_stamp == prev_stamp {
+                continue;
+            }
         }
         any_changed = true;
         // Read file contents on the watcher thread (never on the GUI thread).

@@ -6,8 +6,8 @@ import OmaStudio.Host
 // About OmaStudio: product, version, capabilities, project links and support.
 Rectangle {
     id: root
-    implicitWidth: Theme.px(560)
-    implicitHeight: content.implicitHeight + 2 * pad
+    width: Math.min(Theme.px(560), parent ? parent.width - 32 : Theme.px(560))
+    height: Math.min(content.implicitHeight + 2 * pad, parent ? parent.height - 32 : content.implicitHeight + 2 * pad)
     radius: Theme.radiusLg
     color: Theme.bgSurface
     border.color: Theme.dialogBorder
@@ -76,7 +76,7 @@ Rectangle {
         command: [Host.enginePath, "npu"]
         onFinished: function(exitCode, output) {
             var d = root.parseData(output);
-            root.aiAccel = d && d.available && d.providers.length > 0 ? "ONNX Runtime: " + d.providers.join(", ") : "CPU";
+            root.aiAccel = d && d.available && d.providers.length > 0 ? "ONNX Runtime: " + d.providers.join(", ") : qsTr("CPU");
             if (root.platformInfo === "" && d && typeof d.platform === "string")
                 root.platformInfo = d.platform;
         }
@@ -92,6 +92,7 @@ Rectangle {
     TextEdit {
         id: clipboardHelper
         visible: false
+        textFormat: TextEdit.PlainText
     }
 
     Timer {
@@ -104,11 +105,17 @@ Rectangle {
         id: lb
         property string label: ""
         property string url: ""
+        property color accentBg: "transparent"
+        readonly property bool hasAccentBg: lb.accentBg.a > 0
         implicitWidth: lbText.implicitWidth + Theme.px(20)
         implicitHeight: Theme.px(28)
         radius: Theme.radiusSm
-        color: lbMouse.containsMouse ? Theme.bgCardHover : Theme.bgCard
-        border.color: lbMouse.containsMouse ? Theme.accent : Theme.controlBorder("normal")
+        color: lb.hasAccentBg
+            ? (lbMouse.containsMouse ? Qt.lighter(lb.accentBg, 1.08) : lb.accentBg)
+            : (lbMouse.containsMouse ? Theme.bgCardHover : Theme.bgCard)
+        border.color: lb.hasAccentBg
+            ? lb.accentBg
+            : (lbMouse.containsMouse ? Theme.accent : Theme.controlBorder("normal"))
         border.width: 1
 
         Text {
@@ -119,7 +126,9 @@ Rectangle {
             font.family: Theme.fontFamily
             font.pixelSize: Theme.px(10)
             font.weight: Font.DemiBold
-            color: lbMouse.containsMouse ? Theme.accent : Theme.textMain
+            color: lb.hasAccentBg
+                ? Theme.onColor(lb.accentBg)
+                : (lbMouse.containsMouse ? Theme.accent : Theme.textMain)
         }
 
         MouseArea {
@@ -130,6 +139,10 @@ Rectangle {
             onClicked: Qt.openUrlExternally(lb.url)
             Accessible.role: Accessible.Link
             Accessible.name: lb.label
+        }
+        KeyFocus {
+            name: lb.label
+            onActivated: Qt.openUrlExternally(lb.url)
         }
     }
 
@@ -144,12 +157,18 @@ Rectangle {
         color: Theme.textDim
     }
 
+    Flickable {
+        id: aboutFlick
+        anchors.fill: parent
+        anchors.margins: root.pad
+        contentHeight: content.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: OmaScrollBar { policy: aboutFlick.contentHeight > aboutFlick.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+
     ColumnLayout {
         id: content
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
-        anchors.margins: root.pad
+        width: aboutFlick.width
         spacing: Theme.px(18)
 
         // Identity: icon, name, tagline, version
@@ -252,6 +271,10 @@ Rectangle {
                             ToolTip.visible: containsMouse
                             ToolTip.delay: 500
                             ToolTip.text: qsTr("Copy version, GPU and Omarchy details for a bug report")
+                        }
+                        KeyFocus {
+                            name: qsTr("Copy system info")
+                            onActivated: root.copyVersionInfo()
                         }
                     }
                 }
@@ -428,6 +451,10 @@ Rectangle {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: root.showThirdParty = !root.showThirdParty
                 }
+                KeyFocus {
+                    name: qsTr("Third-party software")
+                    onActivated: root.showThirdParty = !root.showThirdParty
+                }
             }
 
             Text {
@@ -454,7 +481,7 @@ Rectangle {
             LinkButton { label: qsTr("Release notes"); url: root.repoUrl + "/releases/tag/v" + root.version }
             LinkButton { label: qsTr("Report an issue"); url: root.repoUrl + "/issues/new" }
             LinkButton { label: qsTr("Sponsor"); url: "https://github.com/sponsors/ozdil" }
-            LinkButton { label: qsTr("Buy Me a Coffee"); url: "https://buymeacoffee.com/ozdil" }
+            LinkButton { label: qsTr("Buy Me a Coffee"); url: "https://buymeacoffee.com/ozdil"; accentBg: "#FFDD00" }
         }
 
         RowLayout {
@@ -495,7 +522,12 @@ Rectangle {
                     hoverEnabled: true
                     onClicked: root.closeRequested()
                 }
+                KeyFocus {
+                    name: okText.text
+                    onActivated: root.closeRequested()
+                }
             }
         }
+    }
     }
 }

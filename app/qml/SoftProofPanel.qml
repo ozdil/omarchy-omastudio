@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import OmaStudio.Host
 
 // Soft proofing: the preview shows the photo as it would come out with an output
 // profile (a print profile, or an export space) and can mark the colours that
@@ -161,6 +162,8 @@ ColumnLayout {
 
     Hint {
         visible: root.gamutWarning
-        text: qsTr("Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.")
+        text: Host.displayColorSpace !== "srgb"
+            ? qsTr("Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.").arg(Host.displayColorSpace)
+            : qsTr("Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.")
     }
 }

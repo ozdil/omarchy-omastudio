@@ -139,6 +139,10 @@
         <source>Close</source>
         <translation>වසන්න</translation>
     </message>
+    <message>
+        <source>CPU</source>
+        <translation>CPU</translation>
+    </message>
 </context>
 <context>
     <name>AdjustTab</name>
@@ -1020,6 +1024,10 @@
     <message>
         <source>Encoded in BT.2020 with CICP metadata; ignores the SDR ICC profile.</source>
         <translation>CICP පාරදත්ත සමඟ BT.2020 හි කේතනය කෙරේ; SDR ICC පැතිකඩ නොසලකා හරී.</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 px</translation>
     </message>
 </context>
 <context>
@@ -2730,6 +2738,10 @@
     <message>
         <source>Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.</source>
         <translation>මැජෙන්ටා මඟින් පැතිකඩට ප්‍රතිනිෂ්පාදනය කළ නොහැකි වර්ණ සලකුණු කරයි. පෙරදසුන sRGB බැවින් Adobe RGB වැනි පුළුල් අවකාශවල අනතුරු ඇඟවීම් නොපෙන්වයි.</translation>
+    </message>
+    <message>
+        <source>Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.</source>
+        <translation>පැතිකඩට ප්‍රතිනිෂ්පාදනය කළ නොහැකි වර්ණ මැජෙන්ටා මඟින් සලකුණු කෙරේ. පුළුල්-ගැමට් පෙරදසුන (%1) සක්‍රීයයි.</translation>
     </message>
 </context>
 <context>

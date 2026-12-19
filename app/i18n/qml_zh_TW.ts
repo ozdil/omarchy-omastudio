@@ -139,6 +139,10 @@
         <source>Close</source>
         <translation>關閉</translation>
     </message>
+    <message>
+        <source>CPU</source>
+        <translation>CPU</translation>
+    </message>
 </context>
 <context>
     <name>AdjustTab</name>
@@ -1019,6 +1023,10 @@
     <message>
         <source>Encoded in BT.2020 with CICP metadata; ignores the SDR ICC profile.</source>
         <translation>使用含 CICP 中繼資料的 BT.2020 編碼；將忽略 SDR ICC 描述檔。</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 px</translation>
     </message>
 </context>
 <context>
@@ -2723,6 +2731,10 @@
     <message>
         <source>Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.</source>
         <translation>洋紅色標示描述檔無法重現的顏色。預覽為 sRGB，因此 Adobe RGB 等更寬的色彩空間不會顯示警告。</translation>
+    </message>
+    <message>
+        <source>Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.</source>
+        <translation>洋紅色標記設定檔無法重現的色彩。廣色域預覽（%1）已啟用。</translation>
     </message>
 </context>
 <context>

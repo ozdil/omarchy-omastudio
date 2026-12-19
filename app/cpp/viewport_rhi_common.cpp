@@ -247,13 +247,27 @@ QColorSpace surface_color_space(int code) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
         return QColorSpace(QColorSpace::Bt2100Pq);
 #else
-        return QColorSpace(QColorSpace::DisplayP3);
+        return QColorSpace(
+            QPointF(0.3127, 0.3290),
+            QPointF(0.7080, 0.2920),
+            QPointF(0.1700, 0.7970),
+            QPointF(0.1310, 0.0460),
+            QColorSpace::TransferFunction::Gamma,
+            2.4f
+        );
 #endif
     case 4:
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
         return QColorSpace(QColorSpace::Bt2100Hlg);
 #else
-        return QColorSpace(QColorSpace::DisplayP3);
+        return QColorSpace(
+            QPointF(0.3127, 0.3290),
+            QPointF(0.7080, 0.2920),
+            QPointF(0.1700, 0.7970),
+            QPointF(0.1310, 0.0460),
+            QColorSpace::TransferFunction::Gamma,
+            2.4f
+        );
 #endif
     default:
         return QColorSpace(QColorSpace::SRgb);

@@ -139,6 +139,10 @@
         <source>Close</source>
         <translation>Tanca</translation>
     </message>
+    <message>
+        <source>CPU</source>
+        <translation>CPU</translation>
+    </message>
 </context>
 <context>
     <name>AdjustTab</name>
@@ -1020,6 +1024,10 @@
     <message>
         <source>Encoded in BT.2020 with CICP metadata; ignores the SDR ICC profile.</source>
         <translation>Codificat en BT.2020 amb metadades CICP; ignora el perfil ICC SDR.</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 px</translation>
     </message>
 </context>
 <context>
@@ -2730,6 +2738,10 @@
     <message>
         <source>Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.</source>
         <translation>El magenta marca els colors que el perfil no pot reproduir. La previsualització és en sRGB, de manera que espais més amplis com Adobe RGB no mostren avisos.</translation>
+    </message>
+    <message>
+        <source>Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.</source>
+        <translation>El magenta marca els colors que el perfil no pot reproduir. La previsualització de gamma ampla (%1) està activa.</translation>
     </message>
 </context>
 <context>

@@ -32,6 +32,9 @@ Rectangle {
         rhiViewport.presentFrame(generation, w, h, colorSpace);
         root.imageSource = url;
     }
+    function clearDmaBuf() {
+        rhiViewport.clearFrame();
+    }
     onImageSourceChanged: {
         if (!root.imageSource || root.imageSource.length === 0) {
             rhiViewport.clearFrame();
@@ -336,12 +339,16 @@ Rectangle {
         if (root.cropAspect === "Free") return 0.0;
         var baseAspect = (mainImage.imageWidth > 0 && mainImage.imageHeight > 0)
             ? (mainImage.imageWidth / mainImage.imageHeight) : 1.0;
+        var quarterTurn = (Math.round(Math.abs(root.rotationAngle) / 90.0) % 2) === 1;
         var targetRatio = baseAspect;
         if (root.cropAspect === "1:1") targetRatio = 1.0;
         else if (root.cropAspect === "4:5") targetRatio = 4.0 / 5.0;
         else if (root.cropAspect === "16:9") targetRatio = 16.0 / 9.0;
         else if (root.cropAspect === "9:16") targetRatio = 9.0 / 16.0;
         else if (root.cropAspect === "3:2") targetRatio = 3.0 / 2.0;
+        if (quarterTurn && root.cropAspect !== "Original" && targetRatio > 0.0) {
+            targetRatio = 1.0 / targetRatio;
+        }
         return baseAspect > 0 ? (targetRatio / baseAspect) : 1.0;
     }
 
@@ -439,6 +446,7 @@ Rectangle {
         root.cropAspect = aspect;
         var baseAspect = (mainImage.imageWidth > 0 && mainImage.imageHeight > 0)
             ? (mainImage.imageWidth / mainImage.imageHeight) : 1.0;
+        var quarterTurn = (Math.round(Math.abs(root.rotationAngle) / 90.0) % 2) === 1;
 
         var targetRatio = baseAspect;
         if (aspect === "1:1") targetRatio = 1.0;
@@ -449,6 +457,9 @@ Rectangle {
         else if (aspect === "Free") {
             root.cropChangedByUser(root.cropX, root.cropY, root.cropW, root.cropH, "Free");
             return;
+        }
+        if (quarterTurn && aspect !== "Original" && targetRatio > 0.0) {
+            targetRatio = 1.0 / targetRatio;
         }
 
         var newW = 1.0;
@@ -467,20 +478,23 @@ Rectangle {
         root.cropChangedByUser(root.cropX, root.cropY, root.cropW, root.cropH, aspect);
     }
 
-    // Base fitted size of image inside viewport
-    readonly property real fitWidth: {
-        if (mainImage.imageWidth <= 0 || mainImage.imageHeight <= 0 || width <= 0 || height <= 0) return width;
-        var imgAspect = mainImage.imageWidth / mainImage.imageHeight;
-        var vpAspect = width / height;
-        return imgAspect > vpAspect ? width : height * imgAspect;
+    // Rotated bounding-box scale factors so rotated photos fit cleanly without clipping
+    readonly property real rotRad: Math.abs(root.rotationAngle) * Math.PI / 180.0
+    readonly property real rotCos: Math.abs(Math.cos(rotRad))
+    readonly property real rotSin: Math.abs(Math.sin(rotRad))
+    readonly property real fitScale: {
+        if (mainImage.imageWidth <= 0 || mainImage.imageHeight <= 0 || width <= 0 || height <= 0) return 1.0;
+        var bw = mainImage.imageWidth * rotCos + mainImage.imageHeight * rotSin;
+        var bh = mainImage.imageWidth * rotSin + mainImage.imageHeight * rotCos;
+        return Math.min(width / Math.max(1.0, bw), height / Math.max(1.0, bh));
     }
 
-    readonly property real fitHeight: {
-        if (mainImage.imageWidth <= 0 || mainImage.imageHeight <= 0 || width <= 0 || height <= 0) return height;
-        var imgAspect = mainImage.imageWidth / mainImage.imageHeight;
-        var vpAspect = width / height;
-        return imgAspect > vpAspect ? width / imgAspect : height;
-    }
+    // Base fitted size of image inside viewport (accounting for rotation bounding box)
+    readonly property real fitWidth: (mainImage.imageWidth > 0 && mainImage.imageHeight > 0 && width > 0 && height > 0)
+        ? mainImage.imageWidth * fitScale : width
+
+    readonly property real fitHeight: (mainImage.imageWidth > 0 && mainImage.imageHeight > 0 && width > 0 && height > 0)
+        ? mainImage.imageHeight * fitScale : height
 
     // Up to 8x the fit size, or 4:1 on the photo's own pixels for large files
     readonly property real maxZoom: Math.max(8.0, root.zoomForPixelScale(4.0))
@@ -503,6 +517,8 @@ Rectangle {
     function clampPan() {
         var effW = fitWidth * root.zoomFactor;
         var effH = fitHeight * root.zoomFactor;
+        var boundW = effW * rotCos + effH * rotSin;
+        var boundH = effW * rotSin + effH * rotCos;
         if (root.zoomFactor <= 1.02 && Math.abs(root.rotationAngle) < 0.5) {
             // Soft center when fit
             root.panX = 0;
@@ -510,8 +526,8 @@ Rectangle {
             return;
         }
         // Keep photo safely bounded inside viewport so it never flies off-screen
-        var maxPanX = Math.max(40, (effW - root.width) / 2 + 100);
-        var maxPanY = Math.max(40, (effH - root.height) / 2 + 100);
+        var maxPanX = Math.max(40, (boundW - root.width) / 2 + 100);
+        var maxPanY = Math.max(40, (boundH - root.height) / 2 + 100);
         root.panX = Math.max(-maxPanX, Math.min(maxPanX, root.panX));
         root.panY = Math.max(-maxPanY, Math.min(maxPanY, root.panY));
     }
@@ -736,6 +752,7 @@ Rectangle {
                     OmaRhiViewport {
                         id: rhiViewport
                         anchors.fill: parent
+                        zoomScale: root.zoomFactor
                         visible: available && (dmaBufActive || root.imageSource.indexOf("dmabuf://") === 0)
                         z: 3
                         onDmaBufFailed: root.dmaBufFailed()
@@ -756,6 +773,10 @@ Rectangle {
                     margin: root.watermarkMargin
                     colorHex: root.watermarkColorHex
                     dropShadow: root.watermarkDropShadow
+                    cropX: root.cropX
+                    cropY: root.cropY
+                    cropW: root.cropW
+                    cropH: root.cropH
                     exifMetadata: root.exifMetadata
                     z: 5
                 }
@@ -1741,6 +1762,8 @@ Rectangle {
 
     // Floating Before / After Header
     RowLayout {
+        LayoutMirroring.enabled: false
+        LayoutMirroring.childrenInherit: true
         visible: root.isSplitView
         anchors.top: parent.top
         anchors.left: parent.left

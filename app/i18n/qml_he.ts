@@ -139,6 +139,10 @@
         <source>Close</source>
         <translation>סגירה</translation>
     </message>
+    <message>
+        <source>CPU</source>
+        <translation>מעבד</translation>
+    </message>
 </context>
 <context>
     <name>AdjustTab</name>
@@ -1020,6 +1024,10 @@
     <message>
         <source>Encoded in BT.2020 with CICP metadata; ignores the SDR ICC profile.</source>
         <translation>מקודד ב-BT.2020 עם מטא-נתוני CICP; מתעלם מפרופיל ה-ICC של SDR.</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 פיקס׳</translation>
     </message>
 </context>
 <context>
@@ -2730,6 +2738,10 @@
     <message>
         <source>Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.</source>
         <translation>מגנטה מסמנת צבעים שהפרופיל אינו יכול לשחזר. התצוגה המקדימה היא sRGB, ולכן מרחבים רחבים יותר כמו Adobe RGB אינם מציגים אזהרות.</translation>
+    </message>
+    <message>
+        <source>Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.</source>
+        <translation>מג׳נטה מסמנת צבעים שהפרופיל אינו יכול לשחזר. תצוגה מקדימה בטווח צבעים רחב (%1) פעילה.</translation>
     </message>
 </context>
 <context>

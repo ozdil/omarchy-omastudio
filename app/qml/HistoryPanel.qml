@@ -193,11 +193,16 @@ Rectangle {
                         anchors.rightMargin: 6
                         verticalAlignment: TextEdit.AlignVCenter
                         maxLength: 80
-                        text: snap.modelData.name
                         font.pixelSize: Theme.px(10)
                         color: Theme.textMain
                         onAccepted: focus = false
                         onEditingFinished: root.renameRequested(snap.index, text)
+                        Binding {
+                            target: nameInput
+                            property: "text"
+                            value: snap.modelData.name
+                            when: !nameInput.activeFocus
+                        }
                     }
                 }
                 SmallButton {

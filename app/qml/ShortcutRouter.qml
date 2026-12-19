@@ -85,18 +85,22 @@ Item {
     }
     Shortcut {
         sequence: "Alt+1"
+        enabled: router.canSingleKey
         onActivated: if (router.host) router.host.switchGradeVersion("A")
     }
     Shortcut {
         sequence: "Alt+2"
+        enabled: router.canSingleKey
         onActivated: if (router.host) router.host.switchGradeVersion("B")
     }
     Shortcut {
         sequence: "Alt+3"
+        enabled: router.canSingleKey
         onActivated: if (router.host) router.host.switchGradeVersion("C")
     }
     Shortcut {
         sequence: "Alt+4"
+        enabled: router.canSingleKey
         onActivated: if (router.host) router.host.switchGradeVersion("D")
     }
     Shortcut {
@@ -181,22 +185,27 @@ Item {
     }
     Shortcut {
         sequences: [StandardKey.Open]
+        enabled: router.canSingleKey
         onActivated: if (router.openFileDialog) router.openFileDialog.open()
     }
     Shortcut {
         sequence: "Ctrl+0"
+        enabled: router.canSingleKey
         onActivated: if (router.viewport) router.viewport.resetZoomFit()
     }
     Shortcut {
         sequence: "Ctrl+1"
+        enabled: router.canSingleKey
         onActivated: if (router.viewport) router.viewport.setZoomAtPoint(router.viewport.width / 2, router.viewport.height / 2, router.viewport.zoomForPixelScale(1.0))
     }
     Shortcut {
         sequence: "Ctrl+Right"
+        enabled: router.canSingleKey
         onActivated: if (router.host) router.host.stepPhoto(1)
     }
     Shortcut {
         sequence: "Ctrl+Left"
+        enabled: router.canSingleKey
         onActivated: if (router.host) router.host.stepPhoto(-1)
     }
 

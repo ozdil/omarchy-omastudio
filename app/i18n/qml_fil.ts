@@ -139,6 +139,10 @@
         <source>Close</source>
         <translation>Isara</translation>
     </message>
+    <message>
+        <source>CPU</source>
+        <translation>CPU</translation>
+    </message>
 </context>
 <context>
     <name>AdjustTab</name>
@@ -1020,6 +1024,10 @@
     <message>
         <source>Encoded in BT.2020 with CICP metadata; ignores the SDR ICC profile.</source>
         <translation>Naka-encode sa BT.2020 na may metadatos ng CICP; binabalewala ang propayl na SDR ICC.</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 px</translation>
     </message>
 </context>
 <context>
@@ -2730,6 +2738,10 @@
     <message>
         <source>Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.</source>
         <translation>Minamarkahan ng mahenta ang mga kulay na hindi kayang kopyahin ng propayl. Ang paunang tingin ay sRGB, kaya hindi nagpapakita ng babala ang mas malawak na espasyo tulad ng Adobe RGB.</translation>
+    </message>
+    <message>
+        <source>Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.</source>
+        <translation>Minamarkahan ng magenta ang mga kulay na hindi kayang kopyahin ng profile. Aktibo ang wide-gamut preview (%1).</translation>
     </message>
 </context>
 <context>

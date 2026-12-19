@@ -144,8 +144,9 @@ ColumnLayout {
             color: Qt.rgba(Theme.textMain.r, Theme.textMain.g, Theme.textMain.b, 0.12)
 
             Rectangle {
-                // Fill from center if bidirectional, or from left
-                property real zeroPos: root.from < 0 && root.to > 0 ? (0 - root.from) / (root.to - root.from) * parent.width : 0
+                // Fill from center if bidirectional, or from the logical start edge
+                property real rawZero: root.from < 0 && root.to > 0 ? (0 - root.from) / (root.to - root.from) : 0
+                property real zeroPos: (slider.mirrored ? (1.0 - rawZero) : rawZero) * parent.width
                 property real curPos: slider.visualPosition * parent.width
 
                 x: Math.min(zeroPos, curPos)

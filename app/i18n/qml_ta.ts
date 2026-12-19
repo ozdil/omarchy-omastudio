@@ -139,6 +139,10 @@
         <source>Close</source>
         <translation>மூடவும்</translation>
     </message>
+    <message>
+        <source>CPU</source>
+        <translation>CPU</translation>
+    </message>
 </context>
 <context>
     <name>AdjustTab</name>
@@ -1020,6 +1024,10 @@
     <message>
         <source>Encoded in BT.2020 with CICP metadata; ignores the SDR ICC profile.</source>
         <translation>CICP மேல்தரவுடன் BT.2020 இல் குறியாக்கப்படும்; SDR ICC சுயவிவரத்தைப் புறக்கணிக்கும்.</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 px</translation>
     </message>
 </context>
 <context>
@@ -2730,6 +2738,10 @@
     <message>
         <source>Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.</source>
         <translation>சுயவிவரத்தால் உருவாக்க முடியாத நிறங்களை மெஜந்தா குறிக்கும். முன்னோட்டம் sRGB என்பதால் Adobe RGB போன்ற பரந்த வெளிகளில் எச்சரிக்கைகள் காட்டப்படாது.</translation>
+    </message>
+    <message>
+        <source>Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.</source>
+        <translation>சுயவிவரம் உருவாக்க முடியாத வண்ணங்களை மெஜந்தா குறிக்கிறது. விரிந்த-நிற வரம்பு முன்னோட்டம் (%1) செயலில் உள்ளது.</translation>
     </message>
 </context>
 <context>

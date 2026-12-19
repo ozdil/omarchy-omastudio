@@ -40,6 +40,14 @@ Rectangle {
 
     focus: visible
     onVisibleChanged: if (visible) { root.forceActiveFocus(); root.confirmDisconnect = ""; }
+    Keys.onEscapePressed: root.closeRequested()
+
+    function isSafeSignInUrl(u) {
+        var s = String(u || "");
+        if (!s || /[\s\u0000-\u001f\u007f@\\]/.test(s)) return false;
+        return /^https:\/\/[A-Za-z0-9.-]+(?::\d+)?(?:[\/?#]|$)/i.test(s)
+            || /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?(?:[\/?#]|$)/i.test(s);
+    }
 
     // Swallow clicks on the dialog body so they don't reach the overlay's close handler
     MouseArea {
@@ -144,6 +152,32 @@ Rectangle {
             font.family: Theme.fontFamily
             font.pixelSize: Theme.px(11)
             color: Theme.textMain
+            Keys.onPressed: (event) => {
+                if (event.matches(StandardKey.Paste)
+                    || ((event.modifiers & Qt.ControlModifier) && (event.key === Qt.Key_V || event.key === Qt.Key_Insert))
+                    || ((event.modifiers & Qt.ShiftModifier) && event.key === Qt.Key_Insert)) {
+                    event.accepted = true;
+                    try {
+                        var res = JSON.parse(Host.clipboardTextBounded(512));
+                        if (!res.exceeded && res.text) {
+                            var clean = String(res.text).replace(/[\u0000\r\n\t]/g, "");
+                            var s = Math.min(secretInput.selectionStart, secretInput.selectionEnd);
+                            var e = Math.max(secretInput.selectionStart, secretInput.selectionEnd);
+                            var room = Math.max(0, secretInput.maximumLength - (secretInput.text.length - (e - s)));
+                            var ins = clean.slice(0, room);
+                            secretInput.text = secretInput.text.slice(0, s) + ins + secretInput.text.slice(e);
+                            secretInput.cursorPosition = s + ins.length;
+                        }
+                    } catch (err) {
+                        return;
+                    }
+                }
+            }
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.MiddleButton
+                onPressed: (mouse) => { mouse.accepted = true; }
+            }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: secretInput.text.length === 0 && !secretInput.activeFocus
@@ -257,9 +291,9 @@ Rectangle {
                     RowLayout {
                         spacing: Theme.px(8)
                         SmallButton {
-                            visible: /^https?:\/\//i.test(root.signInUrl)
+                            visible: root.isSafeSignInUrl(root.signInUrl)
                             label: qsTr("Open the page again")
-                            onClicked: if (/^https?:\/\//i.test(root.signInUrl)) Qt.openUrlExternally(root.signInUrl)
+                            onClicked: if (root.isSafeSignInUrl(root.signInUrl)) Qt.openUrlExternally(root.signInUrl)
                         }
                         SmallButton {
                             label: qsTr("Cancel")
