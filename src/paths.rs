@@ -34,12 +34,51 @@ fn resolve_xdg_with(var_val: Option<&OsStr>, home: &Path, fallback_rel: &str) ->
     abs_path_opt(var_val).unwrap_or_else(|| home.join(fallback_rel))
 }
 
-/// Returns `$HOME` if non-empty, otherwise `.` as a defensive fallback.
+/// Returns `$HOME` if set and absolute, otherwise queries `getpwuid_r` for the
+/// current user's passwd entry, and finally falls back to `/nonexistent` (never `.`).
 pub fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+    if let Some(p) = abs_env("HOME") {
+        return p;
+    }
+    passwd_home_dir().unwrap_or_else(|| PathBuf::from("/nonexistent"))
+}
+
+fn passwd_home_dir() -> Option<PathBuf> {
+    use std::ffi::CStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let uid = crate::security::current_uid();
+    let mut buf = vec![0u8; 4096];
+    // SAFETY: passwd struct is plain old data initialized by getpwuid_r.
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+
+    loop {
+        // SAFETY: pwd, buf, and result are valid writable pointers for getpwuid_r.
+        let rc = unsafe {
+            libc::getpwuid_r(
+                uid,
+                &mut pwd,
+                buf.as_mut_ptr().cast::<libc::c_char>(),
+                buf.len(),
+                &mut result,
+            )
+        };
+        if rc == 0 {
+            if result.is_null() || pwd.pw_dir.is_null() {
+                return None;
+            }
+            // SAFETY: getpwuid_r populated pw_dir as a NUL-terminated C string inside buf.
+            let bytes = unsafe { CStr::from_ptr(pwd.pw_dir) }.to_bytes();
+            let path = PathBuf::from(std::ffi::OsStr::from_bytes(bytes));
+            return path.is_absolute().then_some(path);
+        }
+        if rc == libc::ERANGE && buf.len() < 64 * 1024 {
+            buf.resize(buf.len() * 2, 0);
+            continue;
+        }
+        return None;
+    }
 }
 
 /// Returns `$XDG_CONFIG_HOME` (if absolute) or `$HOME/.config`.

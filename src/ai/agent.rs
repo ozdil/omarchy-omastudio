@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::provider::OmarchyDirs;
-use crate::security::{self, run_bounded_command_with_stdin, secure_command};
+use crate::security::{self, run_bounded_command_with_stdin};
 
 /// Agents that can answer headless with an image: (Omarchy agent name, program).
 const SUPPORTED: &[(&str, &str)] = &[("claude", "claude"), ("codex", "codex")];
@@ -299,12 +299,12 @@ fn run(
     text: &str,
     schema: &Value,
 ) -> Result<Value, String> {
-    security::atomic_write_user(&dir.join("photo.jpg"), jpeg).map_err(|e| e.to_string())?;
+    security::atomic_write_secure(&dir.join("photo.jpg"), jpeg).map_err(|e| e.to_string())?;
     let prompt = format!(
         "{system}\n\nThe photo is the file photo.jpg in the current directory; look at it before answering.\n\n{text}\n\n\
          Answer with only a JSON object that matches this JSON schema, without code fences or other text:\n{schema}"
     );
-    let mut cmd = secure_command(&program.to_string_lossy());
+    let mut cmd = security::secure_command_os(program.as_os_str());
     apply_agent_env_for(agent, &mut cmd);
     cmd.current_dir(dir);
     match agent {

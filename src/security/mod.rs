@@ -9,7 +9,10 @@ use std::time::{Duration, Instant};
 /// Monotonic per-process counter keeping concurrent staging file names unique
 static STAGING_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Whitelisted environment variables for subprocess execution
+/// Whitelisted environment variables for subprocess execution.
+/// Proxy and TLS CA override variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`,
+/// `SSL_CERT_FILE`, `SSL_CERT_DIR`) are excluded globally so subprocesses cannot be
+/// redirected or stripped of trust roots via ambient environment variables.
 pub const WHITELISTED_ENV_VARS: &[&str] = &[
     "PATH",
     "HOME",
@@ -21,27 +24,77 @@ pub const WHITELISTED_ENV_VARS: &[&str] = &[
     "XDG_DATA_HOME",
     "XDG_CACHE_HOME",
     "XDG_STATE_HOME",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "NO_PROXY",
 ];
 
 /// Maximum buffer size for command output to prevent memory overrun (1 MiB ceiling for large directory listings)
 pub const MAX_COMMAND_OUTPUT_BYTES: usize = 1024 * 1024;
 
+/// Default minimal system PATH used when no safe entries exist.
+const DEFAULT_SAFE_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+
 /// Cleans and configures a Command according to Omarchy security standards:
 /// - Isolated process group (cmd.process_group(0))
 /// - Cleared environment variables with whitelist only
 pub fn secure_command(program: &str) -> Command {
-    secure_command_with_mem_limit(program, None)
+    secure_command_with_mem_limit_os(std::ffi::OsStr::new(program), None)
+}
+
+/// [`secure_command`] accepting arbitrary non-UTF-8 executable paths.
+pub fn secure_command_os(program: &std::ffi::OsStr) -> Command {
+    secure_command_with_mem_limit_os(program, None)
 }
 
 /// Returns the real UID of the current process.
 pub fn current_uid() -> libc::uid_t {
     // SAFETY: libc::getuid is thread-safe and infallible on Unix.
     unsafe { libc::getuid() }
+}
+
+/// Returns a sanitized `PATH` keeping only absolute directories owned by root or the
+/// current user and not world-writable (`mode & 0o002 == 0`). Falls back to
+/// `/usr/local/bin:/usr/bin:/bin` if empty.
+pub fn sanitize_path_env(raw: Option<&std::ffi::OsStr>) -> std::ffi::OsString {
+    use std::os::unix::fs::MetadataExt;
+    let uid = current_uid();
+    let mut kept = Vec::new();
+    if let Some(raw) = raw {
+        for dir in std::env::split_paths(raw) {
+            if dir.as_os_str().is_empty() || !dir.is_absolute() {
+                continue;
+            }
+            if dir
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                continue;
+            }
+            let Ok(sym_meta) = fs::symlink_metadata(&dir) else {
+                continue;
+            };
+            if sym_meta.uid() != 0 && sym_meta.uid() != uid {
+                continue;
+            }
+            let meta = if sym_meta.file_type().is_symlink() {
+                match fs::metadata(&dir) {
+                    Ok(m) => m,
+                    Err(_) => continue,
+                }
+            } else {
+                sym_meta
+            };
+            if !meta.file_type().is_dir() {
+                continue;
+            }
+            if (meta.uid() != 0 && meta.uid() != uid) || (meta.mode() & 0o002) != 0 {
+                continue;
+            }
+            kept.push(dir);
+        }
+    }
+    if kept.is_empty() {
+        return std::ffi::OsString::from(DEFAULT_SAFE_PATH);
+    }
+    std::env::join_paths(kept).unwrap_or_else(|_| std::ffi::OsString::from(DEFAULT_SAFE_PATH))
 }
 
 /// Escapes a value for use inside a double-quoted curl `-K` config string.
@@ -67,13 +120,23 @@ pub fn escape_curl_config_value(s: &str) -> Result<String, String> {
 /// - Cleared environment variables with whitelist only
 /// - Optional virtual memory limit (RLIMIT_AS / address space cap) via pre_exec
 pub fn secure_command_with_mem_limit(program: &str, max_memory_bytes: Option<u64>) -> Command {
+    secure_command_with_mem_limit_os(std::ffi::OsStr::new(program), max_memory_bytes)
+}
+
+/// [`secure_command_with_mem_limit`] accepting arbitrary non-UTF-8 executable paths.
+pub fn secure_command_with_mem_limit_os(
+    program: &std::ffi::OsStr,
+    max_memory_bytes: Option<u64>,
+) -> Command {
     let mut cmd = Command::new(program);
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     cmd.stdin(std::process::Stdio::null());
     cmd.env_clear();
 
     for &var in WHITELISTED_ENV_VARS {
-        if let Ok(val) = std::env::var(var) {
+        if var == "PATH" {
+            cmd.env("PATH", sanitize_path_env(std::env::var_os("PATH").as_deref()));
+        } else if let Some(val) = std::env::var_os(var) {
             cmd.env(var, val);
         }
     }
@@ -101,6 +164,9 @@ pub fn secure_command_with_mem_limit(program: &str, max_memory_bytes: Option<u64
 
 /// Reaps a process group unconditionally with SIGTERM followed by SIGKILL
 pub fn reap_process_group(child: &mut Child) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
     let pid = child.id() as i32;
     if pid <= 1 {
         return;
@@ -175,6 +241,22 @@ pub fn run_bounded_command(
     run_bounded_command_with_stdin(cmd, timeout, None)
 }
 
+/// Runs a command with a monotonic deadline and a caller-specified stdout/stderr byte cap.
+pub fn run_bounded_command_with_cap(
+    cmd: Command,
+    timeout: Duration,
+    max_bytes: usize,
+) -> io::Result<(i32, Vec<u8>, Vec<u8>)> {
+    run_bounded_command_inner(
+        cmd,
+        timeout,
+        None,
+        OutputCapMode::FailOnOverrun,
+        max_bytes,
+        None,
+    )
+}
+
 /// Runs a command with optional stdin data, a monotonic deadline, single `libc::poll()`
 /// I/O multiplexing across stdin/stdout/stderr, and a strict output buffer cap.
 pub fn run_bounded_command_with_stdin(
@@ -182,7 +264,14 @@ pub fn run_bounded_command_with_stdin(
     timeout: Duration,
     stdin_data: Option<&[u8]>,
 ) -> io::Result<(i32, Vec<u8>, Vec<u8>)> {
-    run_bounded_command_inner(cmd, timeout, stdin_data, OutputCapMode::FailOnOverrun, None)
+    run_bounded_command_inner(
+        cmd,
+        timeout,
+        stdin_data,
+        OutputCapMode::FailOnOverrun,
+        MAX_COMMAND_OUTPUT_BYTES,
+        None,
+    )
 }
 
 /// Runs a command with a monotonic deadline while invoking `on_stderr_line` for each
@@ -193,7 +282,14 @@ pub fn run_bounded_command_streaming(
     timeout: Duration,
     on_stderr_line: &mut dyn FnMut(&str),
 ) -> io::Result<(i32, Vec<u8>, Vec<u8>)> {
-    run_bounded_command_inner(cmd, timeout, None, OutputCapMode::DrainExcess, Some(on_stderr_line))
+    run_bounded_command_inner(
+        cmd,
+        timeout,
+        None,
+        OutputCapMode::DrainExcess,
+        MAX_COMMAND_OUTPUT_BYTES,
+        Some(on_stderr_line),
+    )
 }
 
 fn run_bounded_command_inner(
@@ -201,6 +297,7 @@ fn run_bounded_command_inner(
     timeout: Duration,
     stdin_data: Option<&[u8]>,
     cap_mode: OutputCapMode,
+    max_output_bytes: usize,
     mut on_stderr_line: Option<&mut dyn FnMut(&str)>,
 ) -> io::Result<(i32, Vec<u8>, Vec<u8>)> {
     use std::os::unix::io::AsRawFd;
@@ -276,7 +373,7 @@ fn run_bounded_command_inner(
             nfds += 1;
         }
 
-        let timeout_ms = remaining.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
+        let timeout_ms = remaining.as_millis().clamp(1, 50) as libc::c_int;
         // SAFETY: pollfds holds nfds valid open pipe descriptors for the duration of the call.
         let rc = unsafe { libc::poll(pollfds.as_mut_ptr(), nfds as libc::nfds_t, timeout_ms) };
         if rc < 0 {
@@ -344,7 +441,7 @@ fn run_bounded_command_inner(
                     }
                     Ok(n) => match cap_mode {
                         OutputCapMode::FailOnOverrun => {
-                            if stdout_buf.len() + n > MAX_COMMAND_OUTPUT_BYTES {
+                            if stdout_buf.len() + n > max_output_bytes {
                                 return Err(io::Error::new(
                                     io::ErrorKind::OutOfMemory,
                                     "Command stdout exceeded buffer cap",
@@ -353,7 +450,7 @@ fn run_bounded_command_inner(
                             stdout_buf.extend_from_slice(&temp_chunk[..n]);
                         }
                         OutputCapMode::DrainExcess => {
-                            let room = MAX_COMMAND_OUTPUT_BYTES.saturating_sub(stdout_buf.len());
+                            let room = max_output_bytes.saturating_sub(stdout_buf.len());
                             if room > 0 {
                                 stdout_buf.extend_from_slice(&temp_chunk[..n.min(room)]);
                             }
@@ -395,7 +492,7 @@ fn run_bounded_command_inner(
                         }
                         match cap_mode {
                             OutputCapMode::FailOnOverrun => {
-                                if stderr_buf.len() + n > MAX_COMMAND_OUTPUT_BYTES {
+                                if stderr_buf.len() + n > max_output_bytes {
                                     return Err(io::Error::new(
                                         io::ErrorKind::OutOfMemory,
                                         "Command stderr exceeded buffer cap",
@@ -404,7 +501,7 @@ fn run_bounded_command_inner(
                                 stderr_buf.extend_from_slice(slice);
                             }
                             OutputCapMode::DrainExcess => {
-                                let room = MAX_COMMAND_OUTPUT_BYTES.saturating_sub(stderr_buf.len());
+                                let room = max_output_bytes.saturating_sub(stderr_buf.len());
                                 if room > 0 {
                                     stderr_buf.extend_from_slice(&slice[..n.min(room)]);
                                 }
@@ -872,6 +969,15 @@ impl SecureDir {
 
         // SAFETY: fd was just opened exclusively and is owned solely by this File.
         let file = unsafe { fs::File::from_raw_fd(fd) };
+        if (mode & 0o077) == 0 {
+            use std::os::unix::io::AsRawFd;
+            // SAFETY: file.as_raw_fd() is exclusively owned by this File.
+            if unsafe { libc::fchmod(file.as_raw_fd(), mode & 0o777) } != 0 {
+                let err = io::Error::last_os_error();
+                let _ = self.unlink_file(&c_name);
+                return Err(err);
+            }
+        }
         Ok((file, c_name))
     }
 
@@ -1096,6 +1202,118 @@ pub fn read_secure_file(path: &Path, max_bytes: usize) -> io::Result<Vec<u8>> {
     Ok(buf)
 }
 
+/// Alias for [`read_secure_file`] documenting callers that legitimately traverse symlinked
+/// ancestor directories (for example Omarchy's `~/.config/omarchy/current/theme` symlink)
+/// while still rejecting leaf symlinks, FIFOs, and oversized files.
+pub fn read_regular_file_bounded(path: &Path, max_bytes: usize) -> io::Result<Vec<u8>> {
+    read_secure_file(path, max_bytes)
+}
+
+/// Reads a private configuration file (mode `0600`, owned by current UID, regular file,
+/// zero intermediate symlinks below trusted roots, never creates missing directories)
+/// with a hard byte ceiling. Unlike [`verify_secure_open_file`], empty (0-byte) files are allowed.
+pub fn read_private_config_file(path: &Path, max_bytes: usize) -> io::Result<Vec<u8>> {
+    read_config_file_with_forbidden_bits(path, max_bytes, 0o077, "mode 0600 required")
+}
+
+/// Reads a user-owned non-secret configuration file (owned by current UID, not group/world-writable,
+/// i.e. `(st_mode & 0o022) == 0`, regular file, zero intermediate symlinks below trusted roots,
+/// never creates missing directories) with a hard byte ceiling.
+pub fn read_owned_config_file(path: &Path, max_bytes: usize) -> io::Result<Vec<u8>> {
+    read_config_file_with_forbidden_bits(path, max_bytes, 0o022, "must not be group/world-writable")
+}
+
+fn read_config_file_with_forbidden_bits(
+    path: &Path,
+    max_bytes: usize,
+    forbidden_mode_bits: libc::mode_t,
+    mode_msg: &str,
+) -> io::Result<Vec<u8>> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+
+    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Parent directory traversal (..) is not permitted in private config paths",
+        ));
+    }
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Private config path must have a parent directory",
+            ));
+        }
+    };
+    let filename_bytes = path
+        .file_name()
+        .map(OsStrExt::as_bytes)
+        .filter(|b| !b.is_empty() && *b != b"." && *b != b".." && !b.contains(&b'/'))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid private config filename"))?;
+    let c_name = CString::new(filename_bytes)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+
+    let sec_dir = SecureDir::open_existing_hierarchy(parent)?;
+    // SAFETY: sec_dir.fd is an open directory FD and c_name is a valid NUL-terminated CStr.
+    let fd = unsafe {
+        libc::openat(
+            sec_dir.fd,
+            c_name.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fd was just opened and is owned exclusively by file.
+    let file = unsafe { fs::File::from_raw_fd(fd) };
+
+    // SAFETY: stat is plain old data initialized by fstat.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: file.as_raw_fd() is valid and stat is a valid mutable pointer.
+    if unsafe { libc::fstat(file.as_raw_fd(), &mut stat) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if (stat.st_mode & libc::S_IFMT) != libc::S_IFREG {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Target config is not a regular file",
+        ));
+    }
+    if stat.st_uid != current_uid() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Target config is not owned by current user",
+        ));
+    }
+    if (stat.st_mode & forbidden_mode_bits) != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("Target config permissions are insecure ({mode_msg})"),
+        ));
+    }
+    if stat.st_size < 0 || (stat.st_size as u64) > (max_bytes as u64) {
+        return Err(io::Error::new(
+            io::ErrorKind::OutOfMemory,
+            format!("Config file exceeded maximum allowed size of {} bytes", max_bytes),
+        ));
+    }
+
+    let mut buf = Vec::new();
+    file.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if buf.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::OutOfMemory,
+            format!("Config file exceeded maximum allowed size of {} bytes", max_bytes),
+        ));
+    }
+    Ok(buf)
+}
+
 /// Atomically writes sensitive data to a file with Mode 0600 permissions using descriptor-bound staging
 pub fn atomic_write_secure(target: &Path, data: &[u8]) -> io::Result<()> {
     let parent = match target.parent() {
@@ -1103,6 +1321,18 @@ pub fn atomic_write_secure(target: &Path, data: &[u8]) -> io::Result<()> {
         _ => Path::new("."),
     };
     let secure_dir = SecureDir::open_or_create_hierarchy(parent)?;
+    // SAFETY: libc::stat is plain old data; fstat initializes it for valid secure_dir.fd.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: secure_dir.fd is an open directory descriptor and stat is a valid mutable pointer.
+    if unsafe { libc::fstat(secure_dir.fd, &mut stat) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if stat.st_uid != current_uid() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Secure directory is not owned by current user",
+        ));
+    }
     atomic_write_parts_in(&secure_dir, target, &[data], 0o600)
 }
 
@@ -1220,7 +1450,7 @@ pub fn run_bounded_command_stream_to_file(
             nfds += 1;
         }
 
-        let timeout_ms = remaining.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
+        let timeout_ms = remaining.as_millis().clamp(1, 50) as libc::c_int;
         // SAFETY: pollfds holds nfds valid open pipe descriptors for the duration of the call.
         let rc = unsafe { libc::poll(pollfds.as_mut_ptr(), nfds as libc::nfds_t, timeout_ms) };
         if rc < 0 {
@@ -1308,6 +1538,10 @@ pub fn run_bounded_command_stream_to_file(
         thread::sleep(Duration::from_millis(5).min(remaining));
     };
 
+    // Defuse immediately once try_wait() reaped the child so subsequent error returns
+    // never signal a recycled PID.
+    guard.defuse();
+
     if exit_code != 0 {
         return Err(io::Error::other(format!(
             "Command failed with exit code {}: {}",
@@ -1317,7 +1551,6 @@ pub fn run_bounded_command_stream_to_file(
     }
 
     target_file.sync_all()?;
-    guard.defuse();
     Ok(total_written)
 }
 
@@ -1377,9 +1610,12 @@ pub fn verify_secure_open_file(file: &fs::File, max_bytes: usize) -> io::Result<
 /// concurrent threads in the same process.
 static TEMP_GUARD_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// RAII temporary file created exclusively (`O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC`)
-/// and automatically unlinked on drop unless persisted via [`TempFileGuard::persist`].
+/// RAII temporary file created exclusively (`openat` with `O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC`)
+/// relative to a descriptor-bound [`SecureDir`], and automatically unlinked via `unlinkat` on drop
+/// unless persisted via [`TempFileGuard::persist`].
 pub struct TempFileGuard {
+    dir: SecureDir,
+    file_name: std::ffi::CString,
     path: std::path::PathBuf,
     armed: bool,
 }
@@ -1393,23 +1629,57 @@ impl TempFileGuard {
         suffix: &str,
         mode: u32,
     ) -> io::Result<(Self, fs::File)> {
-        use std::os::unix::fs::OpenOptionsExt;
+        use std::ffi::CString;
+        use std::os::unix::io::{AsRawFd, FromRawFd};
+
+        let sec_dir = if (mode & 0o077) == 0 {
+            SecureDir::open_existing_hierarchy(dir)?
+        } else {
+            SecureDir::open_user_dir(dir)?
+        };
         let pid = std::process::id();
         for _ in 0..32 {
             let seq = TEMP_GUARD_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let name = format!(".{prefix}-{pid}-{seq}{suffix}");
-            let path = dir.join(name);
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(mode)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-                .open(&path)
-            {
-                Ok(file) => return Ok((Self { path, armed: true }, file)),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
+            let c_name = CString::new(name.as_str())
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+            // SAFETY: sec_dir.fd is an open directory FD and c_name is NUL-terminated.
+            let fd = unsafe {
+                libc::openat(
+                    sec_dir.fd,
+                    c_name.as_ptr(),
+                    libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    mode as libc::mode_t,
+                )
+            };
+            if fd >= 0 {
+                // SAFETY: fd was just opened exclusively and belongs solely to file.
+                let file = unsafe { fs::File::from_raw_fd(fd) };
+                if (mode & 0o077) == 0 {
+                    // SAFETY: file.as_raw_fd() is valid and owned by file.
+                    if unsafe { libc::fchmod(file.as_raw_fd(), (mode & 0o777) as libc::mode_t) } != 0
+                    {
+                        let err = io::Error::last_os_error();
+                        let _ = sec_dir.unlink_file(&c_name);
+                        return Err(err);
+                    }
+                }
+                let path = dir.join(&name);
+                return Ok((
+                    Self {
+                        dir: sec_dir,
+                        file_name: c_name,
+                        path,
+                        armed: true,
+                    },
+                    file,
+                ));
             }
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::AlreadyExists {
+                continue;
+            }
+            return Err(err);
         }
         Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -1418,12 +1688,12 @@ impl TempFileGuard {
     }
 
     /// Creates a private (`0600`) temporary file inside `dir` (verifying/creating `dir`
-    /// with `ensure_secure_dir`), writes `content` to it, and returns the RAII guard.
+    /// with `ensure_secure_dir`), writes `content` to it, calls `sync_all()`, and returns the RAII guard.
     pub fn write_private(dir: &Path, prefix: &str, suffix: &str, content: &[u8]) -> io::Result<Self> {
         ensure_secure_dir(dir)?;
         let (guard, mut file) = Self::create_in_dir(dir, prefix, suffix, 0o600)?;
         file.write_all(content)?;
-        file.flush()?;
+        file.sync_all()?;
         Ok(guard)
     }
 
@@ -1431,9 +1701,35 @@ impl TempFileGuard {
         &self.path
     }
 
-    /// Atomically renames this temporary file onto `dest` and disarms automatic removal.
+    /// Atomically renames this temporary file onto `dest` using `renameat` and disarms removal.
     pub fn persist(mut self, dest: &Path) -> io::Result<()> {
-        fs::rename(&self.path, dest)?;
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dest_parent = match dest.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        let dest_name = dest
+            .file_name()
+            .map(OsStrExt::as_bytes)
+            .filter(|b| !b.is_empty() && *b != b"." && *b != b".." && !b.contains(&b'/'))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid destination filename"))?;
+        let c_dest = CString::new(dest_name)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        let dest_dir = SecureDir::open_user_dir(dest_parent)?;
+        // SAFETY: both directory FDs are open and both names are NUL-terminated.
+        let ret = unsafe {
+            libc::renameat(
+                self.dir.fd,
+                self.file_name.as_ptr(),
+                dest_dir.fd,
+                c_dest.as_ptr(),
+            )
+        };
+        if ret != 0 {
+            return Err(io::Error::last_os_error());
+        }
         self.armed = false;
         Ok(())
     }
@@ -1442,29 +1738,55 @@ impl TempFileGuard {
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
         if self.armed {
-            let _ = fs::remove_file(&self.path);
+            let _ = self.dir.unlink_file(&self.file_name);
         }
     }
 }
 
-/// RAII private (`0700`) temporary directory that removes itself recursively on drop.
+/// RAII private (`0700`) temporary directory created via `mkdirat` relative to a [`SecureDir`]
+/// that removes itself recursively on drop.
 pub struct TempDirGuard {
     path: std::path::PathBuf,
 }
 
 impl TempDirGuard {
     pub fn create_private(parent: &Path, prefix: &str) -> io::Result<Self> {
-        use std::os::unix::fs::DirBuilderExt;
+        use std::ffi::CString;
+
         ensure_secure_dir(parent)?;
+        let sec_parent = SecureDir::open_existing_hierarchy(parent)?;
         let pid = std::process::id();
         for _ in 0..32 {
             let seq = TEMP_GUARD_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let path = parent.join(format!("{prefix}_{pid}_{seq}"));
-            match fs::DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => return Ok(Self { path }),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
+            let name = format!("{prefix}_{pid}_{seq}");
+            let c_name = CString::new(name.as_str())
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+            // SAFETY: sec_parent.fd is an open directory FD and c_name is NUL-terminated.
+            let ret = unsafe { libc::mkdirat(sec_parent.fd, c_name.as_ptr(), 0o700) };
+            if ret == 0 {
+                // Ensure strict 0700 regardless of process umask.
+                // SAFETY: sec_parent.fd and c_name refer to the directory we just created.
+                let dir_fd = unsafe {
+                    libc::openat(
+                        sec_parent.fd,
+                        c_name.as_ptr(),
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+                if dir_fd >= 0 {
+                    // SAFETY: dir_fd is exclusively owned here and closed immediately after fchmod.
+                    unsafe {
+                        let _ = libc::fchmod(dir_fd, 0o700);
+                        libc::close(dir_fd);
+                    }
+                }
+                return Ok(Self { path: parent.join(name) });
             }
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::AlreadyExists {
+                continue;
+            }
+            return Err(err);
         }
         Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -1484,10 +1806,30 @@ impl Drop for TempDirGuard {
 }
 
 /// Returns a secure user preview directory with strict 0700 permissions and UID ownership verification.
-/// Prefers /dev/shm/omastudio-<uid> if safe, falling back to `$XDG_CACHE_HOME/omastudio`.
+/// Prefers `$XDG_RUNTIME_DIR/omastudio` when set and valid, then `/dev/shm/omastudio-<uid>`,
+/// falling back to `$XDG_CACHE_HOME/omastudio`.
 pub fn get_secure_preview_dir() -> std::path::PathBuf {
     use std::os::unix::fs::MetadataExt;
     let uid = current_uid();
+    if let Some(rt_raw) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        let rt_path = std::path::PathBuf::from(rt_raw);
+        if rt_path.is_absolute()
+            && !rt_path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            && rt_path.is_dir()
+        {
+            let user_rt = rt_path.join("omastudio");
+            if ensure_secure_dir(&user_rt).is_ok()
+                && let Ok(meta) = fs::symlink_metadata(&user_rt)
+                && meta.file_type().is_dir()
+                && !meta.file_type().is_symlink()
+                && meta.uid() == uid
+            {
+                return user_rt;
+            }
+        }
+    }
     let shm_dir = Path::new("/dev/shm");
     if shm_dir.exists() && shm_dir.is_dir() {
         let user_shm = std::path::PathBuf::from(format!("/dev/shm/omastudio-{}", uid));

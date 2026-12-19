@@ -9,7 +9,7 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -491,8 +491,7 @@ const ENGINE_LONG_TIMEOUT: Duration = Duration::from_secs(300);
 
 fn engine_with_stdin<S: AsRef<str>>(args: &[S], stdin_data: Option<&[u8]>, timeout: Duration) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| format!("Cannot find omastudio-engine: {e}"))?;
-    let mut cmd = Command::new(exe);
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let mut cmd = security::secure_command_os(exe.as_os_str());
     cmd.args(args.iter().map(AsRef::as_ref));
     if stdin_data.is_none() {
         cmd.stdin(Stdio::null());
@@ -512,13 +511,15 @@ fn engine_with_stdin<S: AsRef<str>>(args: &[S], stdin_data: Option<&[u8]>, timeo
 }
 
 fn render_preview(args: &Value) -> Result<Vec<Value>, String> {
-    let out = security::get_secure_preview_dir().join(format!("omastudio_mcp_{}.ppm", std::process::id()));
-    let out_str = out.to_string_lossy().into_owned();
+    let preview_dir = security::get_secure_preview_dir();
+    security::ensure_secure_dir(&preview_dir).map_err(|e| e.to_string())?;
+    let (guard, _file) = security::TempFileGuard::create_in_dir(&preview_dir, "omastudio_mcp", ".ppm", 0o600)
+        .map_err(|e| e.to_string())?;
+    let out_str = guard.path().to_string_lossy().into_owned();
     let call = build_render_preview_cli(args, &out_str)?;
-    let result = engine_with_stdin(&call.argv, call.stdin.as_deref().map(str::as_bytes), call.timeout);
-    let image = result.as_ref().ok().map(|_| image_content(&out));
-    let _ = std::fs::remove_file(&out);
-    let summary = result?;
+    let summary = engine_with_stdin(&call.argv, call.stdin.as_deref().map(str::as_bytes), call.timeout)?;
+    let image = image_content(guard.path())?;
+    drop(guard);
     // Clipping figures as text; the image path is a temporary file and the
     // histogram bins are visible in the image anyway
     let data: Value = serde_json::from_str(&summary).unwrap_or(Value::Null);
@@ -526,14 +527,36 @@ fn render_preview(args: &Value) -> Result<Vec<Value>, String> {
         "shadow_clipping_percent": data["histogram"]["shadow_clipping_percent"],
         "highlight_clipping_percent": data["histogram"]["highlight_clipping_percent"],
     });
-    let mut content = vec![image.ok_or("Preview missing")??];
+    let mut content = vec![image];
     content.extend(text(clipping));
     Ok(content)
 }
 
 /// Encodes an image file as JPEG content, at most IMAGE_SIDE pixels on the long side.
 fn image_content(path: &Path) -> Result<Value, String> {
-    let img = image::open(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    const MAX_MCP_IMAGE_FILE_BYTES: u64 = 64 << 20;
+    const MAX_MCP_IMAGE_ALLOC_BYTES: u64 = 32 << 20;
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    let meta = file.metadata().map_err(|e| format!("Cannot stat {}: {e}", path.display()))?;
+    if !meta.file_type().is_file() || meta.len() > MAX_MCP_IMAGE_FILE_BYTES {
+        return Err(format!("Cannot read {}: invalid or oversized image file", path.display()));
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(MAX_MCP_IMAGE_ALLOC_BYTES);
+    let mut reader = image::ImageReader::new(std::io::BufReader::new(file))
+        .with_guessed_format()
+        .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    reader.limits(limits);
+    let img = reader.decode().map_err(|e| format!("Cannot decode {}: {e}", path.display()))?;
     let img = if img.width().max(img.height()) > IMAGE_SIDE { img.thumbnail(IMAGE_SIDE, IMAGE_SIDE) } else { img };
     let mut jpeg = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 88)
@@ -560,6 +583,9 @@ fn window(method: &str, args: Vec<Value>) -> Result<String, String> {
     stream.write_all(format!("{request}\n").as_bytes()).map_err(|e| e.to_string())?;
     let mut reply = String::new();
     BufReader::new(stream.take(MAX_LINE)).read_line(&mut reply).map_err(|e| e.to_string())?;
+    if !reply.ends_with('\n') && reply.len() as u64 >= MAX_LINE {
+        return Err("Error: window reply exceeded maximum line length".to_string());
+    }
     let reply = reply.trim_end().to_string();
     if reply.starts_with("Error:") {
         return Err(reply);
@@ -573,14 +599,16 @@ fn window(method: &str, args: Vec<Value>) -> Result<String, String> {
 }
 
 fn window_screenshot() -> Result<Vec<Value>, String> {
-    let out = security::get_secure_preview_dir().join(format!("omastudio_mcp_window_{}.png", std::process::id()));
-    let _ = std::fs::remove_file(&out);
+    let preview_dir = security::get_secure_preview_dir();
+    security::ensure_secure_dir(&preview_dir).map_err(|e| e.to_string())?;
+    let (guard, _file) = security::TempFileGuard::create_in_dir(&preview_dir, "omastudio_mcp_window", ".png", 0o600)
+        .map_err(|e| e.to_string())?;
     // The window answers once the file is written, or with an error when it can't
     // draw (a hidden workspace)
-    window("screenshot", vec![out.to_string_lossy().into_owned().into()])?;
-    let image = image_content(&out).map_err(|_| "The window did not save a screenshot".to_string());
-    let _ = std::fs::remove_file(&out);
-    Ok(vec![image?])
+    window("screenshot", vec![guard.path().to_string_lossy().into_owned().into()])?;
+    let image = image_content(guard.path()).map_err(|_| "The window did not save a screenshot".to_string())?;
+    drop(guard);
+    Ok(vec![image])
 }
 
 #[cfg(test)]

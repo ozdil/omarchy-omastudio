@@ -37,3 +37,14 @@ pub mod base64 {
         }
     }
 }
+
+/// Expands a leading `~` or `~/` using the validated absolute [`crate::paths::home_dir`].
+pub fn expand_tilde(raw: &str) -> std::path::PathBuf {
+    if raw == "~" {
+        return crate::paths::home_dir();
+    }
+    if let Some(rest) = raw.strip_prefix("~/") {
+        return crate::paths::home_dir().join(rest);
+    }
+    std::path::PathBuf::from(raw)
+}

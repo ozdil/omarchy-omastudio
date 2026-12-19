@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use super::{ConnectEvent, Entry, UPLOAD_FOLDER, last_error, open_browser, run, run_streaming, tool, which};
+use super::{ConnectEvent, Entry, UPLOAD_FOLDER, last_error, open_browser, run, run_streaming, run_with_cap, tool, which};
 use crate::security;
 
 const HOST: &str = "github.com";
@@ -23,6 +23,22 @@ const QUICK_TIMEOUT: Duration = Duration::from_secs(60);
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const MAX_FILE_BYTES: u64 = 100 << 20;
+const MAX_LIST_BYTES: usize = 16 << 20;
+/// Multiple of 3 so each streamed base64 chunk has no internal `=` padding.
+const BASE64_CHUNK_BYTES: usize = 48 * 1024;
+
+struct PartialCleanupGuard {
+    path: PathBuf,
+    active: bool,
+}
+
+impl Drop for PartialCleanupGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
 
 fn gh(args: &[&str]) -> std::process::Command {
     let mut cmd = tool("gh");
@@ -83,6 +99,7 @@ fn repo_from_target(target: &str) -> Result<(&str, &str), String> {
 }
 
 /// Returns true when `path` targets the account's default `<user>/OmaStudio` export repository.
+#[cfg(test)]
 pub fn is_default_repo_path(user: &str, path: &str) -> bool {
     let mut parts = path.split('/');
     match (parts.next(), parts.next()) {
@@ -201,7 +218,7 @@ pub fn list(path: &str) -> Result<Vec<Entry>, String> {
     require_gh()?;
     if path.is_empty() {
         let args = ["api", "--paginate", "user/repos?per_page=100&sort=updated", "--jq", ".[].full_name"];
-        let (code, out, err) = run(gh(&args), QUICK_TIMEOUT * 2)?;
+        let (code, out, err) = run_with_cap(gh(&args), QUICK_TIMEOUT * 2, MAX_LIST_BYTES)?;
         if code != 0 {
             return Err(format!("Cannot list the repositories: {}", last_error(&err, "gh failed")));
         }
@@ -215,7 +232,7 @@ pub fn list(path: &str) -> Result<Vec<Entry>, String> {
     if path.split('/').count() == 1 {
         return Err(format!("Not a repository path: {path}"));
     }
-    let (code, out, err) = run(gh(&["api", &contents_endpoint(path)?]), QUICK_TIMEOUT)?;
+    let (code, out, err) = run_with_cap(gh(&["api", &contents_endpoint(path)?]), QUICK_TIMEOUT, MAX_LIST_BYTES)?;
     if code != 0 {
         return Err(format!("Cannot list the folder: {}", last_error(&err, "gh failed")));
     }
@@ -268,7 +285,7 @@ pub fn fetch(path: &str, local: &Path) -> Result<(), String> {
     let expected_meta = format!("{size}\n{sha}");
     let meta_path = meta_sidecar_path(local);
     if std::fs::symlink_metadata(local).is_ok_and(|m| m.is_file() && m.len() == size)
-        && security::read_secure_file(&meta_path, 4096)
+        && security::read_private_config_file(&meta_path, 4096)
             .ok()
             .and_then(|b| String::from_utf8(b).ok())
             .as_deref()
@@ -277,6 +294,7 @@ pub fn fetch(path: &str, local: &Path) -> Result<(), String> {
         return Ok(());
     }
     let partial = unique_partial_path(local);
+    let mut partial_guard = PartialCleanupGuard { path: partial.clone(), active: true };
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -288,19 +306,85 @@ pub fn fetch(path: &str, local: &Path) -> Result<(), String> {
     let written = security::run_bounded_command_stream_to_file(cmd, &mut file, TRANSFER_TIMEOUT, MAX_FILE_BYTES as usize + 1);
     match written {
         Ok(n) if n as u64 == size => {
+            drop(file);
             std::fs::rename(&partial, local).map_err(|e| format!("Download failed: {e}"))?;
-            let _ = security::atomic_write_secure(&meta_path, expected_meta.as_bytes());
+            partial_guard.active = false;
+            security::atomic_write_secure(&meta_path, expected_meta.as_bytes())
+                .map_err(|e| format!("Cannot write cache metadata {}: {e}", meta_path.display()))?;
             Ok(())
         }
-        Ok(_) => {
-            let _ = std::fs::remove_file(&partial);
-            Err("Download failed: the file arrived incomplete".into())
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(&partial);
-            Err(format!("Download failed: {e}"))
+        Ok(_) => Err("Download failed: the file arrived incomplete".into()),
+        Err(e) => Err(format!("Download failed: {e}")),
+    }
+}
+
+fn write_streaming_upload_json(
+    src_path: &Path,
+    name: &str,
+    sha: Option<&str>,
+    dest: &mut std::fs::File,
+) -> Result<(), String> {
+    use std::io::{Read, Write};
+    use std::os::unix::io::AsRawFd;
+
+    let src = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(src_path)
+        .map_err(|e| format!("{}: {e}", src_path.display()))?;
+    // SAFETY: libc::stat is plain old data; fstat populates it for open fd.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: src.as_raw_fd() is valid and stat is a valid mutable pointer.
+    if unsafe { libc::fstat(src.as_raw_fd(), &mut stat) } != 0 {
+        return Err(format!("{}: {}", src_path.display(), std::io::Error::last_os_error()));
+    }
+    if (stat.st_mode & libc::S_IFMT) != libc::S_IFREG {
+        return Err(format!("{}: not a regular file", src_path.display()));
+    }
+    if stat.st_size < 0 || (stat.st_size as u64) > MAX_FILE_BYTES {
+        return Err(format!("{} is larger than 100 MB, GitHub's limit", src_path.display()));
+    }
+
+    let message = serde_json::to_string(&format!("Add {name} from OmaStudio")).map_err(|e| e.to_string())?;
+    write!(dest, "{{\"message\":{message}").map_err(|e| e.to_string())?;
+    if let Some(sha_val) = sha {
+        let sha_json = serde_json::to_string(sha_val).map_err(|e| e.to_string())?;
+        write!(dest, ",\"sha\":{sha_json}").map_err(|e| e.to_string())?;
+    }
+    dest.write_all(b",\"content\":\"").map_err(|e| e.to_string())?;
+
+    let mut reader = src.take(MAX_FILE_BYTES + 1);
+    let mut buf = vec![0u8; BASE64_CHUNK_BYTES];
+    let mut filled = 0usize;
+    let mut total = 0u64;
+    loop {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => {
+                if filled > 0 {
+                    let encoded = crate::util::base64::encode(&buf[..filled]);
+                    dest.write_all(encoded.as_bytes()).map_err(|e| e.to_string())?;
+                }
+                break;
+            }
+            Ok(n) => {
+                total = total.saturating_add(n as u64);
+                if total > MAX_FILE_BYTES {
+                    return Err(format!("{} is larger than 100 MB, GitHub's limit", src_path.display()));
+                }
+                filled += n;
+                if filled == BASE64_CHUNK_BYTES {
+                    let encoded = crate::util::base64::encode(&buf);
+                    dest.write_all(encoded.as_bytes()).map_err(|e| e.to_string())?;
+                    filled = 0;
+                }
+            }
+            Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("{}: {e}", src_path.display())),
         }
     }
+    dest.write_all(b"\"}").map_err(|e| e.to_string())?;
+    dest.sync_all().map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub fn upload(file: &Path, target: &str, require_private: bool) -> Result<(), String> {
@@ -312,11 +396,6 @@ pub fn upload(file: &Path, target: &str, require_private: bool) -> Result<(), St
         let (owner, repo) = repo_from_target(target)?;
         verify_repo_private(owner, repo)?;
     }
-    let size = std::fs::metadata(file).map_err(|e| e.to_string())?.len();
-    if size > MAX_FILE_BYTES {
-        return Err(format!("{} is larger than 100 MB, GitHub's limit", file.display()));
-    }
-    let data = security::read_secure_file(file, MAX_FILE_BYTES as usize).map_err(|e| format!("{}: {e}", file.display()))?;
     let endpoint = contents_endpoint(target)?;
     // Replacing a file needs the current one's blob id
     let sha = match run(gh(&["api", &endpoint, "--jq", ".sha"]), QUICK_TIMEOUT)? {
@@ -324,17 +403,12 @@ pub fn upload(file: &Path, target: &str, require_private: bool) -> Result<(), St
         _ => None,
     };
     let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("photo");
-    let mut body = serde_json::json!({ "message": format!("Add {name} from OmaStudio"), "content": base64(&data) });
-    if let Some(sha) = sha {
-        body["sha"] = sha.into();
-    }
-    let request = security::TempFileGuard::write_private(
-        &super::cache_dir(),
-        "upload",
-        ".json",
-        body.to_string().as_bytes(),
-    )
-    .map_err(|e| e.to_string())?;
+    let cache = super::cache_dir();
+    security::ensure_secure_dir(&cache).map_err(|e| e.to_string())?;
+    let (request, mut req_file) = security::TempFileGuard::create_in_dir(&cache, "upload", ".json", 0o600)
+        .map_err(|e| e.to_string())?;
+    write_streaming_upload_json(file, name, sha.as_deref(), &mut req_file)?;
+    drop(req_file);
     let (code, _, err) = run(
         gh(&["api", "-X", "PUT", &endpoint, "--input", &request.path().to_string_lossy(), "--silent"]),
         TRANSFER_TIMEOUT,
@@ -345,6 +419,7 @@ pub fn upload(file: &Path, target: &str, require_private: bool) -> Result<(), St
     Ok(())
 }
 
+#[cfg(test)]
 fn base64(data: &[u8]) -> String {
     crate::util::base64::encode(data)
 }

@@ -57,13 +57,35 @@ fn build_tensorrt() -> ExecutionProviderDispatch {
 
 const QNN_HTP_LIB: &str = "libQnnHtp.so";
 
+fn is_trusted_shared_lib(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let uid = crate::security::current_uid();
+    let Ok(sym_meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if sym_meta.uid() != 0 && sym_meta.uid() != uid {
+        return false;
+    }
+    let meta = if sym_meta.file_type().is_symlink() {
+        match std::fs::metadata(path) {
+            Ok(m) => m,
+            Err(_) => return false,
+        }
+    } else {
+        sym_meta
+    };
+    meta.file_type().is_file()
+        && (meta.uid() == 0 || meta.uid() == uid)
+        && (meta.mode() & 0o002) == 0
+}
+
 fn qnn_backend_path_in(dirs: &[&Path]) -> Option<PathBuf> {
     for dir in dirs {
         if dir.as_os_str().is_empty() {
             continue;
         }
         let candidate = dir.join(QNN_HTP_LIB);
-        if candidate.is_file() {
+        if is_trusted_shared_lib(&candidate) {
             return Some(candidate);
         }
     }
@@ -328,7 +350,7 @@ fn init_environment_from_candidates<T, F>(candidates: &[PathBuf], mut loader: F)
 where
     F: FnMut(&Path) -> Result<T, String>,
 {
-    let existing: Vec<&PathBuf> = candidates.iter().filter(|p| p.is_file()).collect();
+    let existing: Vec<&PathBuf> = candidates.iter().filter(|p| is_trusted_shared_lib(p)).collect();
     if existing.is_empty() {
         return Err(
             "ONNX Runtime is not installed (libonnxruntime.so not found; install the onnxruntime package)"
@@ -848,15 +870,27 @@ pub fn segment(model: &Path, image: &image::RgbImage) -> Result<Mask, String> {
         .map_err(|e| format!("Unexpected model output: {e}"))?;
     let out_dims: Vec<i64> = out_shape.iter().copied().collect();
     let (oh, ow, out_count) = resolve_output_dims(&out_dims, values.len())?;
-    // The first channel of the output; logits are squashed, probabilities kept
+    // The first channel of the output; logits are squashed, probabilities kept.
+    // Non-finite outputs (e.g. FP16 overflow on TensorRT) are clamped to 0.0.
     let first = &values[..out_count];
-    let (lo, hi) = first.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
-    let logits = lo < -0.01 || hi > 1.01;
+    let (lo, hi) = first
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)));
+    let logits = lo <= hi && (lo < -0.01 || hi > 1.01);
     let small: Vec<u8> = first
         .iter()
         .map(|&v| {
+            if !v.is_finite() {
+                return 0u8;
+            }
             let p = if logits { 1.0 / (1.0 + (-v).exp()) } else { v };
-            (p.clamp(0.0, 1.0) * 255.0).round() as u8
+            if p.is_finite() {
+                (p.clamp(0.0, 1.0) * 255.0).round() as u8
+            } else {
+                0u8
+            }
         })
         .collect();
     let small = image::GrayImage::from_raw(ow, oh, small).ok_or("Mask size mismatch")?;

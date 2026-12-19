@@ -300,6 +300,7 @@ class Process(QObject):
     splitLinesChanged = Signal()
     previewChannelChanged = Signal()
     maxOutputBytesChanged = Signal()
+    timeoutMsChanged = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -309,6 +310,7 @@ class Process(QObject):
         self._split = False
         self._preview_channel = False
         self._max = 0
+        self._timeout_ms = 0
         self._gen = 0
 
     def _get_command(self):
@@ -365,11 +367,17 @@ class Process(QObject):
             self._max = int(v)
             self.maxOutputBytesChanged.emit()
 
+    def _set_timeout_ms(self, v):
+        if self._timeout_ms != int(v):
+            self._timeout_ms = int(v)
+            self.timeoutMsChanged.emit()
+
     running = Property(bool, _get_running, _set_running, notify=runningChanged)
     stdinEnabled = Property(bool, lambda s: s._stdin, _set_stdin, notify=stdinEnabledChanged)
     splitLines = Property(bool, lambda s: s._split, _set_split, notify=splitLinesChanged)
     previewChannel = Property(bool, lambda s: s._preview_channel, _set_preview_channel, notify=previewChannelChanged)
     maxOutputBytes = Property(int, lambda s: s._max, _set_max, notify=maxOutputBytesChanged)
+    timeoutMs = Property(int, lambda s: s._timeout_ms, _set_timeout_ms, notify=timeoutMsChanged)
 
     @Slot(str, result=bool)
     def write(self, _text):

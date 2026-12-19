@@ -16,7 +16,7 @@ pub struct ThemeInfo {
 /// Returns the active Omarchy theme name (or `"default"` if unavailable).
 pub fn active_theme_name() -> String {
     let path = paths::xdg_state_dir().join("omarchy/current/theme.name");
-    security::read_secure_file(&path, 1024)
+    security::read_regular_file_bounded(&path, 1024)
         .ok()
         .map(|b| String::from_utf8_lossy(&b).trim().to_string())
         .filter(|s| !s.is_empty())
@@ -58,7 +58,7 @@ pub fn parse_colors_toml(content: &str) -> HashMap<String, String> {
 /// Reads the current Omarchy theme name and parsed color palette.
 pub fn read_theme_info() -> ThemeInfo {
     let colors_path: PathBuf = paths::xdg_state_dir().join("omarchy/current/theme/colors.toml");
-    let colors = security::read_secure_file(&colors_path, 64 * 1024)
+    let colors = security::read_regular_file_bounded(&colors_path, 64 * 1024)
         .map(|bytes| parse_colors_toml(&String::from_utf8_lossy(&bytes)))
         .unwrap_or_default();
 
