@@ -5,12 +5,13 @@
 ACTION!="add|change", GOTO="omastudio_cameras_end"
 SUBSYSTEM!="usb", GOTO="omastudio_cameras_end"
 ENV{DEVTYPE}!="usb_device", GOTO="omastudio_cameras_end"
+ENV{ID_USB_INTERFACES}=="", IMPORT{builtin}="usb_id"
 
 # Fujifilm (X and GFX series)
-ATTRS{idVendor}=="04cb", ENV{ID_USB_INTERFACES}=="*:060101:*", TAG+="uaccess"
+ATTR{idVendor}=="04cb", ENV{ID_USB_INTERFACES}=="*:060101:*", TAG+="uaccess"
 
 # Hasselblad (X1D, X2D, 907X/CFV); some enumerate with DJI's vendor id
-ATTRS{idVendor}=="2756", ENV{ID_USB_INTERFACES}=="*:ff*", TAG+="uaccess"
-ATTRS{idVendor}=="2ca3", ATTRS{product}=="*asselblad*", TAG+="uaccess"
+ATTR{idVendor}=="2756", ENV{ID_USB_INTERFACES}=="*:ff*", TAG+="uaccess"
+ATTR{idVendor}=="2ca3", ATTR{product}=="*asselblad*", ENV{ID_USB_INTERFACES}=="*:060101:*|*:ff*", TAG+="uaccess"
 
 LABEL="omastudio_cameras_end"

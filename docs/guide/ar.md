@@ -351,7 +351,7 @@ omastudio --cli help                                # every command
 
 **مقبس التحكم.** يتواصل `omastudio ipc <method> [arguments]` مع النافذة المفتوحة، مثل `openPhoto` و`openFolder` و`applyRecipe` و`applyPreset` و`setExposure` و`setWarmth` و`setMode essentials|pro` و`setRightTab` و`showSection` و`setView peaking|compare|softProof|split on|off` و`setZoom` و`showExport` و`showCloud` و`getStatus` و`screenshot <file.png>`. لا يجيب المقبس إلا المستخدم نفسه.
 
-**MCP.** ‏`omastudio mcp` خادم Model Context Protocol، يتيح لوكلاء الذكاء الاصطناعي فحص الصور وعرضها وفرزها وتصديرها، وقراءة وصفات Fujifilm، والتحكم في النافذة المفتوحة. في Claude Code: `claude mcp add omastudio -- omastudio mcp`. ويثبّت `omastudio skill` مهارة الوكيل في `~/.claude/skills`.
+**MCP.** ‏`omastudio mcp` خادم Model Context Protocol، يتيح لوكلاء الذكاء الاصطناعي فحص الصور وعرضها وفرزها وتصديرها، وقراءة وصفات Fujifilm، والتحكم في النافذة المفتوحة. في Claude Code: `claude mcp add omastudio -- omastudio mcp`. ويثبّت `omastudio skill` مهارة الوكيل في `~/.agents/skills`.
 
 ## 17. الملفات والمجلدات
 

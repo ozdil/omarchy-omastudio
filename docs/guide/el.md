@@ -351,7 +351,7 @@ omastudio --cli help                                # όλες οι εντολέ
 
 **Υποδοχή ελέγχου.** Το `omastudio ipc <μέθοδος> [ορίσματα]` επικοινωνεί με το ανοιχτό παράθυρο, για παράδειγμα `openPhoto`, `openFolder`, `applyRecipe`, `applyPreset`, `setExposure`, `setWarmth`, `setMode essentials|pro`, `setRightTab`, `showSection`, `setView peaking|compare|softProof|split on|off`, `setZoom`, `showExport`, `showCloud`, `getStatus` και `screenshot <αρχείο.png>`. Η υποδοχή απαντά μόνο στον ίδιο χρήστη.
 
-**MCP.** Το `omastudio mcp` είναι διακομιστής Model Context Protocol, ώστε πράκτορες ΤΝ να επιθεωρούν, να αποδίδουν, να ξεδιαλέγουν και να εξάγουν φωτογραφίες, να διαβάζουν συνταγές Fujifilm και να ελέγχουν το ανοιχτό παράθυρο. Για το Claude Code: `claude mcp add omastudio -- omastudio mcp`. Το `omastudio skill` εγκαθιστά τη δεξιότητα του πράκτορα στο `~/.claude/skills`.
+**MCP.** Το `omastudio mcp` είναι διακομιστής Model Context Protocol, ώστε πράκτορες ΤΝ να επιθεωρούν, να αποδίδουν, να ξεδιαλέγουν και να εξάγουν φωτογραφίες, να διαβάζουν συνταγές Fujifilm και να ελέγχουν το ανοιχτό παράθυρο. Για το Claude Code: `claude mcp add omastudio -- omastudio mcp`. Το `omastudio skill` εγκαθιστά τη δεξιότητα του πράκτορα στο `~/.agents/skills`.
 
 ## 17. Αρχεία και φάκελοι
 

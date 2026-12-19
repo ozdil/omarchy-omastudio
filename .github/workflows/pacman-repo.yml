@@ -7,6 +7,9 @@ on:
         description: "Release tag to package into the pacman repo (e.g. v3.4.1)"
         required: true
         type: string
+    secrets:
+      PACMAN_GPG_PRIVATE_KEY:
+        required: false
   workflow_dispatch:
     inputs:
       tag:
@@ -74,12 +77,16 @@ jobs:
       VERSION: ${{ needs.resolve.outputs.version }}
     steps:
       - name: Install packaging dependencies
-        run: pacman -Syyu --noconfirm --needed base-devel curl python zstd
+        run: |
+          pacman -Syy --noconfirm --needed archlinux-keyring archlinuxarm-keyring || pacman -Sy --noconfirm --needed archlinux-keyring
+          pacman -Syyu --noconfirm --needed base-devel curl gnupg python zstd
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Build .pkg.tar.zst and pacman database
         shell: bash
+        env:
+          PACMAN_GPG_PRIVATE_KEY: ${{ secrets.PACMAN_GPG_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           work="$(mktemp -d)"
@@ -99,11 +106,28 @@ jobs:
           pkg_file="$work/out/omastudio-${VERSION}-1-${ARCH}.pkg.tar.zst"
           test -f "$pkg_file"
           cp "$pkg_file" "$repo_dir/"
-          repo-add "$repo_dir/omastudio.db.tar.gz" "$repo_dir/omastudio-${VERSION}-1-${ARCH}.pkg.tar.zst"
+          if [ -n "${PACMAN_GPG_PRIVATE_KEY:-}" ]; then
+            export GNUPGHOME="$work/gnupg"
+            mkdir -m 700 "$GNUPGHOME"
+            trap 'rm -rf "$GNUPGHOME"' EXIT
+            printf '%s\n' "$PACMAN_GPG_PRIVATE_KEY" | gpg --batch --import
+            fpr="$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')"
+            test -n "$fpr"
+            gpg --batch --yes --detach-sign --local-user "$fpr" "$repo_dir/omastudio-${VERSION}-1-${ARCH}.pkg.tar.zst"
+            repo-add --sign --key "$fpr" "$repo_dir/omastudio.db.tar.gz" "$repo_dir/omastudio-${VERSION}-1-${ARCH}.pkg.tar.zst"
+          else
+            repo-add "$repo_dir/omastudio.db.tar.gz" "$repo_dir/omastudio-${VERSION}-1-${ARCH}.pkg.tar.zst"
+          fi
           # GitHub Releases uploads regular files rather than symlinks, so dereference .db and .files.
-          rm -f "$repo_dir/omastudio.db" "$repo_dir/omastudio.files"
+          rm -f "$repo_dir/omastudio.db" "$repo_dir/omastudio.files" "$repo_dir/omastudio.db.sig" "$repo_dir/omastudio.files.sig"
           cp "$repo_dir/omastudio.db.tar.gz" "$repo_dir/omastudio.db"
           cp "$repo_dir/omastudio.files.tar.gz" "$repo_dir/omastudio.files"
+          if [ -f "$repo_dir/omastudio.db.tar.gz.sig" ]; then
+            cp "$repo_dir/omastudio.db.tar.gz.sig" "$repo_dir/omastudio.db.sig"
+          fi
+          if [ -f "$repo_dir/omastudio.files.tar.gz.sig" ]; then
+            cp "$repo_dir/omastudio.files.tar.gz.sig" "$repo_dir/omastudio.files.sig"
+          fi
           ls -la "$repo_dir"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -143,6 +167,13 @@ jobs:
           test -f "repo/omastudio.files"
           test -f "repo/omastudio.files.tar.gz"
 
+          assets=("repo/$pkg_name")
+          [ -f "repo/${pkg_name}.sig" ] && assets+=("repo/${pkg_name}.sig")
+          db_assets=("repo/omastudio.db" "repo/omastudio.db.tar.gz" "repo/omastudio.files" "repo/omastudio.files.tar.gz")
+          for sig in repo/omastudio.db.sig repo/omastudio.db.tar.gz.sig repo/omastudio.files.sig repo/omastudio.files.tar.gz.sig; do
+            [ -f "$sig" ] && db_assets+=("$sig")
+          done
+
           notes="$(cat <<EOF
           Arch Linux / Omarchy custom \`pacman\` repository for **OmaStudio ${RELEASE_TAG}** (\`${ARCH}\`).
 
@@ -160,18 +191,13 @@ jobs:
 
           if gh release view "$repo_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             # Upload the new package before updating omastudio.db so clients never see a dangling DB entry.
-            gh release upload "$repo_tag" "repo/$pkg_name" --repo "$GITHUB_REPOSITORY" --clobber
-            gh release upload "$repo_tag" \
-              "repo/omastudio.db" \
-              "repo/omastudio.db.tar.gz" \
-              "repo/omastudio.files" \
-              "repo/omastudio.files.tar.gz" \
-              --repo "$GITHUB_REPOSITORY" \
-              --clobber
-            old_assets="$(gh release view "$repo_tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep '^omastudio-.*\.pkg\.tar\.zst$' | grep -Fxv "$pkg_name" || true)"
-            for old in $old_assets; do
+            gh release upload "$repo_tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$repo_tag" "${db_assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+            old_assets="$(gh release view "$repo_tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep '^omastudio-.*\.pkg\.tar\.zst\(\.sig\)\?$' | grep -Fxv "$pkg_name" | grep -Fxv "${pkg_name}.sig" || true)"
+            while IFS= read -r old; do
+              [ -n "$old" ] || continue
               gh release delete-asset "$repo_tag" "$old" --repo "$GITHUB_REPOSITORY" --yes
-            done
+            done <<< "$old_assets"
             gh release edit "$repo_tag" \
               --repo "$GITHUB_REPOSITORY" \
               --title "OmaStudio Pacman Repository (${ARCH})" \
@@ -179,11 +205,8 @@ jobs:
               --latest=false
           else
             gh release create "$repo_tag" \
-              "repo/$pkg_name" \
-              "repo/omastudio.db" \
-              "repo/omastudio.db.tar.gz" \
-              "repo/omastudio.files" \
-              "repo/omastudio.files.tar.gz" \
+              "${assets[@]}" \
+              "${db_assets[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --target master \
               --title "OmaStudio Pacman Repository (${ARCH})" \
@@ -216,6 +239,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          pacman -Syy --noconfirm --needed archlinux-keyring archlinuxarm-keyring || pacman -Sy --noconfirm --needed archlinux-keyring
           cat >> /etc/pacman.conf <<EOF
 
           [omastudio]

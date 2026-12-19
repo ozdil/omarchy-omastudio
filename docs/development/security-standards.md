@@ -125,9 +125,9 @@ Bu belge, Omarchy Linux ekosistemi için geliştirilen tüm yerel uygulamalarda,
 ## 8. Renk Yönetimi, 3D LUT ve Video Skobu Standartları
 
 1. **3D LUT Dosya Ayrıştırma Güvenliği (`.cube`)**:
-   - Harici `.cube` 3D LUT dosyaları okunurken bellek tüketimi ve DoS saldırılarını engellemek için mutlak boyut sınırı (1 MiB tavan sınır, `take(MAX_LUT_FILE_SIZE + 1)`) uygulanmalıdır.
+   - Harici `.cube` 3D LUT dosyaları okunurken bellek tüketimi ve DoS saldırılarını engellemek için mutlak boyut sınırı (12 MiB tavan sınır — `65³` ASCII LUT dosyaları ~7.5 MiB olduğu için — `take(MAX_LUT_FILE_SIZE + 1)`) uygulanmalıdır.
    - Dosya açılmadan önce `symlink_metadata` ile sembolik bağlar (`symlink`) istisnasız reddedilmelidir.
-   - Ayrıştırıcı tablolarda boyut sınırları (`LUT_3D_SIZE` en fazla 65) denetlenmeli; ayrıştırma hatalarında panik oluşmadan güvenli hata (`Result<Lut3D, String>`) döndürülmelidir.
+   - Ayrıştırıcı tablolarda boyut sınırları (`LUT_3D_SIZE` en fazla 65) denetlenmeli; `LUT_1D_SIZE`, yinelenen `LUT_3D_SIZE`, sonlu olmayan sayılar ve bozuk satırlar panik oluşmadan güvenli hata (`Result<Lut3D, String>`) döndürmelidir.
 2. **Gerçek Zamanlı Video Skobu Performans ve IPC İzolasyonu**:
    - Luma Waveform (64x32), RGB Parade (32x32) ve Vectorscope (48x48) skop matrisleri, CPU döngüsünü minimize etmek için tek geçişli (single-pass) hesaplanmalıdır.
    - JSON IPC üzerinden aktarılan skop verileri önceden ayrılmış sabit boyutlu tamponlarla sınırlanmalı, arayüz 60 FPS akıcılığını korumalıdır.

@@ -9,6 +9,7 @@
 # Needs: wireshark-cli (tshark), sudo for usbmon. The capture holds whatever the
 # application sent, including your RAW files: keep it private.
 set -euo pipefail
+umask 077
 
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 command -v tshark >/dev/null || { echo "tshark is missing: sudo pacman -S wireshark-cli" >&2; exit 1; }
@@ -19,8 +20,14 @@ if [[ -z $line ]]; then
     echo "USB RAW CONV./BACKUP RESTORE and connect it." >&2
     exit 1
 fi
-bus=$((10#$(awk '{print $2}' <<<"$line")))
-dev=$((10#$(awk '{print $4}' <<<"$line" | tr -d :)))
+bus_raw=$(awk '{print $2}' <<<"$line")
+dev_raw=$(awk '{print $4}' <<<"$line" | tr -d :)
+if [[ ! "$bus_raw" =~ ^[0-9]+$ || ! "$dev_raw" =~ ^[0-9]+$ ]]; then
+    echo "Unexpected lsusb bus/device output: $line" >&2
+    exit 1
+fi
+bus=$((10#$bus_raw))
+dev=$((10#$dev_raw))
 echo "Camera: $line"
 
 out=${1:-"$HOME/omastudio-captures/$(date +%Y%m%d-%H%M%S)"}
@@ -44,6 +51,7 @@ if [[ -L "$out" || ! -d "$out" ]]; then
     echo "Refusing unsafe output directory: $out" >&2
     exit 1
 fi
+chmod 700 -- "$out"
 
 for target in "$out/capture.pcapng" "$out/tshark.log" "$out/markers.tsv" "$out/device" "$out/transcript.txt" "$out/data"; do
     if [[ -L "$target" || -e "$target" ]]; then

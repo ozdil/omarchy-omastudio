@@ -351,7 +351,7 @@ omastudio --cli help                                # semua perintah
 
 **Soket kontrol.** `omastudio ipc <metode> [argumen]` berkomunikasi dengan jendela yang terbuka, misalnya `openPhoto`, `openFolder`, `applyRecipe`, `applyPreset`, `setExposure`, `setWarmth`, `setMode essentials|pro`, `setRightTab`, `showSection`, `setView peaking|compare|softProof|split on|off`, `setZoom`, `showExport`, `showCloud`, `getStatus`, dan `screenshot <berkas.png>`. Soket hanya menjawab pengguna yang sama.
 
-**MCP.** `omastudio mcp` adalah server Model Context Protocol, sehingga agen AI dapat memeriksa, merender, menyeleksi, dan mengekspor foto, membaca resep Fujifilm, dan mengendalikan jendela yang terbuka. Untuk Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` memasang skill agen ke `~/.claude/skills`.
+**MCP.** `omastudio mcp` adalah server Model Context Protocol, sehingga agen AI dapat memeriksa, merender, menyeleksi, dan mengekspor foto, membaca resep Fujifilm, dan mengendalikan jendela yang terbuka. Untuk Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` memasang skill agen ke `~/.agents/skills`.
 
 ## 17. Berkas dan folder
 

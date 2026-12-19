@@ -351,7 +351,7 @@ omastudio --cli help                                # все команды
 
 **Управляющий сокет.** `omastudio ipc <метод> [аргументы]` обращается к открытому окну, например `openPhoto`, `openFolder`, `applyRecipe`, `applyPreset`, `setExposure`, `setWarmth`, `setMode essentials|pro`, `setRightTab`, `showSection`, `setView peaking|compare|softProof|split on|off`, `setZoom`, `showExport`, `showCloud`, `getStatus` и `screenshot <файл.png>`. Сокет отвечает только тому же пользователю.
 
-**MCP.** `omastudio mcp` — сервер Model Context Protocol: агенты ИИ могут анализировать, обрабатывать, отбирать и экспортировать фотографии, читать рецепты Fujifilm и управлять открытым окном. Для Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` устанавливает навык агента в `~/.claude/skills`.
+**MCP.** `omastudio mcp` — сервер Model Context Protocol: агенты ИИ могут анализировать, обрабатывать, отбирать и экспортировать фотографии, читать рецепты Fujifilm и управлять открытым окном. Для Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` устанавливает навык агента в `~/.agents/skills`.
 
 ## 17. Файлы и папки
 

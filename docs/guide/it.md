@@ -351,7 +351,7 @@ omastudio --cli help                                # tutti i comandi
 
 **Socket di controllo.** `omastudio ipc <metodo> [argomenti]` comunica con la finestra aperta, per esempio `openPhoto`, `openFolder`, `applyRecipe`, `applyPreset`, `setExposure`, `setWarmth`, `setMode essentials|pro`, `setRightTab`, `showSection`, `setView peaking|compare|softProof|split on|off`, `setZoom`, `showExport`, `showCloud`, `getStatus` e `screenshot <file.png>`. Il socket risponde solo allo stesso utente.
 
-**MCP.** `omastudio mcp` è un server Model Context Protocol: gli agenti IA possono esaminare, elaborare, selezionare ed esportare foto, leggere le ricette Fujifilm e controllare la finestra aperta. Per Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` installa la skill dell'agente in `~/.claude/skills`.
+**MCP.** `omastudio mcp` è un server Model Context Protocol: gli agenti IA possono esaminare, elaborare, selezionare ed esportare foto, leggere le ricette Fujifilm e controllare la finestra aperta. Per Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` installa la skill dell'agente in `~/.agents/skills`.
 
 ## 17. File e cartelle
 

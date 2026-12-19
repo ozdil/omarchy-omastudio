@@ -57,16 +57,20 @@ def check_cxx_lockstep() -> list[str]:
     cxx_gen_vers = lock_versions("cxx-gen")
     if len(cxx_vers) != 1 or len(cxx_gen_vers) != 1:
         return [
-            f"Cargo.lock: expected exactly 1 cxx and 1 cxx-gen entry, "
-            f"found cxx={cxx_vers} and cxx-gen={cxx_gen_vers}"
+            (
+                f"Cargo.lock: expected exactly 1 cxx and 1 cxx-gen entry, "
+                f"found cxx={cxx_vers} and cxx-gen={cxx_gen_vers}"
+            )
         ]
     cxx_ver, cxx_gen_ver = cxx_vers[0], cxx_gen_vers[0]
     cxx_parts = cxx_ver.split("-")[0].split("+")[0].split(".")
     cxx_gen_parts = cxx_gen_ver.split("-")[0].split("+")[0].split(".")
     if len(cxx_parts) < 3 or len(cxx_gen_parts) < 3 or cxx_parts[2] != cxx_gen_parts[2]:
         return [
-            f"Cargo.lock: cxx {cxx_ver} and cxx-gen {cxx_gen_ver} patch versions diverge "
-            f"(update both together with `cargo update -p cxx -p cxx-gen`)"
+            (
+                f"Cargo.lock: cxx {cxx_ver} and cxx-gen {cxx_gen_ver} patch versions diverge "
+                f"(update both together with `cargo update -p cxx -p cxx-gen`)"
+            )
         ]
     return []
 
@@ -151,6 +155,20 @@ def main() -> int:
 
     errors.extend(check_site_versions(ROOT, version, major_minor))
     errors.extend(check_cxx_lockstep())
+
+    for readme_name in ("README.md", "README.tr.md"):
+        readme_text = (ROOT / readme_name).read_text(encoding="utf-8")
+        for m_ver in re.findall(r"""\bVER=(?:["'])?([^\s;'"<>]+)(?:["'])?""", readme_text):
+            if m_ver != version:
+                errors.append(f"{readme_name}: VER={m_ver} (Cargo.toml says {version})")
+
+    aur_pkgbuild = ROOT / "packaging" / "aur" / "omastudio-bin" / "PKGBUILD"
+    if aur_pkgbuild.is_file():
+        m_aur = re.search(r"^pkgver=(\S+)$", aur_pkgbuild.read_text(encoding="utf-8"), re.MULTILINE)
+        if not m_aur:
+            errors.append("packaging/aur/omastudio-bin/PKGBUILD: no pkgver")
+        elif m_aur.group(1) != version:
+            errors.append(f"packaging/aur/omastudio-bin/PKGBUILD: pkgver={m_aur.group(1)} (Cargo.toml says {version})")
 
     if len(sys.argv) > 1:
         tag = sys.argv[1].removeprefix("refs/tags/")

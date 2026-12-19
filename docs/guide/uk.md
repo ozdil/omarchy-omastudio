@@ -351,7 +351,7 @@ omastudio --cli help                                # усі команди
 
 **Керувальний сокет.** `omastudio ipc <метод> [аргументи]` звертається до відкритого вікна, наприклад `openPhoto`, `openFolder`, `applyRecipe`, `applyPreset`, `setExposure`, `setWarmth`, `setMode essentials|pro`, `setRightTab`, `showSection`, `setView peaking|compare|softProof|split on|off`, `setZoom`, `showExport`, `showCloud`, `getStatus` і `screenshot <файл.png>`. Сокет відповідає лише тому самому користувачеві.
 
-**MCP.** `omastudio mcp` — сервер Model Context Protocol: агенти ШІ можуть аналізувати, обробляти, відбирати й експортувати фотографії, читати рецепти Fujifilm і керувати відкритим вікном. Для Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` встановлює навичку агента до `~/.claude/skills`.
+**MCP.** `omastudio mcp` — сервер Model Context Protocol: агенти ШІ можуть аналізувати, обробляти, відбирати й експортувати фотографії, читати рецепти Fujifilm і керувати відкритим вікном. Для Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` встановлює навичку агента до `~/.agents/skills`.
 
 ## 17. Файли й теки
 

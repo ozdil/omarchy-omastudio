@@ -36,11 +36,12 @@ jobs:
       ARCH: ${{ matrix.arch }}
     steps:
       - name: Install build dependencies
-        run: >
-          pacman -Syyu --noconfirm --needed
-          base-devel clang git lcms2 libraw mold pkgconf sqlite
-          qt6-base qt6-declarative qt6-shadertools qt6-tools python rustup
-          vulkan-headers
+        run: |
+          pacman -Syy --noconfirm --needed archlinux-keyring archlinuxarm-keyring || pacman -Sy --noconfirm --needed archlinux-keyring
+          pacman -Syyu --noconfirm --needed \
+            base-devel clang git lcms2 libraw mold pkgconf sqlite \
+            qt6-base qt6-declarative qt6-shadertools qt6-tools python rustup \
+            vulkan-headers
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -55,6 +56,10 @@ jobs:
           else
             python3 tools/release/check-version.py
           fi
+      - name: Check translations
+        run: python3 tools/i18n/check.py
+      - name: Run release test suite
+        run: cargo test --release --locked --workspace
       - name: Build and package
         run: |
           cargo build --release --locked --workspace
@@ -136,6 +141,8 @@ jobs:
     uses: ./.github/workflows/pacman-repo.yml
     with:
       tag: ${{ github.ref_name }}
+    secrets:
+      PACMAN_GPG_PRIVATE_KEY: ${{ secrets.PACMAN_GPG_PRIVATE_KEY }}
 
   publish-aur:
     name: Publish AUR (omastudio-bin)
@@ -181,7 +188,7 @@ jobs:
           printf '%s\n' 'aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN' > "$ssh_dir/known_hosts"
           chmod 600 "$ssh_dir/known_hosts"
 
-          export GIT_SSH_COMMAND="ssh -i $ssh_dir/id_aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$ssh_dir/known_hosts -o BatchMode=yes"
+          export GIT_SSH_COMMAND="ssh -i \"$ssh_dir/id_aur\" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=\"$ssh_dir/known_hosts\" -o BatchMode=yes"
           git clone ssh://aur@aur.archlinux.org/omastudio-bin.git "$aur_dir"
 
           python3 tools/release/render-aur-bin.py \

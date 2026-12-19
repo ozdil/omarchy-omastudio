@@ -37,6 +37,13 @@ fi
 TRUSTED_PATH="${HOME}/.local/share/omarchy/agent-accounts/bin:/usr/bin:/bin:${HOME}/.local/bin:${HOME}/.local/share/omarchy/bin:${HOME}/.local/share/mise/shims:${HOME}/.cargo/bin"
 SAN_USER="${USER:-$(/usr/bin/env -i /usr/bin/id -un 2>/dev/null || echo "user")}"
 SAN_XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(/usr/bin/env -i /usr/bin/id -u 2>/dev/null || echo 1000)}"
+[[ "${SAN_XDG_RUNTIME_DIR}" == /* ]] || SAN_XDG_RUNTIME_DIR="/run/user/$(/usr/bin/env -i /usr/bin/id -u 2>/dev/null || echo 1000)"
+SAN_XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}"
+[[ "${SAN_XDG_CONFIG_HOME}" == /* ]] || SAN_XDG_CONFIG_HOME="${HOME}/.config"
+SAN_XDG_CACHE_HOME="${XDG_CACHE_HOME:-${HOME}/.cache}"
+[[ "${SAN_XDG_CACHE_HOME}" == /* ]] || SAN_XDG_CACHE_HOME="${HOME}/.cache"
+SAN_XDG_STATE_HOME="${XDG_STATE_HOME:-${HOME}/.local/state}"
+[[ "${SAN_XDG_STATE_HOME}" == /* ]] || SAN_XDG_STATE_HOME="${HOME}/.local/state"
 SAN_ENV=(
     "PATH=${TRUSTED_PATH}"
     "HOME=${HOME}"
@@ -47,9 +54,9 @@ SAN_ENV=(
     "WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-}"
     "XDG_RUNTIME_DIR=${SAN_XDG_RUNTIME_DIR}"
     "XDG_DATA_DIRS=${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-    "XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-${HOME}/.config}"
-    "XDG_CACHE_HOME=${XDG_CACHE_HOME:-${HOME}/.cache}"
-    "XDG_STATE_HOME=${XDG_STATE_HOME:-${HOME}/.local/state}"
+    "XDG_CONFIG_HOME=${SAN_XDG_CONFIG_HOME}"
+    "XDG_CACHE_HOME=${SAN_XDG_CACHE_HOME}"
+    "XDG_STATE_HOME=${SAN_XDG_STATE_HOME}"
 )
 for var in XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_DATA_HOME DBUS_SESSION_BUS_ADDRESS HYPRLAND_INSTANCE_SIGNATURE \
            XCURSOR_THEME XCURSOR_SIZE HYPRCURSOR_THEME HYPRCURSOR_SIZE \
@@ -73,9 +80,17 @@ for var in XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_DATA_HOME DBUS_SESSION_BUS_A
            CLAUDE_CONFIG_DIR CODEX_HOME GROK_HOME \
            ANTHROPIC_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY GEMINI_API_KEY TYPESAFE_API_KEY; do
     if [[ -n "${!var:-}" ]]; then
+        if [[ "${var}" == "XDG_DATA_HOME" && "${!var}" != /* ]]; then
+            continue
+        fi
         SAN_ENV+=("${var}=${!var}")
     fi
 done
+SAN_OMARCHY_PATH="${OMARCHY_PATH:-}"
+if [[ -z "${SAN_OMARCHY_PATH}" && -d "${HOME}/.local/share/omarchy" ]]; then
+    SAN_OMARCHY_PATH="${HOME}/.local/share/omarchy"
+    SAN_ENV+=("OMARCHY_PATH=${SAN_OMARCHY_PATH}")
+fi
 for var in OMARCHY_AGENT_CLAUDE_HOME OMARCHY_AGENT_CODEX_HOME OMARCHY_AGENT_GROK_HOME; do
     if [[ -v "$var" ]]; then
         SAN_ENV+=("${var}=${!var}")
@@ -115,8 +130,13 @@ exec_sanitized() {
     fi
 }
 
-# Check standard install paths first (for standalone invocation without sibling `omastudio`)
+# Check standard install paths first (prefer local target/release inside a source checkout)
+LOCAL_BIN="${DIR}/target/release/omastudio-engine"
 for CANDIDATE in "${DIR}/omastudio-engine" "${HOME}/.local/bin/omastudio-engine" "/usr/bin/omastudio-engine"; do
+    if [[ "${CANDIDATE}" == "${HOME}/.local/bin/omastudio-engine" && -f "${DIR}/Cargo.toml" && -x "${LOCAL_BIN}" ]]; then
+        SAN_ENV+=("OMASTUDIO_ENGINE=${LOCAL_BIN}")
+        exec_sanitized "${LOCAL_BIN}" status
+    fi
     if [[ -x "${CANDIDATE}" ]]; then
         SAN_ENV+=("OMASTUDIO_ENGINE=${CANDIDATE}")
         exec_sanitized "${CANDIDATE}" status
@@ -134,10 +154,9 @@ elif [[ -x "${HOME}/.cargo/bin/cargo" ]]; then
 fi
 
 # Fallback to local build directory using trusted absolute tools
-LOCAL_BIN="${DIR}/target/release/omastudio-engine"
 if [[ ! -x "${LOCAL_BIN}" ]]; then
     if [[ -n "${CARGO_BIN}" && -f "${DIR}/Cargo.toml" ]]; then
-        (cd "${DIR}" && run_sanitized "${CARGO_BIN}" build --release --locked && run_sanitized /usr/bin/install -d -m 755 "${HOME}/.local/bin" && run_sanitized /usr/bin/install -m 755 "${LOCAL_BIN}" "${BIN}") >/dev/null 2>&1 || true
+        (cd "${DIR}" && run_sanitized "${CARGO_BIN}" build --release --locked --workspace && run_sanitized /usr/bin/install -d -m 755 "${HOME}/.local/bin" && run_sanitized /usr/bin/install -m 755 "${LOCAL_BIN}" "${BIN}") >/dev/null 2>&1 || true
     fi
 fi
 

@@ -351,7 +351,7 @@ omastudio --cli help                                # mọi lệnh
 
 **Socket điều khiển.** `omastudio ipc <phương thức> [đối số]` giao tiếp với cửa sổ đang mở, ví dụ `openPhoto`, `openFolder`, `applyRecipe`, `applyPreset`, `setExposure`, `setWarmth`, `setMode essentials|pro`, `setRightTab`, `showSection`, `setView peaking|compare|softProof|split on|off`, `setZoom`, `showExport`, `showCloud`, `getStatus` và `screenshot <tệp.png>`. Socket chỉ trả lời cùng một người dùng.
 
-**MCP.** `omastudio mcp` là một máy chủ Model Context Protocol, nhờ đó tác tử AI có thể kiểm tra, kết xuất, lọc chọn và xuất ảnh, đọc công thức Fujifilm và điều khiển cửa sổ đang mở. Với Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` cài kỹ năng cho tác tử vào `~/.claude/skills`.
+**MCP.** `omastudio mcp` là một máy chủ Model Context Protocol, nhờ đó tác tử AI có thể kiểm tra, kết xuất, lọc chọn và xuất ảnh, đọc công thức Fujifilm và điều khiển cửa sổ đang mở. Với Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` cài kỹ năng cho tác tử vào `~/.agents/skills`.
 
 ## 17. Tệp và thư mục
 

@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "OmarchyBrandIdentitySchema",
-  "description": "Omarchy ve OmaSend kurumsal marka kimligi, logo veri semasi ve coklu platform entegrasyon spesifikasyonu.",
+  "description": "Omarchy ve OmaStudio kurumsal marka kimligi, logo veri semasi ve coklu platform entegrasyon spesifikasyonu.",
   "type": "object",
   "required": [
     "brand",

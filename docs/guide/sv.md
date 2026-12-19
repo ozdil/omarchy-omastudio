@@ -351,7 +351,7 @@ omastudio --cli help                                # alla kommandon
 
 **Styrsocket.** `omastudio ipc <metod> [argument]` pratar med det öppna fönstret, till exempel `openPhoto`, `openFolder`, `applyRecipe`, `applyPreset`, `setExposure`, `setWarmth`, `setMode essentials|pro`, `setRightTab`, `showSection`, `setView peaking|compare|softProof|split on|off`, `setZoom`, `showExport`, `showCloud`, `getStatus` och `screenshot <fil.png>`. Socketen svarar bara samma användare.
 
-**MCP.** `omastudio mcp` är en Model Context Protocol-server, så att AI-agenter kan granska, rendera, gallra och exportera foton, läsa Fujifilm-recept och styra det öppna fönstret. För Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` installerar agentens färdighet i `~/.claude/skills`.
+**MCP.** `omastudio mcp` är en Model Context Protocol-server, så att AI-agenter kan granska, rendera, gallra och exportera foton, läsa Fujifilm-recept och styra det öppna fönstret. För Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` installerar agentens färdighet i `~/.agents/skills`.
 
 ## 17. Filer och mappar
 

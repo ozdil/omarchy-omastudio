@@ -113,6 +113,13 @@ def main():
     ap.add_argument("--dump")
     a = ap.parse_args()
 
+    max_capture_bytes = 256 * 1024 * 1024
+    st = os.lstat(a.capture)
+    if not os.path.isfile(a.capture) or os.path.islink(a.capture):
+        sys.exit(f"Refusing non-regular or symlink capture file: {a.capture}")
+    if st.st_size > max_capture_bytes:
+        sys.exit(f"Capture file exceeds 256 MiB limit: {st.st_size} bytes")
+
     notes = []
     if a.markers and os.path.exists(a.markers):
         with open(a.markers, encoding="utf-8") as f:

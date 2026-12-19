@@ -61,6 +61,9 @@ A recipe is a JSON object; omitted fields keep their defaults. The current one i
 | `film_simulation` | for example `fuji_classic_chrome`, `fuji_acros_red`, `none` | `none` |
 | `grain_amount`, `color_chrome`, `color_chrome_blue` | 0 to 100 | 0 |
 | `sharpness`, `denoise_lum`, `denoise_col` | 0 to 100 | |
+| `highlight_reconstruct`, `filmic_agx` | boolean | `false` |
+| `rotate_angle` | -45 to +45 degrees (plus 90° steps) | 0 |
+| `flip_h`, `flip_v` | boolean | `false` |
 | `crop_x`, `crop_y`, `crop_w`, `crop_h` | 0 to 1 | whole frame |
 
 To change one value in the window, read the recipe with `window_status`, change the
@@ -72,6 +75,7 @@ field and send it with `apply_recipe`, or use `adjust` for exposure and white ba
 `tiff_compression` (deflate, lzw, none), `scale_percent`, `max_dimension`,
 `icc_profile` (sRGB, DisplayP3, AdobeRGB1998, ProPhotoRGB, Rec2020, ACEScg),
 `rendering_intent` (perceptual, relative_colorimetric, saturation, absolute_colorimetric),
+`hdr_mode` (sdr, pq, hlg, gainmap), `hdr_headroom` (1.0-4.0 EV for gainmap),
 `output_dir` (default `~/Pictures/OmaStudio_Exports`), `name_tag`, `watermark`,
 `artist_copyright`, `strip_gps`, `preserve_exif`.
 

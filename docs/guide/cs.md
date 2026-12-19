@@ -351,7 +351,7 @@ omastudio --cli help                                # všechny příkazy
 
 **Řídicí soket.** `omastudio ipc <metoda> [argumenty]` komunikuje s otevřeným oknem, například `openPhoto`, `openFolder`, `applyRecipe`, `applyPreset`, `setExposure`, `setWarmth`, `setMode essentials|pro`, `setRightTab`, `showSection`, `setView peaking|compare|softProof|split on|off`, `setZoom`, `showExport`, `showCloud`, `getStatus` a `screenshot <soubor.png>`. Soket odpovídá jen témuž uživateli.
 
-**MCP.** `omastudio mcp` je server Model Context Protocol: agenti AI mohou fotografie zkoumat, vykreslovat, třídit a exportovat, číst recepty Fujifilm a ovládat otevřené okno. Pro Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` nainstaluje dovednost agenta do `~/.claude/skills`.
+**MCP.** `omastudio mcp` je server Model Context Protocol: agenti AI mohou fotografie zkoumat, vykreslovat, třídit a exportovat, číst recepty Fujifilm a ovládat otevřené okno. Pro Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` nainstaluje dovednost agenta do `~/.agents/skills`.
 
 ## 17. Soubory a složky
 

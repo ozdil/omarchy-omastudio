@@ -351,7 +351,7 @@ omastudio --cli help                                # toate comenzile
 
 **Socketul de control.** `omastudio ipc <metodă> [argumente]` comunică cu fereastra deschisă, de exemplu `openPhoto`, `openFolder`, `applyRecipe`, `applyPreset`, `setExposure`, `setWarmth`, `setMode essentials|pro`, `setRightTab`, `showSection`, `setView peaking|compare|softProof|split on|off`, `setZoom`, `showExport`, `showCloud`, `getStatus` și `screenshot <fișier.png>`. Socketul răspunde doar aceluiași utilizator.
 
-**MCP.** `omastudio mcp` este un server Model Context Protocol, astfel încât agenții IA pot inspecta, randa, selecta și exporta fotografii, pot citi rețete Fujifilm și pot controla fereastra deschisă. Pentru Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` instalează abilitatea agentului în `~/.claude/skills`.
+**MCP.** `omastudio mcp` este un server Model Context Protocol, astfel încât agenții IA pot inspecta, randa, selecta și exporta fotografii, pot citi rețete Fujifilm și pot controla fereastra deschisă. Pentru Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` instalează abilitatea agentului în `~/.agents/skills`.
 
 ## 17. Fișiere și dosare
 

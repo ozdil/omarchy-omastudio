@@ -40,6 +40,9 @@ jobs:
           cp assets/icon.svg _site/icon.svg
           touch _site/.nojekyll
           test -z "$(find _site -type l)"
+          for req in index.html styles.css app.js theme-init.js icon.svg images/main-essentials.webp images/main-tr.webp; do
+            test -s "_site/$req"
+          done
           ls -lh _site
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

@@ -31,9 +31,15 @@ fi
 TRUSTED_PATH="${HOME}/.local/share/omarchy/agent-accounts/bin:/usr/bin:/bin:${HOME}/.local/bin:${HOME}/.local/share/omarchy/bin:${HOME}/.local/share/mise/shims:${HOME}/.cargo/bin"
 SAN_USER="${USER:-$(/usr/bin/env -i /usr/bin/id -un 2>/dev/null || echo "user")}"
 SAN_XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(/usr/bin/env -i /usr/bin/id -u 2>/dev/null || echo 1000)}"
+[[ "${SAN_XDG_RUNTIME_DIR}" == /* ]] || SAN_XDG_RUNTIME_DIR="/run/user/$(/usr/bin/env -i /usr/bin/id -u 2>/dev/null || echo 1000)"
 SAN_XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}"
+[[ "${SAN_XDG_CONFIG_HOME}" == /* ]] || SAN_XDG_CONFIG_HOME="${HOME}/.config"
 SAN_XDG_CACHE_HOME="${XDG_CACHE_HOME:-${HOME}/.cache}"
+[[ "${SAN_XDG_CACHE_HOME}" == /* ]] || SAN_XDG_CACHE_HOME="${HOME}/.cache"
 SAN_XDG_STATE_HOME="${XDG_STATE_HOME:-${HOME}/.local/state}"
+[[ "${SAN_XDG_STATE_HOME}" == /* ]] || SAN_XDG_STATE_HOME="${HOME}/.local/state"
+SAN_XDG_DATA_HOME="${XDG_DATA_HOME:-}"
+[[ -z "${SAN_XDG_DATA_HOME}" || "${SAN_XDG_DATA_HOME}" == /* ]] || SAN_XDG_DATA_HOME=""
 SAN_ENV=(
     "PATH=${TRUSTED_PATH}"
     "HOME=${HOME}"
@@ -70,6 +76,9 @@ for var in XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_DATA_HOME DBUS_SESSION_BUS_A
            CLAUDE_CONFIG_DIR CODEX_HOME GROK_HOME \
            ANTHROPIC_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY GEMINI_API_KEY TYPESAFE_API_KEY; do
     if [[ -n "${!var:-}" ]]; then
+        if [[ "${var}" == "XDG_DATA_HOME" && "${!var}" != /* ]]; then
+            continue
+        fi
         SAN_ENV+=("${var}=${!var}")
     fi
 done
@@ -156,7 +165,9 @@ cleanup_plugin_staging() {
 DIR="$(cd -- "$(run_sanitized /usr/bin/dirname -- "$(run_sanitized /usr/bin/realpath -- "${BASH_SOURCE[0]}")")" && run_sanitized /usr/bin/pwd)"
 BIN="${DIR}/omastudio-engine"
 if [[ ! -x "${BIN}" ]]; then
-    if [[ -x "${HOME}/.local/bin/omastudio-engine" ]]; then
+    if [[ -f "${DIR}/Cargo.toml" && -x "${DIR}/target/release/omastudio-engine" ]]; then
+        BIN="${DIR}/target/release/omastudio-engine"
+    elif [[ -x "${HOME}/.local/bin/omastudio-engine" ]]; then
         BIN="${HOME}/.local/bin/omastudio-engine"
     elif [[ -x /usr/bin/omastudio-engine ]]; then
         BIN="/usr/bin/omastudio-engine"
@@ -179,13 +190,16 @@ if [[ ! -x "${BIN}" ]]; then
         run_sanitized /usr/bin/install -d -m 755 "${HOME}/.local/bin"
         run_sanitized /usr/bin/install -m 755 "${DIR}/target/release/omastudio-engine" "${BIN}"
     elif [[ -n "${CARGO_BIN}" && -f "${DIR}/Cargo.toml" ]]; then
-        echo "Building omastudio-engine from source..."
-        (cd "${DIR}" && run_sanitized "${CARGO_BIN}" build --release --locked && run_sanitized /usr/bin/install -d -m 755 "${HOME}/.local/bin" && run_sanitized /usr/bin/install -m 755 "${DIR}/target/release/omastudio-engine" "${BIN}") || true
+        echo "Building omastudio-engine from source..." >&2
+        (cd "${DIR}" && run_sanitized "${CARGO_BIN}" build --release --locked --workspace && run_sanitized /usr/bin/install -d -m 755 "${HOME}/.local/bin" && run_sanitized /usr/bin/install -m 755 "${DIR}/target/release/omastudio-engine" "${BIN}") >&2 || true
     fi
 fi
 
-# Locate the application next to this script, in ~/.local/bin or in /usr/bin
+# Locate the application next to this script, in local target/release, ~/.local/bin or /usr/bin
 APP="${DIR}/omastudio-app"
+if [[ ! -x "${APP}" && -f "${DIR}/Cargo.toml" && -x "${DIR}/target/release/omastudio-app" ]]; then
+    APP="${DIR}/target/release/omastudio-app"
+fi
 if [[ ! -x "${APP}" ]]; then
     APP="${HOME}/.local/bin/omastudio-app"
 fi
@@ -556,10 +570,10 @@ case "${1:-}" in
                 echo "Refusing to overwrite non-regular file or symlink: ${ICONS_STATE_FILE}" >&2
                 return 1
             fi
-            run_sanitized /usr/bin/install -d -m 755 "${ICONS_STATE_DIR}"
+            run_sanitized /usr/bin/install -d -m 700 "${ICONS_STATE_DIR}"
             _tmp="$(run_sanitized /usr/bin/mktemp "${ICONS_STATE_DIR}/.omarchy-icons.state.$$.XXXXXX")"
             printf '%s' "${_content}" > "${_tmp}"
-            run_sanitized /usr/bin/chmod 644 "${_tmp}"
+            run_sanitized /usr/bin/chmod 600 "${_tmp}"
             run_sanitized /usr/bin/mv -T "${_tmp}" "${ICONS_STATE_FILE}"
         }
 
@@ -741,8 +755,20 @@ if [[ -d "${MANAGED_PLUGIN_DIR}" && ! -L "${MANAGED_PLUGIN_DIR}" \
     for _psrc in "${DIR}/omarchy-plugin" "${DIR}/../share/omastudio/omarchy-plugin" \
                  "${HOME}/.local/share/omastudio/omarchy-plugin" "/usr/share/omastudio/omarchy-plugin"; do
         if [[ -f "${_psrc}/manifest.json" && -f "${_psrc}/Panel.qml" ]]; then
+            _PLUGIN_DIFF=0
             if ! run_sanitized /usr/bin/cmp -s "${_psrc}/manifest.json" "${MANAGED_PLUGIN_DIR}/manifest.json" 2>/dev/null \
                || ! run_sanitized /usr/bin/cmp -s "${_psrc}/Panel.qml" "${MANAGED_PLUGIN_DIR}/Panel.qml" 2>/dev/null; then
+                _PLUGIN_DIFF=1
+            elif [[ -d "${_psrc}/i18n" ]]; then
+                for _pf in "${_psrc}/i18n"/*.json; do
+                    [[ -f "${_pf}" && ! -L "${_pf}" ]] || continue
+                    if ! run_sanitized /usr/bin/cmp -s "${_pf}" "${MANAGED_PLUGIN_DIR}/i18n/${_pf##*/}" 2>/dev/null; then
+                        _PLUGIN_DIFF=1
+                        break
+                    fi
+                done
+            fi
+            if [[ "${_PLUGIN_DIFF}" == "1" ]]; then
                 run_sanitized "${DIR}/omastudio" omarchy-plugin install >/dev/null 2>&1 || true
             fi
             break

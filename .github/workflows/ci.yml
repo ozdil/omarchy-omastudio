@@ -24,11 +24,12 @@ jobs:
     container: archlinux:base-devel@sha256:25f10772416c8021a1a6bbdc2598c76b71645cc405335b52c02d13bdf37059a3
     steps:
       - name: Install build, Qt, and Mesa lavapipe dependencies
-        run: >
-          pacman -Syu --noconfirm --needed
-          base-devel clang git lcms2 libraw mold pkgconf sqlite
-          qt6-base qt6-declarative qt6-shadertools qt6-tools python rustup
-          vulkan-headers vulkan-icd-loader vulkan-swrast
+        run: |
+          pacman -Sy --noconfirm --needed archlinux-keyring
+          pacman -Syu --noconfirm --needed \
+            base-devel clang git lcms2 libraw mold pkgconf sqlite \
+            qt6-base qt6-declarative qt6-shadertools qt6-tools python rustup \
+            vulkan-headers vulkan-icd-loader vulkan-swrast
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -38,6 +39,13 @@ jobs:
         run: cargo build --locked --workspace --all-targets
       - name: Run CPU tests
         run: cargo test --locked --workspace
+      - name: Run C++ RHI logic unit tests
+        run: |
+          g++ -std=c++20 -O2 -Iapp/cpp $(pkg-config --cflags Qt6Core Qt6Gui) \
+            tests/cpp/viewport_rhi_logic_test.cpp \
+            $(pkg-config --libs Qt6Core Qt6Gui) \
+            -o /tmp/viewport_rhi_logic_test
+          /tmp/viewport_rhi_logic_test
       - name: Verify platform status & NPU JSON (x86_64)
         run: |
           target/debug/omastudio-engine status | python3 -c '
@@ -81,6 +89,8 @@ jobs:
           OMASTUDIO_GPU=software VK_DRIVER_FILES="$LVP_ICD" target/debug/omastudio-engine gpu \
             | python3 -c 'import json,sys; d=json.load(sys.stdin); data=d.get("data") or {}; assert d.get("success") is True and data.get("enabled") is True and data.get("platform") == "x86_64" and isinstance(data.get("unified_memory"), bool) and data.get("vram_cap_mib") in (96, 160), d'
           VK_DRIVER_FILES="$LVP_ICD" cargo test --locked --workspace -- --nocapture gpu::
+      - name: Type-check cargo-fuzz targets
+        run: cargo check --manifest-path fuzz/Cargo.toml --bins
       - name: Check translations
         run: python3 tools/i18n/check.py
       - name: Check version consistency
@@ -96,11 +106,12 @@ jobs:
     container: archlinux:base-devel@sha256:25f10772416c8021a1a6bbdc2598c76b71645cc405335b52c02d13bdf37059a3
     steps:
       - name: Install lint, audit & build dependencies
-        run: >
-          pacman -Syu --noconfirm --needed
-          base-devel cargo-audit clang git lcms2 libraw mold pkgconf sqlite
-          qt6-base qt6-declarative qt6-shadertools qt6-tools shellcheck rustup
-          vulkan-headers
+        run: |
+          pacman -Sy --noconfirm --needed archlinux-keyring
+          pacman -Syu --noconfirm --needed \
+            base-devel cargo-audit clang git lcms2 libraw mold pkgconf sqlite \
+            qt6-base qt6-declarative qt6-shadertools qt6-tools shellcheck rustup \
+            vulkan-headers python python-yaml ruff mypy nodejs eslint
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -118,7 +129,15 @@ jobs:
           "$QMLLINT" --block-scope-var-declaration=info -I app/qml app/qml/*.qml
           "$QMLLINT" --ignore-settings --import=info --missing-type=info --unresolved-type=info --unqualified=info --missing-property=info omarchy-plugin/Panel.qml
       - name: ShellCheck
-        run: shellcheck -x omastudio omastudio-status omastudio-dashboard tools/fuji-usb/capture.sh tools/i18n/update.sh
+        run: |
+          shellcheck -x omastudio omastudio-status omastudio-dashboard tools/fuji-usb/capture.sh tools/i18n/update.sh
+          shellcheck -s bash -e SC2034,SC2154 PKGBUILD packaging/aur/omastudio-bin/PKGBUILD
+      - name: Verify udev camera rules
+        run: udevadm verify packaging/udev/70-omastudio-cameras.rules
+      - name: Run M4 & M5 audit verification suites
+        run: |
+          ruff check --no-cache tools/release/check-version.py tools/release/render-aur-bin.py
+          python3 -B -m unittest tests/audit/test_m4_app_qml.py tests/audit/test_m5_infra_site_ci.py
 
   build-aarch64:
     name: Build, Unit/Integration Tests & GPU Parity (aarch64)
@@ -130,11 +149,12 @@ jobs:
     container: lfdevs/archlinuxarm:base-devel@sha256:758b1987aaba2e34fd6f2451cfdc8008127e884d6f8adac38ebcf4b3623acfd2
     steps:
       - name: Install ARM64 build, Qt, and Mesa lavapipe dependencies
-        run: >
-          pacman -Syyu --noconfirm --needed
-          base-devel clang git lcms2 libraw mold pkgconf sqlite
-          qt6-base qt6-declarative qt6-shadertools qt6-tools python rustup
-          vulkan-headers vulkan-icd-loader vulkan-swrast
+        run: |
+          pacman -Syy --noconfirm --needed archlinux-keyring archlinuxarm-keyring || true
+          pacman -Syu --noconfirm --needed \
+            base-devel clang git lcms2 libraw mold pkgconf sqlite \
+            qt6-base qt6-declarative qt6-shadertools qt6-tools python rustup \
+            vulkan-headers vulkan-icd-loader vulkan-swrast
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

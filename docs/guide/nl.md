@@ -351,7 +351,7 @@ omastudio --cli help                                # alle opdrachten
 
 **Besturingssocket.** `omastudio ipc <methode> [argumenten]` praat met het geopende venster, bijvoorbeeld `openPhoto`, `openFolder`, `applyRecipe`, `applyPreset`, `setExposure`, `setWarmth`, `setMode essentials|pro`, `setRightTab`, `showSection`, `setView peaking|compare|softProof|split on|off`, `setZoom`, `showExport`, `showCloud`, `getStatus` en `screenshot <bestand.png>`. De socket antwoordt alleen aan dezelfde gebruiker.
 
-**MCP.** `omastudio mcp` is een Model Context Protocol-server, zodat AI-agents foto's kunnen inspecteren, berekenen, selecteren en exporteren, Fujifilm-recepten kunnen lezen en het geopende venster kunnen besturen. Voor Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` installeert de agent-skill in `~/.claude/skills`.
+**MCP.** `omastudio mcp` is een Model Context Protocol-server, zodat AI-agents foto's kunnen inspecteren, berekenen, selecteren en exporteren, Fujifilm-recepten kunnen lezen en het geopende venster kunnen besturen. Voor Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` installeert de agent-skill in `~/.agents/skills`.
 
 ## 17. Bestanden en mappen
 

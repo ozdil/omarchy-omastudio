@@ -78,7 +78,7 @@ Renkler, yazı tipi ve köşe yuvarlaklığı etkin Omarchy temasını canlı ol
 | :---: | :---: | :---: | :---: |
 | ![](../images/main-essentials.webp) | ![](../images/theme-catppuccin-latte.webp) | ![](../images/theme-gruvbox.webp) | ![](../images/theme-rose-pine.webp) |
 
-Arayüz 30 dilde kullanılabilir. Sistem dilini izler; üst çubuktaki dil menüsünden başka bir dil seçilebilir ve hemen uygulanır.
+Arayüz 50 dilde kullanılabilir. Sistem dilini izler; üst çubuktaki dil menüsünden başka bir dil seçilebilir ve hemen uygulanır.
 
 ## 3. Fotoğraf açma ve kitaplık
 
@@ -351,7 +351,7 @@ omastudio --cli help                                # tüm komutlar
 
 **Denetim soketi.** `omastudio ipc <yöntem> [bağımsız değişkenler]` açık pencereyle konuşur; örneğin `openPhoto`, `openFolder`, `applyRecipe`, `applyPreset`, `setExposure`, `setWarmth`, `setMode essentials|pro`, `setRightTab`, `showSection`, `setView peaking|compare|softProof|split on|off`, `setZoom`, `showExport`, `showCloud`, `getStatus` ve `screenshot <dosya.png>`. Soket yalnızca aynı kullanıcıya yanıt verir.
 
-**MCP.** `omastudio mcp` bir Model Context Protocol sunucusudur; YZ ajanları fotoğrafları inceleyebilir, işleyebilir, ayıklayabilir ve dışa aktarabilir, Fujifilm tariflerini okuyabilir ve açık pencereyi yönetebilir. Claude Code için: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` ajan becerisini `~/.claude/skills` klasörüne kurar.
+**MCP.** `omastudio mcp` bir Model Context Protocol sunucusudur; YZ ajanları fotoğrafları inceleyebilir, işleyebilir, ayıklayabilir ve dışa aktarabilir, Fujifilm tariflerini okuyabilir ve açık pencereyi yönetebilir. Claude Code için: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` ajan becerisini `~/.agents/skills` klasörüne kurar.
 
 ## 17. Dosyalar ve klasörler
 

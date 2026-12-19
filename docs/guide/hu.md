@@ -351,7 +351,7 @@ omastudio --cli help                                # minden parancs
 
 **Vezérlőfoglalat.** Az `omastudio ipc <metódus> [argumentumok]` a nyitott ablakkal kommunikál, például `openPhoto`, `openFolder`, `applyRecipe`, `applyPreset`, `setExposure`, `setWarmth`, `setMode essentials|pro`, `setRightTab`, `showSection`, `setView peaking|compare|softProof|split on|off`, `setZoom`, `showExport`, `showCloud`, `getStatus` és `screenshot <fájl.png>`. A foglalat csak ugyanannak a felhasználónak válaszol.
 
-**MCP.** Az `omastudio mcp` egy Model Context Protocol kiszolgáló, így az MI-ügynökök vizsgálhatnak, megjeleníthetnek, válogathatnak és exportálhatnak fotókat, olvashatják a Fujifilm recepteket és vezérelhetik a nyitott ablakot. Claude Code esetén: `claude mcp add omastudio -- omastudio mcp`. Az `omastudio skill` telepíti az ügynök-képességet a `~/.claude/skills` mappába.
+**MCP.** Az `omastudio mcp` egy Model Context Protocol kiszolgáló, így az MI-ügynökök vizsgálhatnak, megjeleníthetnek, válogathatnak és exportálhatnak fotókat, olvashatják a Fujifilm recepteket és vezérelhetik a nyitott ablakot. Claude Code esetén: `claude mcp add omastudio -- omastudio mcp`. Az `omastudio skill` telepíti az ügynök-képességet a `~/.agents/skills` mappába.
 
 ## 17. Fájlok és mappák
 
