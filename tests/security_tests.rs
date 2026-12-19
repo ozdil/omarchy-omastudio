@@ -8,9 +8,16 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::time::Duration;
 
+static TEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn unique_temp_dir(label: &str) -> PathBuf {
+    let seq = TEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    PathBuf::from(format!("/tmp/omastudio_sec_test_{label}_{}_{}", std::process::id(), seq))
+}
+
 #[test]
 fn test_security_atomic_write_and_mode_0600() {
-    let temp_dir = PathBuf::from("/tmp/omaraw_test_sec_dir");
+    let temp_dir = unique_temp_dir("sec_dir");
     let _ = fs::remove_dir_all(&temp_dir);
 
     ensure_secure_dir(&temp_dir).expect("Directory creation must succeed");
@@ -36,7 +43,7 @@ fn test_security_atomic_write_and_mode_0600() {
 
 #[test]
 fn test_security_reject_symlink() {
-    let temp_dir = PathBuf::from("/tmp/omaraw_test_symlink_dir");
+    let temp_dir = unique_temp_dir("symlink_dir");
     let _ = fs::remove_dir_all(&temp_dir);
     ensure_secure_dir(&temp_dir).expect("Dir creation");
 
@@ -68,7 +75,7 @@ fn test_subprocess_deadline_and_reap() {
 
 #[test]
 fn test_stream_to_file_byte_limit_enforcement() {
-    let temp_dir = PathBuf::from("/tmp/omaraw_test_stream_limit");
+    let temp_dir = unique_temp_dir("stream_limit");
     let _ = fs::remove_dir_all(&temp_dir);
     ensure_secure_dir(&temp_dir).expect("Dir creation");
 
@@ -101,7 +108,7 @@ fn test_stream_to_file_byte_limit_enforcement() {
 
 #[test]
 fn test_verify_secure_open_file() {
-    let temp_dir = PathBuf::from("/tmp/omaraw_test_open_file_sec");
+    let temp_dir = unique_temp_dir("open_file_sec");
     let _ = fs::remove_dir_all(&temp_dir);
     ensure_secure_dir(&temp_dir).expect("Dir creation");
 
@@ -123,6 +130,65 @@ fn test_verify_secure_open_file() {
     // Test size cap exceeded
     let cap_err = verify_secure_open_file(&valid_file, 10);
     assert!(cap_err.is_err(), "File exceeding byte limit must fail verification");
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_phase1_path_sanitization_and_config_readers_and_account_ids() {
+    let temp_dir = unique_temp_dir("phase1_hardening");
+    let _ = fs::remove_dir_all(&temp_dir);
+    ensure_secure_dir(&temp_dir).expect("Dir creation");
+
+    // 1. sanitize_path_env keeps private/owned dirs, drops relative/empty/world-writable dirs
+    let safe_dir = temp_dir.join("safe_bin");
+    fs::create_dir(&safe_dir).unwrap();
+    fs::set_permissions(&safe_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let world_dir = temp_dir.join("world_bin");
+    fs::create_dir(&world_dir).unwrap();
+    fs::set_permissions(&world_dir, fs::Permissions::from_mode(0o777)).unwrap();
+    let raw_path = format!(
+        ":rel/bin:{}:{}:{}",
+        world_dir.display(),
+        safe_dir.display(),
+        "/usr/bin"
+    );
+    let sanitized = sanitize_path_env(Some(std::ffi::OsStr::new(&raw_path)));
+    let kept: Vec<PathBuf> = std::env::split_paths(&sanitized).collect();
+    assert!(kept.contains(&safe_dir), "owned 0700 dir must be kept: {kept:?}");
+    assert!(!kept.contains(&world_dir), "world-writable dir must be stripped: {kept:?}");
+    assert!(kept.iter().all(|p| p.is_absolute()), "relative dirs must be stripped: {kept:?}");
+
+    // 2. read_private_config_file (0600 only) vs read_owned_config_file (0600/0644, rejects 0664/0666)
+    let f600 = temp_dir.join("secret.json");
+    fs::write(&f600, b"{}").unwrap();
+    fs::set_permissions(&f600, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(read_private_config_file(&f600, 64).unwrap(), b"{}");
+    assert_eq!(read_owned_config_file(&f600, 64).unwrap(), b"{}");
+
+    let f644 = temp_dir.join("choice.json");
+    fs::write(&f644, b"{}").unwrap();
+    fs::set_permissions(&f644, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(read_private_config_file(&f644, 64).is_err(), "0644 must fail private reader");
+    assert_eq!(read_owned_config_file(&f644, 64).unwrap(), b"{}", "0644 must pass owned reader");
+
+    let f664 = temp_dir.join("group_writable.json");
+    fs::write(&f664, b"{}").unwrap();
+    fs::set_permissions(&f664, fs::Permissions::from_mode(0o664)).unwrap();
+    assert!(read_owned_config_file(&f664, 64).is_err(), "group-writable config must fail");
+
+    // 3. Global subprocess env allowlist drops proxy/TLS overrides
+    for forbidden in ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"] {
+        assert!(!WHITELISTED_ENV_VARS.contains(&forbidden));
+    }
+
+    // 4. Cloud account ID validation
+    assert!(omastudio_engine::cloud::is_valid_account_id("google-drive-1"));
+    assert!(omastudio_engine::cloud::is_valid_account_id("github-2"));
+    assert!(!omastudio_engine::cloud::is_valid_account_id(""));
+    assert!(!omastudio_engine::cloud::is_valid_account_id("-evil"));
+    assert!(!omastudio_engine::cloud::is_valid_account_id("../etc"));
+    assert!(!omastudio_engine::cloud::is_valid_account_id("a/b"));
 
     let _ = fs::remove_dir_all(&temp_dir);
 }

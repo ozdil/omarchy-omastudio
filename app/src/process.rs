@@ -45,6 +45,7 @@ pub mod qobject {
         #[qproperty(bool, split_lines)]
         #[qproperty(bool, preview_channel)]
         #[qproperty(i32, max_output_bytes)]
+        #[qproperty(i32, timeout_ms)]
         type HostProcess = super::HostProcessRust;
 
         #[qsignal]
@@ -142,6 +143,7 @@ pub struct HostProcessRust {
     split_lines: bool,
     preview_channel: bool,
     max_output_bytes: i32,
+    timeout_ms: i32,
     /// Bumped on every start and stop, so callbacks of an older run are ignored.
     generation: u64,
     child: Arc<Mutex<Option<Child>>>,
@@ -169,7 +171,7 @@ impl HostProcessRust {
 
     fn detach_for_stop(&mut self) -> (Arc<Mutex<Option<Child>>>, u64, bool) {
         let prev = self.generation;
-        self.generation += 1;
+        self.generation = self.generation.wrapping_add(1);
         self.stdin = None;
         self.preview_sock = None;
         (self.child.clone(), prev, self.preview_channel)
@@ -181,7 +183,7 @@ impl HostProcessRust {
         stdin: Option<StdinWriter>,
         preview_sock: Option<PreviewSocketGuard>,
     ) -> u64 {
-        self.generation += 1;
+        self.generation = self.generation.wrapping_add(1);
         self.stdin = stdin;
         // A new slot per run: a reader thread of an earlier run keeps its own
         self.child = Arc::new(Mutex::new(Some(child)));
@@ -203,6 +205,7 @@ impl Default for HostProcessRust {
             split_lines: false,
             preview_channel: false,
             max_output_bytes: DEFAULT_MAX_OUTPUT,
+            timeout_ms: 0,
             generation: 0,
             child: Arc::new(Mutex::new(None)),
             stdin: None,
@@ -419,6 +422,57 @@ impl qobject::HostProcess {
         };
         let mut cmd = Command::new(program);
         cmd.process_group(0);
+        cmd.env_clear();
+        const DESKTOP_ENV_ALLOWLIST: &[&str] = &[
+            "PATH",
+            "HOME",
+            "USER",
+            "LOGNAME",
+            "SHELL",
+            "LANG",
+            "LC_ALL",
+            "LC_MESSAGES",
+            "LC_CTYPE",
+            "TERM",
+            "COLORTERM",
+            "XDG_RUNTIME_DIR",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_STATE_HOME",
+            "XDG_CURRENT_DESKTOP",
+            "XDG_SESSION_TYPE",
+            "XDG_DATA_DIRS",
+            "WAYLAND_DISPLAY",
+            "DISPLAY",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "VK_DRIVER_FILES",
+            "VK_ICD_FILENAMES",
+            "MESA_VK_DEVICE_SELECT",
+            "MESA_LOADER_DRIVER_OVERRIDE",
+            "LIBGL_DRIVERS_PATH",
+            "DRI_PRIME",
+            "OMASTUDIO_GPU",
+            "OMASTUDIO_GPU_STAGES",
+            "OMASTUDIO_NPU",
+            "OMASTUDIO_PREVIEW_MEMFD",
+            "OMASTUDIO_OPEN_PATH",
+            "ORT_DYLIB_PATH",
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "OPENROUTER_API_KEY",
+            "GEMINI_API_KEY",
+            "TYPESAFE_API_KEY",
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+            "OMARCHY_AGENT_CLAUDE_HOME",
+            "OMARCHY_AGENT_CODEX_HOME",
+        ];
+        for &var in DESKTOP_ENV_ALLOWLIST {
+            if let Some(val) = std::env::var_os(var) {
+                cmd.env(var, val);
+            }
+        }
         cmd.args(rest).stdout(Stdio::piped()).stderr(Stdio::piped());
         cmd.stdin(if self.stdin_enabled { Stdio::piped() } else { Stdio::null() });
 
@@ -461,10 +515,14 @@ impl qobject::HostProcess {
                 return;
             }
         };
-        let stdout = child.stdout.take().expect("piped stdout");
-        let stderr = child.stderr.take().expect("piped stderr");
+        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+            reap_process_group(&mut child, Duration::ZERO);
+            self.as_mut().finished(-1, QString::from("failed to capture child stdout/stderr"));
+            return;
+        };
         let split = self.split_lines;
         let limit = self.max_output_bytes.max(0) as usize;
+        let timeout_ms = self.timeout_ms.max(0) as u64;
         let qt = self.qt_thread();
         let stdin = child.stdin.take().map(StdinWriter::spawn);
         let preview_sock = parent_preview_fd
@@ -501,6 +559,26 @@ impl qobject::HostProcess {
         let child = self.child.clone();
         self.as_mut().set_state(true);
         self.as_mut().started();
+
+        let done_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        if timeout_ms > 0 {
+            let child_wd = Arc::clone(&child);
+            let done_wd = Arc::clone(&done_flag);
+            let to_wd = Arc::clone(&timed_out);
+            std::thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+                while !done_wd.load(std::sync::atomic::Ordering::Acquire) {
+                    let rem = deadline.saturating_duration_since(Instant::now());
+                    if rem.is_zero() {
+                        to_wd.store(true, std::sync::atomic::Ordering::Release);
+                        terminate(&child_wd, Duration::ZERO);
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50).min(rem));
+                }
+            });
+        }
 
         let qt_err = qt.clone();
         let stderr_thread = std::thread::spawn(move || {
@@ -543,12 +621,18 @@ impl qobject::HostProcess {
                 terminate(&child, Duration::ZERO);
                 output.clear();
             }
+            done_flag.store(true, std::sync::atomic::Ordering::Release);
             let status = child.lock().ok().and_then(|mut g| g.take()).and_then(|mut c| c.wait().ok());
             let _ = stderr_thread.join();
-            let code = match status {
-                _ if overflow => -2,
-                Some(s) => s.code().unwrap_or(-1),
-                None => -1,
+            let code = if overflow {
+                -2
+            } else if timed_out.load(std::sync::atomic::Ordering::Acquire) {
+                -1
+            } else {
+                match status {
+                    Some(s) => s.code().unwrap_or(-1),
+                    None => -1,
+                }
             };
             deliver_event(&qt, generation, Event::Finished(code, String::from_utf8_lossy(&output).into_owned()));
         });

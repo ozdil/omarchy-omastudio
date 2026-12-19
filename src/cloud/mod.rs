@@ -157,10 +157,21 @@ pub fn connect(provider_id: &str, client: &OAuthClient, progress: &mut dyn FnMut
     Ok(account)
 }
 
+/// Returns true when `id` is a safe single-segment cloud account identifier.
+pub fn is_valid_account_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && !id.starts_with('-')
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 /// Forgets an account: removes its keys from OmaStudio's rclone config and its
 /// downloaded photos from the cache. Nothing in the account itself is touched; a
 /// GitHub sign-in belongs to the GitHub CLI and stays.
 pub fn disconnect(account_id: &str) -> Result<(), String> {
+    if !is_valid_account_id(account_id) {
+        return Err(format!("Invalid account id: {account_id}"));
+    }
     let mut accounts = load_accounts()?;
     let account = find(&accounts, account_id)?.clone();
     if let Some(Backend::Rclone(..)) = provider(&account.provider).map(|p| p.backend) {
@@ -173,7 +184,7 @@ pub fn disconnect(account_id: &str) -> Result<(), String> {
     accounts.retain(|a| a.id != account.id);
     save_accounts(&accounts)?;
     let cache = cache_dir().join(&account.id);
-    if cache.starts_with(cache_dir()) && account.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+    if cache.starts_with(cache_dir()) && is_valid_account_id(&account.id) {
         let _ = std::fs::remove_dir_all(cache);
     }
     Ok(())
@@ -182,6 +193,9 @@ pub fn disconnect(account_id: &str) -> Result<(), String> {
 /// Folders and files at `path` ("" is the top of the account; on GitHub, the list of
 /// repositories). Folders come first.
 pub fn list(account_id: &str, path: &str) -> Result<Vec<Entry>, String> {
+    if !is_valid_account_id(account_id) {
+        return Err(format!("Invalid account id: {account_id}"));
+    }
     let account = account(account_id)?;
     let path = clean_path(path)?;
     let mut entries = match backend(&account)? {
@@ -195,6 +209,9 @@ pub fn list(account_id: &str, path: &str) -> Result<Vec<Entry>, String> {
 /// Downloads a photo into the cache (once; a cached copy of the same size is reused)
 /// and returns the local path.
 pub fn fetch(account_id: &str, path: &str) -> Result<PathBuf, String> {
+    if !is_valid_account_id(account_id) {
+        return Err(format!("Invalid account id: {account_id}"));
+    }
     let account = account(account_id)?;
     let path = clean_path(path)?;
     if path.is_empty() {
@@ -211,8 +228,12 @@ pub fn fetch(account_id: &str, path: &str) -> Result<PathBuf, String> {
 }
 
 /// Uploads a local file into `dir` of the account (default: the OmaStudio folder) and
-/// returns the path it got there.
-pub fn upload(account_id: &str, file: &Path, dir: Option<&str>) -> Result<String, String> {
+/// returns the path it got there. For GitHub, target repositories must be private unless
+/// `allow_public` is explicitly set.
+pub fn upload(account_id: &str, file: &Path, dir: Option<&str>, allow_public: bool) -> Result<String, String> {
+    if !is_valid_account_id(account_id) {
+        return Err(format!("Invalid account id: {account_id}"));
+    }
     let account = account(account_id)?;
     security::verify_safe_file(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let size = std::fs::metadata(file).map_err(|e| e.to_string())?.len();
@@ -221,14 +242,16 @@ pub fn upload(account_id: &str, file: &Path, dir: Option<&str>) -> Result<String
     }
     let name = file.file_name().and_then(|n| n.to_str()).ok_or("Invalid file name")?;
     let backend = backend(&account)?;
-    let (dir, require_private_github) = match dir {
-        Some(d) => {
-            let cleaned = clean_path(d)?;
-            let is_default = backend == Backend::Github && github::is_default_repo_path(&account.user, &cleaned);
-            (cleaned, is_default)
+    let require_private_github = backend == Backend::Github && !allow_public;
+    let dir = match dir {
+        Some(d) => clean_path(d)?,
+        None if backend == Backend::Github => {
+            if account.user.trim().is_empty() {
+                return Err("GitHub account username is missing; reconnect the account or specify owner/repo".into());
+            }
+            format!("{}/{UPLOAD_FOLDER}", account.user.trim())
         }
-        None if backend == Backend::Github => (format!("{}/{UPLOAD_FOLDER}", account.user), true),
-        None => (UPLOAD_FOLDER.to_string(), false),
+        None => UPLOAD_FOLDER.to_string(),
     };
     let target = clean_path(&format!("{dir}/{name}"))?;
     match backend {
@@ -276,6 +299,9 @@ pub fn clean_path(path: &str) -> Result<String, String> {
 
 /// Where a downloaded photo is kept.
 pub fn cached_path(account_id: &str, path: &str) -> Result<PathBuf, String> {
+    if !is_valid_account_id(account_id) {
+        return Err(format!("Invalid account id: {account_id}"));
+    }
     let path = clean_path(path)?;
     let local = cache_dir().join(account_id).join(&path);
     if !local.starts_with(cache_dir()) || path.is_empty() {
@@ -298,16 +324,28 @@ fn accounts_path() -> PathBuf {
 
 pub fn load_accounts() -> Result<Vec<Account>, String> {
     let path = accounts_path();
-    if !path.exists() {
-        return Ok(Vec::new());
+    let bytes = match security::read_owned_config_file(&path, 1 << 20) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("Cannot read {}: {e}", path.display())),
+    };
+    let accounts: Vec<Account> =
+        serde_json::from_slice(&bytes).map_err(|e| format!("{} is damaged: {e}", path.display()))?;
+    for a in &accounts {
+        if !is_valid_account_id(&a.id) {
+            return Err(format!("{} contains an invalid account id", path.display()));
+        }
     }
-    let bytes = security::read_secure_file(&path, 1 << 20).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
-    serde_json::from_slice(&bytes).map_err(|e| format!("{} is damaged: {e}", path.display()))
+    Ok(accounts)
 }
 
 fn save_accounts(accounts: &[Account]) -> Result<(), String> {
+    let path = accounts_path();
+    if let Some(parent) = path.parent() {
+        security::ensure_secure_dir(parent).map_err(|e| format!("Cannot secure {}: {e}", parent.display()))?;
+    }
     let json = serde_json::to_vec_pretty(accounts).map_err(|e| e.to_string())?;
-    security::atomic_write_secure(&accounts_path(), &json).map_err(|e| format!("Cannot save the account list: {e}"))
+    security::atomic_write_secure(&path, &json).map_err(|e| format!("Cannot save the account list: {e}"))
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -347,7 +385,7 @@ pub(crate) fn tool(program: &str) -> Command {
 
 fn session_command(program: &str) -> Command {
     let mut cmd = security::secure_command(program);
-    for var in ["DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY", "DISPLAY", "BROWSER", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE"] {
+    for var in ["DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE"] {
         if let Some(v) = std::env::var_os(var) {
             cmd.env(var, v);
         }
@@ -359,6 +397,13 @@ fn session_command(program: &str) -> Command {
 /// Runs a helper with a deadline. Returns (exit code, stdout, stderr).
 pub(crate) fn run(cmd: Command, timeout: Duration) -> Result<(i32, String, String), String> {
     let (code, out, err) = security::run_bounded_command(cmd, timeout).map_err(|e| e.to_string())?;
+    Ok((code, String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned()))
+}
+
+/// Runs a helper with a deadline and a caller-supplied stdout/stderr byte cap.
+pub(crate) fn run_with_cap(cmd: Command, timeout: Duration, max_bytes: usize) -> Result<(i32, String, String), String> {
+    let (code, out, err) =
+        security::run_bounded_command_with_cap(cmd, timeout, max_bytes).map_err(|e| e.to_string())?;
     Ok((code, String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned()))
 }
 
@@ -384,15 +429,25 @@ pub(crate) fn last_error(stderr: &str, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
+/// Returns true only for safe `https://` URLs or loopback `http://127.0.0.1:<port>/...`
+/// / `http://localhost:<port>/...` URLs without userinfo (`@`), backslashes, whitespace,
+/// or control characters.
+pub(crate) fn is_safe_auth_url(url: &str) -> bool {
+    crate::ai::provider::checked_endpoint(url).is_ok()
+        && (url.starts_with("https://")
+            || url.starts_with("http://127.0.0.1:")
+            || url.starts_with("http://localhost:"))
+}
+
 /// Opens a URL in the user's browser (detached; errors are ignored, the interface
 /// shows the URL as well).
 pub(crate) fn open_browser(url: &str) {
-    if !(url.starts_with("https://") || url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:")) {
+    if !is_safe_auth_url(url) {
         return;
     }
     // The browser must outlive the engine: no death signal for it
     let mut cmd = session_command("xdg-open");
-    cmd.arg(url).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.arg("--").arg(url).stdout(Stdio::null()).stderr(Stdio::null());
     if let Ok(mut child) = cmd.spawn() {
         std::thread::spawn(move || {
             let _ = child.wait();

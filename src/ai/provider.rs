@@ -72,10 +72,37 @@ fn choice_path() -> PathBuf {
 }
 
 pub fn load_choice() -> Choice {
-    security::read_secure_file(&choice_path(), 64 * 1024)
+    security::read_owned_config_file(&choice_path(), 64 * 1024)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
+}
+
+pub(crate) fn endpoint_host(url: &str) -> Option<String> {
+    let (_, after_scheme) = url.split_once("://")?;
+    let authority = after_scheme.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let (ipv6, _) = after_open.split_once(']')?;
+        return (!ipv6.is_empty()).then(|| format!("[{}]", ipv6.to_ascii_lowercase()));
+    }
+    let host = authority
+        .split_once(':')
+        .map(|(h, _)| h)
+        .unwrap_or(authority);
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+fn allows_provider_key(p: &Provider, endpoint: &str) -> bool {
+    if p.local {
+        return false;
+    }
+    matches!(
+        (endpoint_host(endpoint), endpoint_host(p.endpoint)),
+        (Some(ref actual), Some(ref canonical)) if actual == canonical
+    )
 }
 
 fn save_choice_at(path: &Path, choice: &Choice) -> Result<(), String> {
@@ -615,7 +642,10 @@ pub(crate) fn resolve_omarchy_local_with_choice_in(
             .ok_or_else(|| format!("Omarchy Local model '{req}' is not running"))?
     } else if let Some(saved) = saved_req {
         if let Some(pos) = ordered.iter().position(|m| m.id == saved) {
-            ordered.into_iter().nth(pos).unwrap()
+            ordered.into_iter().nth(pos).ok_or_else(|| {
+                "No running Omarchy Local text model found. Start one with omarchy-local-ai."
+                    .to_string()
+            })?
         } else {
             ordered.into_iter().next().ok_or_else(|| {
                 "No running Omarchy Local text model found. Start one with omarchy-local-ai."
@@ -648,7 +678,8 @@ pub(crate) fn resolve_omarchy_local_with_choice_in(
     }
 
     Ok(Target {
-        provider: find("omarchy-local").expect("omarchy-local provider registered"),
+        provider: find("omarchy-local")
+            .ok_or_else(|| "omarchy-local provider is not registered".to_string())?,
         model: chosen.recipe,
         endpoint,
         key,
@@ -674,13 +705,16 @@ fn build_curl_request(
     timeout: Duration,
 ) -> Result<(std::process::Command, String), String> {
     let url = checked_endpoint(url)?;
+    let is_https = url.starts_with("https://");
     let mut cmd = secure_command("curl");
     cmd.args([
         "-q",
         "-sS",
         "-g",
+        "--max-redirs",
+        "0",
         "--proto",
-        "=https,http",
+        if is_https { "=https" } else { "=http" },
         "--max-time",
         &timeout.as_secs().to_string(),
         "-w",
@@ -688,6 +722,9 @@ fn build_curl_request(
         "-K",
         "-",
     ]);
+    if !is_https {
+        cmd.args(["--noproxy", "127.0.0.1,localhost,::1"]);
+    }
     if let Some(body) = body {
         let mut data_arg = std::ffi::OsString::from("@");
         data_arg.push(body.as_os_str());
@@ -751,7 +788,7 @@ fn curl_with_status(
     curl_with_status_cmd(cmd, &config, url, timeout)
 }
 
-fn split_curl_status(out: &[u8]) -> (&[u8], Option<u16>) {
+pub(super) fn split_curl_status(out: &[u8]) -> (&[u8], Option<u16>) {
     if let Some(pos) = out.iter().rposition(|&b| b == b'\n') {
         let tail = std::str::from_utf8(&out[pos + 1..]).ok().map(str::trim);
         if let Some(code) = tail.and_then(|s| s.parse::<u16>().ok()) {
@@ -963,6 +1000,7 @@ where
         .filter(|s| !s.is_empty())
         .unwrap_or(p.endpoint)
         .to_string();
+    checked_endpoint(&endpoint)?;
     let key = if p.local {
         None
     } else {
@@ -984,7 +1022,7 @@ where
 pub fn resolve(provider: Option<&str>, model: Option<&str>) -> Result<Target, String> {
     let saved = load_choice();
     let dirs = OmarchyDirs::from_env();
-    resolve_with(
+    let target = resolve_with(
         provider,
         model,
         &saved,
@@ -998,7 +1036,14 @@ pub fn resolve(provider: Option<&str>, model: Option<&str>) -> Result<Target, St
         |explicit_model, saved_model, saved_endpoint| {
             resolve_omarchy_local_with_choice_in(&dirs, explicit_model, saved_model, saved_endpoint)
         },
-    )
+    )?;
+    if !target.provider.local && target.key.is_some() && !allows_provider_key(target.provider, &target.endpoint) {
+        return Err(format!(
+            "Refusing to send {} API key to non-canonical endpoint {}",
+            target.provider.name, target.endpoint
+        ));
+    }
+    Ok(target)
 }
 
 fn should_fallback_openai_schema(status: Option<u16>) -> bool {
@@ -1013,6 +1058,12 @@ fn downgrade_openai_response_format(body: &mut Value) {
 pub fn ask_json(target: &Target, system: &str, jpeg: &[u8], text: &str, schema: &Value) -> Result<Value, String> {
     if target.provider.wire == Wire::Agent {
         return super::agent::ask_json_for(&target.model, system, jpeg, text, schema);
+    }
+    if !target.provider.local && target.key.is_some() && !allows_provider_key(target.provider, &target.endpoint) {
+        return Err(format!(
+            "Refusing to send {} API key to non-canonical endpoint {}",
+            target.provider.name, target.endpoint
+        ));
     }
     let image = base64(jpeg);
     let (mut body, mut headers) = match target.provider.wire {
@@ -1848,8 +1899,32 @@ mod tests {
         );
         let dd_pos = args.iter().position(|a| a == "--").expect("-- terminator present");
         assert!(
-            args[..dd_pos].windows(2).any(|w| w == ["--proto", "=https,http"]),
-            "O-04: --proto =https,http must precede '--': {args:?}"
+            args[..dd_pos].windows(2).any(|w| w == ["--max-redirs", "0"]),
+            "O-04: --max-redirs 0 must precede '--': {args:?}"
+        );
+        assert!(
+            args[..dd_pos].windows(2).any(|w| w == ["--proto", "=http"]),
+            "O-04: --proto =http must precede '--' for loopback HTTP: {args:?}"
+        );
+        assert!(
+            args[..dd_pos].windows(2).any(|w| w == ["--noproxy", "127.0.0.1,localhost,::1"]),
+            "--noproxy must precede '--' for loopback HTTP: {args:?}"
+        );
+        let (https_cmd, _) = build_curl_request(
+            "https://api.openai.com/v1/chat/completions",
+            &headers,
+            None,
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        let https_args: Vec<String> = https_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let https_dd = https_args.iter().position(|a| a == "--").expect("-- terminator present");
+        assert!(
+            https_args[..https_dd].windows(2).any(|w| w == ["--proto", "=https"]),
+            "O-04: --proto =https must precede '--' for HTTPS: {https_args:?}"
         );
         assert!(
             args.iter().any(|a| a == "-g"),

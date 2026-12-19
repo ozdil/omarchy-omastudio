@@ -177,7 +177,11 @@ pub struct HostRust {
 
 impl Default for HostRust {
     fn default() -> Self {
-        let home = std::env::var("HOME").unwrap_or_default();
+        let home = std::env::var("HOME")
+            .ok()
+            .and_then(|s| normalize_abs_dir(&s))
+            .or_else(passwd_home_dir)
+            .unwrap_or_else(|| "/nonexistent".to_string());
         let xdg_state_dir = resolve_xdg_dir(
             std::env::var("XDG_STATE_HOME").ok().as_deref(),
             &home,
@@ -942,8 +946,43 @@ fn write_screenshot_atomic_with_root_specs(
     Ok(())
 }
 
+fn passwd_home_dir() -> Option<String> {
+    use std::ffi::CStr;
+    let uid = current_uid();
+    let mut buf = vec![0u8; 4096];
+    // SAFETY: passwd struct is plain old data initialized by getpwuid_r.
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    loop {
+        // SAFETY: pwd, buf, and result are valid writable pointers for getpwuid_r.
+        let rc = unsafe {
+            libc::getpwuid_r(
+                uid,
+                &mut pwd,
+                buf.as_mut_ptr().cast::<libc::c_char>(),
+                buf.len(),
+                &mut result,
+            )
+        };
+        if rc == 0 {
+            if result.is_null() || pwd.pw_dir.is_null() {
+                return None;
+            }
+            // SAFETY: getpwuid_r populated pw_dir as a NUL-terminated C string inside buf.
+            let s = unsafe { CStr::from_ptr(pwd.pw_dir) }.to_str().ok()?;
+            return normalize_abs_dir(s);
+        }
+        if rc == libc::ERANGE && buf.len() < 64 * 1024 {
+            buf.resize(buf.len() * 2, 0);
+            continue;
+        }
+        return None;
+    }
+}
+
 /// Reads a private regular file without following symlinks (`O_NOFOLLOW`) or blocking on
-/// FIFOs (`O_NONBLOCK`), verifies `S_IFREG` via `fstat`, and enforces a hard byte cap.
+/// FIFOs (`O_NONBLOCK`), verifies `S_IFREG`, UID ownership, non-group/world-writable mode
+/// (`(mode & 0o022) == 0`), and byte cap.
 pub(crate) fn read_private_file_bounded(path: &Path, max_bytes: u64) -> io::Result<String> {
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "parent traversal not permitted"));
@@ -956,6 +995,12 @@ pub(crate) fn read_private_file_bounded(path: &Path, max_bytes: u64) -> io::Resu
     if !meta.file_type().is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "target is not a regular file"));
     }
+    if meta.uid() != current_uid() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "target is not owned by current user"));
+    }
+    if (meta.mode() & 0o022) != 0 {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "target must not be group/world-writable"));
+    }
     let mut buf = Vec::new();
     file.take(max_bytes.saturating_add(1)).read_to_end(&mut buf)?;
     if buf.len() as u64 > max_bytes {
@@ -965,7 +1010,7 @@ pub(crate) fn read_private_file_bounded(path: &Path, max_bytes: u64) -> io::Resu
 }
 
 /// Atomically writes a private config file (`0700` dir, unique `O_CREAT|O_EXCL|O_NOFOLLOW` `0600` temp file,
-/// `sync_all()`, and `rename()`), refusing to write through symlinks.
+/// `sync_all()`, and `rename()`), refusing to write through symlinks or foreign-owned directories.
 pub(crate) fn write_private_file_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "parent traversal not permitted"));
@@ -975,10 +1020,14 @@ pub(crate) fn write_private_file_atomic(path: &Path, data: &[u8]) -> io::Result<
     }
     let dir = path.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing parent directory"))?;
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    if std::fs::symlink_metadata(dir)?.file_type().is_symlink() {
+    let dir_meta = std::fs::symlink_metadata(dir)?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "refusing to write inside a symlinked directory"));
     }
-    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    if dir_meta.uid() != current_uid() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "refusing to write inside a foreign-owned directory"));
+    }
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
 
     let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = dir.join(format!(".tmp.{}.{seq}.omastudio", std::process::id()));
@@ -988,6 +1037,7 @@ pub(crate) fn write_private_file_atomic(path: &Path, data: &[u8]) -> io::Result<
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(&tmp)?;
+    let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
     let write_res = file.write_all(data).and_then(|_| file.sync_all());
     drop(file);
     if let Err(e) = write_res {

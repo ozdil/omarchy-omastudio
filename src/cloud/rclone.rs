@@ -93,7 +93,7 @@ fn prepare_config() -> Result<(), String> {
     lookup.arg("lookup").args(KEY_ATTRS);
     let (code, out, _) = run(lookup, QUICK_TIMEOUT)?;
     let has_key = code == 0 && !out.trim().is_empty();
-    let mut existing = match security::read_secure_file(&path, 1 << 20) {
+    let mut existing = match security::read_private_config_file(&path, 1 << 20) {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("Cannot safely read {}: {e}", path.display())),
@@ -209,7 +209,7 @@ fn answer_for_client(option: &Value, client: &OAuthClient) -> Result<String, Str
 fn sign_in_url(line: &str) -> Option<String> {
     let start = line.find("http://127.0.0.1:")?;
     let url: String = line[start..].chars().take_while(|c| !c.is_whitespace()).collect();
-    url.contains("/auth").then_some(url)
+    (super::is_safe_auth_url(&url) && url.contains("/auth")).then_some(url)
 }
 
 /// Builds the `rclone config create` arguments. OAuth `client_secret` is never placed in argv;
@@ -370,14 +370,15 @@ impl Drop for PartialCleanupGuard {
     }
 }
 
+const MAX_LIST_BYTES: usize = 16 << 20;
+
 fn build_list_command(id: &str, path: &str) -> std::process::Command {
     let remote = format!("{id}:{path}");
     rclone_cmd(&["lsjson", "--no-mimetype", "--no-modtime"], &[OsStr::new(&remote)])
 }
 
-fn build_fetch_copy_command(remote: &str, partial: &Path) -> std::process::Command {
-    let safe_partial = safe_rclone_local_path(partial);
-    rclone_cmd(&["copyto"], &[OsStr::new(remote), safe_partial.as_os_str()])
+fn build_fetch_cat_command(remote: &str) -> std::process::Command {
+    rclone_cmd(&["cat"], &[OsStr::new(remote)])
 }
 
 fn build_upload_command(id: &str, file: &Path, target: &str) -> std::process::Command {
@@ -387,7 +388,7 @@ fn build_upload_command(id: &str, file: &Path, target: &str) -> std::process::Co
 }
 
 pub fn list(id: &str, path: &str) -> Result<Vec<Entry>, String> {
-    let (code, out, err) = run(build_list_command(id, path), LIST_TIMEOUT)?;
+    let (code, out, err) = super::run_with_cap(build_list_command(id, path), LIST_TIMEOUT, MAX_LIST_BYTES)?;
     if code != 0 {
         return Err(format!("Cannot list the folder: {}", last_error(&err, "rclone failed")));
     }
@@ -405,6 +406,8 @@ pub fn list(id: &str, path: &str) -> Result<Vec<Entry>, String> {
 }
 
 pub fn fetch(id: &str, path: &str, local: &Path) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt;
+
     let remote = format!("{id}:{path}");
     let (code, out, err) = run(
         rclone_cmd(&["lsjson", "--stat", "--no-mimetype"], &[OsStr::new(&remote)]),
@@ -424,7 +427,7 @@ pub fn fetch(id: &str, path: &str, local: &Path) -> Result<(), String> {
     let expected_meta = format!("{size}\n{}", item.mod_time);
     let meta_path = meta_sidecar_path(local);
     if std::fs::symlink_metadata(local).is_ok_and(|m| m.is_file() && m.len() == size)
-        && security::read_secure_file(&meta_path, 4096)
+        && security::read_private_config_file(&meta_path, 4096)
             .ok()
             .and_then(|b| String::from_utf8(b).ok())
             .as_deref()
@@ -434,14 +437,29 @@ pub fn fetch(id: &str, path: &str, local: &Path) -> Result<(), String> {
     }
     let partial = unique_partial_path(local);
     let mut guard = PartialCleanupGuard { path: partial.clone(), active: true };
-    let (code, _, err) = run(build_fetch_copy_command(&remote, &partial), TRANSFER_TIMEOUT)?;
-    if code != 0 {
-        return Err(format!("Download failed: {}", last_error(&err, "rclone failed")));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&partial)
+        .map_err(|e| format!("Cannot write {}: {e}", partial.display()))?;
+    let max_bytes = MAX_TRANSFER_BYTES as usize;
+    let written = security::run_bounded_command_stream_to_file(
+        build_fetch_cat_command(&remote),
+        &mut file,
+        TRANSFER_TIMEOUT,
+        max_bytes,
+    )
+    .map_err(|e| format!("Download failed: {e}"))?;
+    if written as u64 != size {
+        return Err("Download failed: the file arrived incomplete".into());
     }
-    security::verify_safe_file(&partial).map_err(|e| format!("Download failed: {e}"))?;
+    drop(file);
     std::fs::rename(&partial, local).map_err(|e| format!("Download failed: {e}"))?;
     guard.active = false;
-    let _ = security::atomic_write_secure(&meta_path, expected_meta.as_bytes());
+    security::atomic_write_secure(&meta_path, expected_meta.as_bytes())
+        .map_err(|e| format!("Cannot write cache metadata {}: {e}", meta_path.display()))?;
     Ok(())
 }
 
@@ -555,14 +573,13 @@ mod tests {
         );
         check_upload(Path::new(OsStr::from_bytes(b"-bad\xff:x")), b"./-bad\xff:x");
 
-        let fetch_cmd = build_fetch_copy_command("gdrive-1:a.jpg", Path::new("2026:12:06.partial"));
+        let fetch_cmd = build_fetch_cat_command("gdrive-1:a.jpg");
         let fargs: Vec<&OsStr> = fetch_cmd.get_args().collect();
         assert_eq!(fargs[0], "--config");
         assert_eq!(fargs[4], "--ask-password=false");
-        assert_eq!(fargs[5], "copyto");
+        assert_eq!(fargs[5], "cat");
         assert_eq!(fargs[6], "--");
         assert_eq!(fargs[7], "gdrive-1:a.jpg");
-        assert_eq!(fargs[8], "./2026:12:06.partial");
 
         let list_cmd = build_list_command("gdrive-1", "--Archive");
         let largs: Vec<&OsStr> = list_cmd.get_args().collect();
