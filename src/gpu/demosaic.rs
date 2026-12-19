@@ -332,7 +332,9 @@ fn run(gpu: &Gpu, m: &Mosaic, matrix: [[f32; 3]; 3], max_rows: usize) -> Result<
                     out_size.max(ou),
                 ));
             }
-            let bufs = cache.as_ref().expect("demosaic buffers");
+            let bufs = cache
+                .as_ref()
+                .ok_or_else(|| "GPU demosaic buffers unavailable".to_string())?;
             gpu.queue.write_buffer(&bufs.phases, 0, as_bytes(&table));
 
             let collect = |mut p: InFlight<'_>, result: &mut [u16]| -> Result<(), String> {

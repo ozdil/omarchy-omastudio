@@ -206,7 +206,14 @@ pub fn load_pair(path: &Path, allow_non_neutral: bool) -> Result<Pair, String> {
         return Err(format!("Shot with {}; use photos with neutral settings or pass --any", extra.join(", ")));
     }
     let jpeg_bytes = makernote::embedded_jpeg(path)?;
-    let jpeg = image::load_from_memory_with_format(&jpeg_bytes, image::ImageFormat::Jpeg)
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&jpeg_bytes), image::ImageFormat::Jpeg);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16384);
+    limits.max_image_height = Some(16384);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    reader.limits(limits);
+    let jpeg = reader
+        .decode()
         .map_err(|e| format!("Cannot decode the camera JPEG: {}", e))?
         .to_rgb8();
     let (jw, jh) = jpeg.dimensions();

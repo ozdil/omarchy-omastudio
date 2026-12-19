@@ -486,6 +486,111 @@ impl Recipe {
             .unwrap_or_default()
     }
 
+    /// Clamps numeric fields, ratings, and collection lengths on locally loaded recipes
+    /// while preserving a validated local `lut_path`.
+    pub fn sanitize_for_local(&mut self) {
+        let fc = |v: f32, def: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { def };
+        self.wb_temperature = fc(self.wb_temperature, 5500.0, 1500.0, 50000.0);
+        self.wb_tint = fc(self.wb_tint, 0.0, -150.0, 150.0);
+        self.exposure = fc(self.exposure, 0.0, -5.0, 5.0);
+        self.contrast = fc(self.contrast, 0.0, -100.0, 100.0);
+        self.highlights = fc(self.highlights, 0.0, -100.0, 100.0);
+        self.shadows = fc(self.shadows, 0.0, -100.0, 100.0);
+        self.whites = fc(self.whites, 0.0, -100.0, 100.0);
+        self.blacks = fc(self.blacks, 0.0, -100.0, 100.0);
+        self.texture = fc(self.texture, 0.0, -100.0, 100.0);
+        self.clarity = fc(self.clarity, 0.0, -100.0, 100.0);
+        self.dehaze = fc(self.dehaze, 0.0, -100.0, 100.0);
+        self.vibrance = fc(self.vibrance, 0.0, -100.0, 100.0);
+        self.saturation = fc(self.saturation, 0.0, -100.0, 100.0);
+        self.curve_highlights = fc(self.curve_highlights, 0.0, -100.0, 100.0);
+        self.curve_lights = fc(self.curve_lights, 0.0, -100.0, 100.0);
+        self.curve_darks = fc(self.curve_darks, 0.0, -100.0, 100.0);
+        self.curve_shadows = fc(self.curve_shadows, 0.0, -100.0, 100.0);
+        for c in [&mut self.curve_points, &mut self.curve_points_red, &mut self.curve_points_green, &mut self.curve_points_blue] {
+            c.truncate(64);
+            for pt in c.iter_mut() {
+                pt[0] = fc(pt[0], 0.0, 0.0, 1.0);
+                pt[1] = fc(pt[1], 0.0, 0.0, 1.0);
+            }
+        }
+        for arr in [&mut self.hsl_hue, &mut self.hsl_sat, &mut self.hsl_lum] {
+            for v in arr.iter_mut() {
+                *v = fc(*v, 0.0, -100.0, 100.0);
+            }
+        }
+        for arr in [&mut self.lift, &mut self.gamma, &mut self.gain, &mut self.offset] {
+            for v in arr.iter_mut() {
+                *v = fc(*v, 0.0, -1.0, 1.0);
+            }
+        }
+        self.lift_luma = fc(self.lift_luma, 0.0, -1.0, 1.0);
+        self.gamma_luma = fc(self.gamma_luma, 0.0, -1.0, 1.0);
+        self.gain_luma = fc(self.gain_luma, 0.0, -1.0, 1.0);
+        self.offset_luma = fc(self.offset_luma, 0.0, -1.0, 1.0);
+        self.contrast_pivot = fc(self.contrast_pivot, 0.435, 0.05, 0.95);
+        self.color_boost = fc(self.color_boost, 0.0, -100.0, 100.0);
+        self.midtone_detail = fc(self.midtone_detail, 0.0, -100.0, 100.0);
+        self.lut_intensity = fc(self.lut_intensity, 1.0, 0.0, 1.0);
+        if let Some(ref lp) = self.lut_path
+            && (lp.is_empty() || lp.contains('\0'))
+        {
+            self.lut_path = None;
+        }
+        self.sharpness = fc(self.sharpness, 0.0, 0.0, 100.0);
+        self.denoise_lum = fc(self.denoise_lum, 0.0, 0.0, 100.0);
+        self.denoise_col = fc(self.denoise_col, 0.0, 0.0, 100.0);
+        self.vignette = fc(self.vignette, 0.0, -100.0, 100.0);
+        self.lens_distortion = fc(self.lens_distortion, 0.0, -100.0, 100.0);
+        self.perspective_vertical = fc(self.perspective_vertical, 0.0, -100.0, 100.0);
+        self.perspective_horizontal = fc(self.perspective_horizontal, 0.0, -100.0, 100.0);
+        self.perspective_scale = fc(self.perspective_scale, 100.0, 50.0, 150.0);
+        self.defringe = fc(self.defringe, 0.0, 0.0, 100.0);
+        self.rotation = fc(self.rotation, 0.0, -360.0, 360.0);
+        self.crop_x = fc(self.crop_x, 0.0, 0.0, 1.0);
+        self.crop_y = fc(self.crop_y, 0.0, 0.0, 1.0);
+        self.crop_w = fc(self.crop_w, 1.0, 0.0, 1.0);
+        self.crop_h = fc(self.crop_h, 1.0, 0.0, 1.0);
+        self.rating = self.rating.min(5);
+        self.film_sim_intensity = fc(self.film_sim_intensity, 1.0, 0.0, 1.0);
+        self.skin_target_hue = if self.skin_target_hue.is_finite() && (0.0..=360.0).contains(&self.skin_target_hue) {
+            self.skin_target_hue.rem_euclid(360.0)
+        } else {
+            50.0
+        };
+        self.skin_hue_range = if self.skin_hue_range.is_finite() && self.skin_hue_range > 0.0 {
+            self.skin_hue_range.clamp(1.0, 180.0)
+        } else {
+            32.0
+        };
+        self.skin_uniformity_hue = fc(self.skin_uniformity_hue, 0.0, 0.0, 100.0);
+        self.skin_uniformity_sat = fc(self.skin_uniformity_sat, 0.0, 0.0, 100.0);
+        self.skin_amount_hue = fc(self.skin_amount_hue, 0.0, -100.0, 100.0);
+        self.skin_amount_sat = fc(self.skin_amount_sat, 0.0, -100.0, 100.0);
+        for (v, def) in [
+            (&mut self.mixer_red_in_r, 1.0),
+            (&mut self.mixer_green_in_r, 0.0),
+            (&mut self.mixer_blue_in_r, 0.0),
+            (&mut self.mixer_red_in_g, 0.0),
+            (&mut self.mixer_green_in_g, 1.0),
+            (&mut self.mixer_blue_in_g, 0.0),
+            (&mut self.mixer_red_in_b, 0.0),
+            (&mut self.mixer_green_in_b, 0.0),
+            (&mut self.mixer_blue_in_b, 1.0),
+        ] {
+            *v = fc(*v, def, -2.0, 2.0);
+        }
+        self.grain_amount = fc(self.grain_amount, 0.0, 0.0, 100.0);
+        self.grain_size = fc(self.grain_size, 1.0, 1.0, 3.0);
+        self.grain_roughness = fc(self.grain_roughness, 50.0, 0.0, 100.0);
+        self.color_chrome = fc(self.color_chrome, 0.0, 0.0, 100.0);
+        self.color_chrome_blue = fc(self.color_chrome_blue, 0.0, 0.0, 100.0);
+        self.baseline_exposure = fc(self.baseline_exposure, 0.0, -6.0, 6.0);
+        self.layers.truncate(crate::pipeline::layers::MAX_LAYERS);
+        self.retouch.truncate(crate::pipeline::retouch::MAX_RETOUCH_SPOTS);
+        self.snapshots.truncate(64);
+    }
+
     pub fn load_sidecar<P: AsRef<Path>>(raw_path: P) -> Option<Self> {
         let path = raw_path.as_ref();
         let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("raw");
@@ -493,8 +598,11 @@ impl Recipe {
         for suffix in ["omastudio", "omaraw"] {
             let sidecar = path.with_extension(format!("{ext}.{suffix}"));
             match crate::security::read_secure_file(&sidecar, Self::MAX_SIDECAR_BYTES) {
-                Ok(data) => match serde_json::from_slice(&data) {
-                    Ok(recipe) => return Some(recipe),
+                Ok(data) => match serde_json::from_slice::<Recipe>(&data) {
+                    Ok(mut recipe) => {
+                        recipe.sanitize_for_local();
+                        return Some(recipe);
+                    }
                     Err(e) => {
                         eprintln!("omastudio-engine: failed to parse sidecar {}: {e}", sidecar.display());
                     }
@@ -627,6 +735,16 @@ impl Catalog {
         let parsed = serde_json::from_slice::<Catalog>(&bytes).map_err(|_| ())?;
         let db = sqlite::SqliteDb::open(db_path).map_err(|_| ())?;
         db.replace_all(&parsed.items).map_err(|_| ())?;
+        // Preserve non-default edited recipes from legacy catalog.json into per-photo sidecars if none exist.
+        let default_recipe = Recipe::default();
+        for item in parsed.items.values() {
+            let mut r = item.recipe.clone();
+            r.rating = default_recipe.rating;
+            r.flag = default_recipe.flag.clone();
+            if r != default_recipe && Path::new(&item.path).exists() && Recipe::load_sidecar(&item.path).is_none() {
+                let _ = item.recipe.save_sidecar(&item.path);
+            }
+        }
         let bak = Self::migrated_backup_path(&legacy);
         let _ = std::fs::rename(&legacy, &bak);
         Ok(Some(parsed.items))
@@ -676,6 +794,7 @@ impl Catalog {
                 return Ok(Vec::new());
             }
         }
+        let _lock = CatalogLock::acquire(db_path, false)?;
         let db = sqlite::SqliteDb::open(db_path)?;
         db.query(filter)
     }
@@ -694,6 +813,7 @@ impl Catalog {
                 )
             })?;
         }
+        let _lock = CatalogLock::acquire(db_path, true)?;
         let db = sqlite::SqliteDb::open(db_path)?;
         db.upsert_item(item)
     }
@@ -726,6 +846,7 @@ impl Catalog {
                 return Ok(false);
             }
         }
+        let _lock = CatalogLock::acquire(db_path, true)?;
         let updated_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()

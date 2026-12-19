@@ -25,17 +25,23 @@ const COLOUR: f32 = 5.0;
 /// Largest buffer this packs, in words (offsets must stay exact in f32).
 const MAX_WORDS: usize = 1 << 24;
 
-/// The layers packed for the shader; None when there are too many mask pixels.
+/// The layers packed for the shader using sRGB transfer; None when there are too many mask pixels.
 pub fn pack(list: &[AdjustmentLayer]) -> Option<Vec<f32>> {
+    pack_with_transfer(list, Transfer::srgb())
+}
+
+/// The layers packed for the shader with the active display `transfer`.
+pub fn pack_with_transfer(list: &[AdjustmentLayer], transfer: Transfer) -> Option<Vec<f32>> {
     let mut brush_masks_used = 0usize;
     let mut brush_ops_used = 0usize;
-    pack_with(list, MAX_WORDS, |shape| {
+    pack_with(list, transfer, MAX_WORDS, |shape| {
         layers::shape_bitmap_with_budget(shape, &mut brush_masks_used, &mut brush_ops_used)
     })
 }
 
 fn pack_with<F>(
     list: &[AdjustmentLayer],
+    transfer: Transfer,
     max_words: usize,
     mut load_bitmap: F,
 ) -> Option<Vec<f32>>
@@ -61,7 +67,7 @@ where
     out.try_reserve_exact(image_base).ok()?;
     out.resize(image_base, 0.0f32);
     out[0] = active.len() as f32;
-    out[4..9].copy_from_slice(&Transfer::srgb().parts());
+    out[4..9].copy_from_slice(&transfer.parts());
 
     let mut at = HEADER;
     for layer in active {
@@ -190,7 +196,7 @@ mod tests {
             height: 4097,
             data: vec![128u8; 4097 * 4097],
         });
-        assert!(pack_with(&[single_layer], MAX_WORDS, |_| Some(Arc::clone(&huge))).is_none());
+        assert!(pack_with(&[single_layer], Transfer::srgb(), MAX_WORDS, |_| Some(Arc::clone(&huge))).is_none());
 
         // 2. Short-circuit verification: first bitmap exceeds small cap -> loader is never called for shape 2.
         let two_shape_layer = AdjustmentLayer {
@@ -204,7 +210,7 @@ mod tests {
         };
         let small_cap = HEADER + BLOCK * 3 + 8;
         let mut calls = 0usize;
-        let res = pack_with(&[two_shape_layer], small_cap, |_| {
+        let res = pack_with(&[two_shape_layer], Transfer::srgb(), small_cap, |_| {
             calls += 1;
             Some(Arc::new(MaskBitmap {
                 width: 3,
@@ -227,7 +233,7 @@ mod tests {
             },
         ];
         let exact_cap = HEADER + BLOCK * 4 + 10;
-        let packed = pack_with(&two_layers, exact_cap, |shape| match shape {
+        let packed = pack_with(&two_layers, Transfer::srgb(), exact_cap, |shape| match shape {
             MaskShape::Bitmap { path } if path == "a" => Some(Arc::new(MaskBitmap {
                 width: 3,
                 height: 2,
@@ -244,7 +250,7 @@ mod tests {
         assert_eq!(packed.len(), exact_cap);
         assert!(packed.capacity() <= exact_cap, "capacity {} exceeded max_words {exact_cap}", packed.capacity());
 
-        let over = pack_with(&two_layers, exact_cap, |shape| match shape {
+        let over = pack_with(&two_layers, Transfer::srgb(), exact_cap, |shape| match shape {
             MaskShape::Bitmap { path } if path == "a" => Some(Arc::new(MaskBitmap {
                 width: 3,
                 height: 2,
@@ -333,7 +339,7 @@ mod tests {
         };
         let image_base = HEADER + BLOCK * 2;
         let mut calls = 0usize;
-        let exact = pack_with(std::slice::from_ref(&layer), image_base, |_| {
+        let exact = pack_with(std::slice::from_ref(&layer), Transfer::srgb(), image_base, |_| {
             calls += 1;
             None
         })
@@ -343,7 +349,7 @@ mod tests {
 
         // image_base == max_words + 1 must fail before touching loader or allocating out.
         let mut rejected_calls = 0usize;
-        let rejected = pack_with(std::slice::from_ref(&layer), image_base - 1, |_| {
+        let rejected = pack_with(std::slice::from_ref(&layer), Transfer::srgb(), image_base - 1, |_| {
             rejected_calls += 1;
             None
         });
@@ -368,7 +374,7 @@ mod tests {
         for bad in malformed_cases {
             let bad = Arc::new(bad);
             assert!(
-                pack_with(std::slice::from_ref(&layer), MAX_WORDS, |_| Some(Arc::clone(&bad))).is_none(),
+                pack_with(std::slice::from_ref(&layer), Transfer::srgb(), MAX_WORDS, |_| Some(Arc::clone(&bad))).is_none(),
                 "malformed MaskBitmap {}x{} (len={}) must be rejected",
                 bad.width,
                 bad.height,
@@ -486,7 +492,7 @@ mod tests {
 
         let bmp_data = vec![0u8, 64, 128, 255];
         let brush_data = vec![10u8, 20, 30, 40, 50, 60];
-        let packed = pack_with(&list, MAX_WORDS, |shape| match shape {
+        let packed = pack_with(&list, Transfer::srgb(), MAX_WORDS, |shape| match shape {
             MaskShape::Bitmap { path } if path == "loaded.png" => Some(Arc::new(MaskBitmap {
                 width: 2,
                 height: 2,

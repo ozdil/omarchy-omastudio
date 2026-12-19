@@ -8,19 +8,29 @@ use std::sync::LazyLock;
 /// Oklch tools decode with the pipeline's default curve first and encode afterwards.
 static DISPLAY: LazyLock<Transfer> = LazyLock::new(Transfer::srgb);
 
+/// Display-encoded RGB → Oklab using the active transfer curve.
+#[inline(always)]
+pub fn encoded_rgb_to_oklab_with(r: f32, g: f32, b: f32, t: &Transfer) -> (f32, f32, f32) {
+    linear_rgb_to_oklab(t.decode(r), t.decode(g), t.decode(b))
+}
+
 /// Display-encoded RGB → Oklab.
 #[inline(always)]
 pub fn encoded_rgb_to_oklab(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
-    let t = &*DISPLAY;
-    linear_rgb_to_oklab(t.decode(r), t.decode(g), t.decode(b))
+    encoded_rgb_to_oklab_with(r, g, b, &DISPLAY)
+}
+
+/// Oklab → display-encoded RGB using the active transfer curve.
+#[inline(always)]
+pub fn oklab_to_encoded_rgb_with(l: f32, a: f32, b: f32, t: &Transfer) -> (f32, f32, f32) {
+    let (r, g, b) = oklab_to_linear_rgb(l, a, b);
+    (t.encode(r), t.encode(g), t.encode(b))
 }
 
 /// Oklab → display-encoded RGB.
 #[inline(always)]
 pub fn oklab_to_encoded_rgb(l: f32, a: f32, b: f32) -> (f32, f32, f32) {
-    let t = &*DISPLAY;
-    let (r, g, b) = oklab_to_linear_rgb(l, a, b);
-    (t.encode(r), t.encode(g), t.encode(b))
+    oklab_to_encoded_rgb_with(l, a, b, &DISPLAY)
 }
 
 /// Oklch Hue Centers for 8 photographic color bands:
@@ -93,6 +103,11 @@ pub fn oklab_to_linear_rgb(big_l: f32, a: f32, b_val: f32) -> (f32, f32, f32) {
 /// - Saturation-weighted luminance scaling: preserves pristine neutral skin highlights & grays.
 #[inline(always)]
 pub fn apply_hsl_mixer(r: f32, g: f32, b: f32, recipe: &Recipe) -> (f32, f32, f32) {
+    apply_hsl_mixer_with_transfer(r, g, b, recipe, &DISPLAY)
+}
+
+#[inline(always)]
+pub fn apply_hsl_mixer_with_transfer(r: f32, g: f32, b: f32, recipe: &Recipe, transfer: &Transfer) -> (f32, f32, f32) {
     let mut has_adj = false;
     for i in 0..8 {
         if recipe.hsl_hue[i] != 0.0 || recipe.hsl_sat[i] != 0.0 || recipe.hsl_lum[i] != 0.0 {
@@ -104,7 +119,7 @@ pub fn apply_hsl_mixer(r: f32, g: f32, b: f32, recipe: &Recipe) -> (f32, f32, f3
         return (r, g, b);
     }
 
-    let (big_l, a, b_val) = encoded_rgb_to_oklab(r, g, b);
+    let (big_l, a, b_val) = encoded_rgb_to_oklab_with(r, g, b, transfer);
     let chroma = (a * a + b_val * b_val).sqrt();
 
     // Preserve achromatic neutrals (protects black, white, gray from chromatic pollution)
@@ -175,7 +190,7 @@ pub fn apply_hsl_mixer(r: f32, g: f32, b: f32, recipe: &Recipe) -> (f32, f32, f3
     let new_a = new_chroma * new_hue_rad.cos();
     let new_b = new_chroma * new_hue_rad.sin();
 
-    oklab_to_encoded_rgb(new_l, new_a, new_b)
+    oklab_to_encoded_rgb_with(new_l, new_a, new_b, transfer)
 }
 
 /// Applies DaVinci Resolve style 3-Way Color Wheels (Lift, Gamma, Gain, Offset)

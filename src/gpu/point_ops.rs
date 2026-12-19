@@ -155,7 +155,7 @@ fn pack(recipe: &Recipe, inputs: &PointInputs) -> (Params, Vec<f32>) {
     p.f("SLOPE", &[slope]);
     p.f("TOE_LINEAR", &[toe_linear]);
     p.f("OFFSET_ENC", &[offset]);
-    let [bp, bs, bte, btl, bo] = Transfer::srgb().parts();
+    let [bp, bs, bte, btl, bo] = inputs.transfer.parts();
     p.f("BT_POWER", &[bp]);
     p.f("BT_SLOPE", &[bs]);
     p.f("BT_TOE_ENCODED", &[bte]);
@@ -211,7 +211,7 @@ fn pack(recipe: &Recipe, inputs: &PointInputs) -> (Params, Vec<f32>) {
     );
 
     p.b("SKIN_ENABLED", r.skin_tone_enabled);
-    p.f("SKIN_TARGET", &[if r.skin_target_hue > 0.0 { r.skin_target_hue } else { DEFAULT_SKIN_HUE_OKLCH }]);
+    p.f("SKIN_TARGET", &[if r.skin_target_hue.is_finite() && (0.0..=360.0).contains(&r.skin_target_hue) { r.skin_target_hue.rem_euclid(360.0) } else { DEFAULT_SKIN_HUE_OKLCH }]);
     p.f("SKIN_TOL", &[if r.skin_hue_range > 0.0 { r.skin_hue_range } else { DEFAULT_SKIN_HUE_TOLERANCE }]);
     p.f("SKIN_U_HUE", &[r.skin_uniformity_hue]);
     p.f("SKIN_U_SAT", &[r.skin_uniformity_sat]);
@@ -310,16 +310,14 @@ fn lut_key(lut: Option<&Lut3D>) -> u64 {
     };
     h = mix(h, &(l.size as u64).to_le_bytes());
     h = mix(h, &(l.table.len() as u64).to_le_bytes());
-    let stride = (l.table.len() / 64).max(1);
-    let mut i = 0usize;
-    while i < l.table.len() {
-        for c in l.table[i] {
-            h = mix(h, &c.to_bits().to_le_bytes());
-        }
-        i += stride;
+    for c in l.domain_min {
+        h = mix(h, &c.to_bits().to_le_bytes());
     }
-    if let Some(last) = l.table.last() {
-        for c in last {
+    for c in l.domain_max {
+        h = mix(h, &c.to_bits().to_le_bytes());
+    }
+    for entry in &l.table {
+        for c in *entry {
             h = mix(h, &c.to_bits().to_le_bytes());
         }
     }
@@ -587,9 +585,12 @@ impl Buffers {
                 &self.film_lut.view,
                 "point_ops resident",
             );
-            self.resident_bind = Some((resident.id, bg));
+            return &self.resident_bind.insert((resident.id, bg)).1;
         }
-        &self.resident_bind.as_ref().expect("resident bind group").1
+        match self.resident_bind.as_ref() {
+            Some((_, bg)) => bg,
+            None => &self.bind,
+        }
     }
 
     fn fits(&self, src: u64, out: u64, tables: u64) -> bool {
@@ -909,7 +910,9 @@ fn run_bands(
                 table_size.max(t),
             ));
         }
-        let bufs = cache.as_mut().expect("buffers");
+        let bufs = cache
+            .as_mut()
+            .ok_or_else(|| "GPU point_ops buffers unavailable".to_string())?;
         bufs.sync_luts(device, &gpu.queue, &pipeline.layout, &pipeline.lut_sampler, inputs.look_lut, film_lut);
         if let Some(ref res) = resident {
             let _ = bufs.bind_for_resident(device, &pipeline.layout, &pipeline.lut_sampler, res);
@@ -917,9 +920,15 @@ fn run_bands(
         if sink.is_none() {
             bufs.ensure_staging(device);
         }
-        let bufs = cache.as_ref().expect("buffers");
+        let bufs = cache
+            .as_ref()
+            .ok_or_else(|| "GPU point_ops buffers unavailable".to_string())?;
         let active_bind = match resident {
-            Some(_) => &bufs.resident_bind.as_ref().expect("resident bind").1,
+            Some(_) => &bufs
+                .resident_bind
+                .as_ref()
+                .ok_or_else(|| "GPU resident bind group unavailable".to_string())?
+                .1,
             None => &bufs.bind,
         };
         gpu.queue.write_buffer(&bufs.tables, 0, as_bytes(&tables));
@@ -986,7 +995,10 @@ fn run_bands(
                 }
                 continue;
             }
-            let staging = &bufs.staging.as_ref().expect("staging")[k];
+            let staging = &bufs
+                .staging
+                .as_ref()
+                .ok_or_else(|| "GPU point_ops staging buffer unavailable".to_string())?[k];
             enc.copy_buffer_to_buffer(&bufs.out, 0, staging, 0, out_len);
             let idx = gpu
                 .queue
@@ -1178,7 +1190,7 @@ mod tests {
             let (w, h) = (161, 97);
             let input = frame(w, h, ch);
             for (name, recipe) in recipes() {
-                let ops = PointOps::new(&recipe);
+                let ops = PointOps::new_with_transfer(&recipe, transfer);
                 let (wr, wg, wb) = white_balance::kelvin_to_rgb_multipliers(recipe.wb_temperature, recipe.wb_tint);
                 let e = 2.0f32.powf(recipe.exposure + recipe.baseline_exposure);
                 let inputs = ops.gpu_inputs([wr * e, wg * e, wb * e], transfer);

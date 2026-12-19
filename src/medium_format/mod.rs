@@ -45,6 +45,21 @@ impl MediumFormatInfo {
             "iiq" => PhaseOneInfo::read(path).map(Self::PhaseOne),
             // Leaf's MOS and some TIFF-wrapped backs carry the same IIQ directory
             "mos" | "tif" | "tiff" => PhaseOneInfo::read(path).map(Self::PhaseOne),
+            "" => {
+                use std::io::Read;
+                let mut f = std::fs::File::open(path).ok()?;
+                let mut head = [0u8; 16];
+                let n = f.read(&mut head).ok()?;
+                if n >= 16 && &head[8..12] == b"IIII" && u32::from_le_bytes([head[12], head[13], head[14], head[15]]) >> 8 == 0x526177 {
+                    PhaseOneInfo::read(path).map(Self::PhaseOne)
+                } else if n >= 4 && matches!(&head[0..4], b"II*\0" | b"MM\0*") {
+                    HasselbladInfo::read(path)
+                        .map(Self::Hasselblad)
+                        .or_else(|| PhaseOneInfo::read(path).map(Self::PhaseOne))
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
     }

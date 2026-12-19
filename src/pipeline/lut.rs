@@ -254,15 +254,25 @@ pub fn read_cube_file<P: AsRef<Path>>(path: P) -> Result<Lut3D, String> {
             continue;
         }
 
-        if parts[0] == "LUT_3D_SIZE" && parts.len() >= 2 {
+        if parts[0] == "LUT_1D_SIZE" {
+            return Err("1D .cube LUTs (LUT_1D_SIZE) are not supported; expected LUT_3D_SIZE".to_string());
+        } else if parts[0] == "LUT_3D_SIZE" {
+            if size.is_some() {
+                return Err("Duplicate LUT_3D_SIZE header in .cube file".to_string());
+            }
+            if parts.len() != 2 {
+                return Err("Invalid LUT_3D_SIZE header in .cube file".to_string());
+            }
             let s: usize = parts[1].parse().map_err(|_| "Invalid LUT_3D_SIZE".to_string())?;
             if !(2..=65).contains(&s) {
                 return Err("LUT_3D_SIZE must be between 2 and 65".to_string());
             }
             size = Some(s);
             table.reserve(s * s * s);
+        } else if parts[0] == "TITLE" {
+            continue;
         } else if parts[0] == "DOMAIN_MIN" {
-            if parts.len() < 4 {
+            if parts.len() != 4 {
                 return Err("Invalid DOMAIN_MIN header in .cube file".to_string());
             }
             for (slot, tok) in domain_min.iter_mut().zip(&parts[1..4]) {
@@ -275,7 +285,7 @@ pub fn read_cube_file<P: AsRef<Path>>(path: P) -> Result<Lut3D, String> {
                 *slot = v;
             }
         } else if parts[0] == "DOMAIN_MAX" {
-            if parts.len() < 4 {
+            if parts.len() != 4 {
                 return Err("Invalid DOMAIN_MAX header in .cube file".to_string());
             }
             for (slot, tok) in domain_max.iter_mut().zip(&parts[1..4]) {
@@ -287,9 +297,16 @@ pub fn read_cube_file<P: AsRef<Path>>(path: P) -> Result<Lut3D, String> {
                 }
                 *slot = v;
             }
-        } else if parts.len() >= 3
-            && let (Ok(r), Ok(g), Ok(b)) = (parts[0].parse::<f32>(), parts[1].parse::<f32>(), parts[2].parse::<f32>())
-        {
+        } else if parts.len() == 3 {
+            let r: f32 = parts[0]
+                .parse()
+                .map_err(|_| format!("Malformed numeric row in .cube file: '{trimmed}'"))?;
+            let g: f32 = parts[1]
+                .parse()
+                .map_err(|_| format!("Malformed numeric row in .cube file: '{trimmed}'"))?;
+            let b: f32 = parts[2]
+                .parse()
+                .map_err(|_| format!("Malformed numeric row in .cube file: '{trimmed}'"))?;
             if r.is_finite() && g.is_finite() && b.is_finite() {
                 if table.len() >= 65 * 65 * 65 {
                     return Err("LUT table exceeds maximum 65^3 entries".to_string());
@@ -298,6 +315,8 @@ pub fn read_cube_file<P: AsRef<Path>>(path: P) -> Result<Lut3D, String> {
             } else {
                 return Err("Non-finite float detected in LUT file".to_string());
             }
+        } else {
+            return Err(format!("Malformed line in .cube file: '{trimmed}'"));
         }
     }
 

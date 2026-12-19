@@ -393,20 +393,20 @@ fn s_curve(y: f32, pivot: f32, k: f32, amp: f32) -> f32 {
     let lo = pivot + tanh((0.0 - pivot) * k) * amp;
     let hi = pivot + tanh((1.0 - pivot) * k) * amp;
     let v = pivot + tanh((clamp(y, 0.0, 1.0) - pivot) * k) * amp;
-    return clamp((v - lo) / (hi - lo), 0.0, 1.0);
+    return clamp((v - lo) / (hi - lo), 0.0, 1.0) + max(y - 1.0, 0.0);
 }
 
 fn mono_curve(y: f32) -> f32 {
-    let d = clamp(y, 0.0, 1.0) - 0.46;
+    let d = max(y, 0.0) - 0.46;
     return s_curve(d + 0.46, 0.46, 1.10, 0.52);
 }
 
 fn acros_curve(y: f32) -> f32 {
-    let d = clamp(y, 0.0, 1.0) - 0.44;
+    let d = max(y, 0.0) - 0.44;
     return s_curve(d + 0.44, 0.44, 1.30, 0.50);
 }
 
-fn sat01(c: vec3<f32>) -> vec3<f32> { return clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)); }
+fn sat_hdr(c: vec3<f32>, ceil: f32) -> vec3<f32> { return clamp(c, vec3<f32>(0.0), vec3<f32>(ceil)); }
 
 // Ratio of a curved luminance to the pixel's own, 1 for black
 fn lratio(t: f32, l: f32) -> f32 { return select(1.0, t / l, l > 1e-4); }
@@ -416,9 +416,10 @@ fn film_eval(sim: u32, c: vec3<f32>) -> vec3<f32> {
     let g = c.y;
     let b = c.z;
     let luma = luma709(c);
+    let ceil = max(max(r, max(g, b)), 1.0);
     switch sim {
         case 1u: { // Provia
-            return sat01(vec3<f32>(luma + (r - luma) * 1.05, luma + (g - luma) * 1.02, luma + (b - luma) * 1.02));
+            return sat_hdr(vec3<f32>(luma + (r - luma) * 1.05, luma + (g - luma) * 1.02, luma + (b - luma) * 1.02), ceil);
         }
         case 2u: { // Velvia
             let cc = vec3<f32>(
@@ -427,15 +428,19 @@ fn film_eval(sim: u32, c: vec3<f32>) -> vec3<f32> {
                 s_curve((b - 0.50) + 0.50, 0.50, 1.35, 0.49),
             );
             let l = luma709(cc);
-            return sat01(vec3<f32>(l + (cc.x - l) * 1.25, l + (cc.y - l) * 1.38, l + (cc.z - l) * 1.32));
+            return sat_hdr(vec3<f32>(l + (cc.x - l) * 1.25, l + (cc.y - l) * 1.38, l + (cc.z - l) * 1.32), ceil);
         }
         case 3u: { // Astia
             var s = c;
             for (var i = 0u; i < 3u; i++) {
-                s[i] = select(1.0 - (1.0 - c[i]) * 0.94, c[i] * 1.08, c[i] < 0.5);
+                if (c[i] < 0.5) {
+                    s[i] = c[i] * 1.08;
+                } else if (c[i] <= 1.0) {
+                    s[i] = 1.0 - (1.0 - c[i]) * 0.94;
+                }
             }
             let l = luma709(s);
-            return sat01(vec3<f32>(l + (s.x - l) * 1.06, l + (s.y - l) * 0.98, l + (s.z - l) * 0.95));
+            return sat_hdr(vec3<f32>(l + (s.x - l) * 1.06, l + (s.y - l) * 0.98, l + (s.z - l) * 0.95), ceil);
         }
         case 4u: { // Classic Chrome
             let cl = s_curve((luma - 0.42) + 0.42, 0.42, 1.28, 0.48);
@@ -445,14 +450,14 @@ fn film_eval(sim: u32, c: vec3<f32>) -> vec3<f32> {
             o.x = nl + (o.x - nl) * 0.80;
             o.y = nl + (o.y - nl) * 0.84;
             o.z = nl + (o.z - nl) * 0.72 + (o.y - o.x) * 0.08;
-            return sat01(o);
+            return sat_hdr(o, ceil);
         }
         case 5u: { // Classic Neg
             let sc = s_curve((luma - 0.48) + 0.48, 0.48, 1.32, 0.50);
             var o = c * lratio(sc, luma);
             let nl = luma709(o);
             if (nl > 0.50) {
-                let hw = (nl - 0.50) * 2.0;
+                let hw = min((nl - 0.50) * 2.0, 1.0);
                 o.x += 0.03 * hw;
                 o.z -= 0.02 * hw;
             } else {
@@ -460,43 +465,43 @@ fn film_eval(sim: u32, c: vec3<f32>) -> vec3<f32> {
                 o.y += 0.025 * sw;
                 o.z += 0.015 * sw;
             }
-            return sat01(o);
+            return sat_hdr(o, ceil);
         }
         case 6u: { // Nostalgic Neg
             let sc = s_curve((luma - 0.45) + 0.45, 0.45, 1.22, 0.48);
             var o = c * lratio(sc, luma);
             let nl = luma709(o);
-            let amber = max(nl - 0.25, 0.0) / 0.75;
+            let amber = min(max(nl - 0.25, 0.0) / 0.75, 1.0);
             o.x += 0.045 * amber;
             o.y += 0.020 * amber;
             o.z -= 0.035 * amber;
             if (nl < 0.40) { o.z += 0.025 * ((0.40 - nl) / 0.40); }
-            return sat01(o);
+            return sat_hdr(o, ceil);
         }
         case 7u: { // PRO Neg. Hi
             let cl = s_curve((luma - 0.50) + 0.50, 0.50, 1.15, 0.48);
             let k = lratio(cl, luma);
-            return sat01(vec3<f32>(cl + (r * k - cl) * 1.02, cl + (g * k - cl) * 0.98, cl + (b * k - cl) * 0.98));
+            return sat_hdr(vec3<f32>(cl + (r * k - cl) * 1.02, cl + (g * k - cl) * 0.98, cl + (b * k - cl) * 0.98), ceil);
         }
         case 8u: { // PRO Neg. Std
             let sc = s_curve((luma - 0.50) + 0.50, 0.50, 0.92, 0.50);
             let k = lratio(sc, luma);
-            return sat01(vec3<f32>(sc + (r * k - sc) * 0.90, sc + (g * k - sc) * 0.90, sc + (b * k - sc) * 0.90 * 0.97));
+            return sat_hdr(vec3<f32>(sc + (r * k - sc) * 0.90, sc + (g * k - sc) * 0.90, sc + (b * k - sc) * 0.90 * 0.97), ceil);
         }
         case 9u: { // Reala Ace
             let t = s_curve((luma - 0.46) + 0.46, 0.46, 1.12, 0.50);
             let k = lratio(t, luma);
-            return sat01(vec3<f32>(t + (r * k - t) * 1.04, t + (g * k - t) * 1.03, t + (b * k - t) * 1.03));
+            return sat_hdr(vec3<f32>(t + (r * k - t) * 1.04, t + (g * k - t) * 1.03, t + (b * k - t) * 1.03), ceil);
         }
         case 10u: { // Eterna
-            let fl = clamp(0.46 + (luma - 0.46) * 0.75, 0.0, 1.0);
+            let fl = clamp(0.46 + (clamp(luma, 0.0, 1.0) - 0.46) * 0.75, 0.0, 1.0) + max(luma - 1.0, 0.0);
             let k = lratio(fl, luma);
-            return sat01(vec3<f32>(fl + (r * k - fl) * 0.70, fl + (g * k - fl) * 0.70, fl + (b * k - fl) * 0.70));
+            return sat_hdr(vec3<f32>(fl + (r * k - fl) * 0.70, fl + (g * k - fl) * 0.70, fl + (b * k - fl) * 0.70), ceil);
         }
         case 11u: { // Eterna Bleach Bypass
             let hd = s_curve((luma - 0.45) + 0.45, 0.45, 1.55, 0.52);
             let k = lratio(hd, luma);
-            return sat01(vec3<f32>(hd + (r * k - hd) * 0.38, hd + (g * k - hd) * 0.38, hd + (b * k - hd) * 0.38));
+            return sat_hdr(vec3<f32>(hd + (r * k - hd) * 0.38, hd + (g * k - hd) * 0.38, hd + (b * k - hd) * 0.38), ceil);
         }
         case 12u: { return vec3<f32>(acros_curve(0.32 * r + 0.55 * g + 0.13 * b)); }
         case 13u: { return vec3<f32>(acros_curve(0.45 * r + 0.50 * g + 0.05 * b)); }
@@ -508,24 +513,26 @@ fn film_eval(sim: u32, c: vec3<f32>) -> vec3<f32> {
         case 19u: { return vec3<f32>(mono_curve(0.22 * r + 0.68 * g + 0.10 * b)); }
         case 20u: { // Sepia
             let v = mono_curve(0.30 * r + 0.59 * g + 0.11 * b);
-            return vec3<f32>(min(v * 1.07, 1.0), v * 0.94, v * 0.76);
+            return vec3<f32>(min(v * 1.07, ceil), v * 0.94, v * 0.76);
         }
         case 21u: { // Hasselblad HNCS
             var hl: f32;
             if (luma < 0.50) {
                 hl = 0.50 * pow(max(luma, 0.0) / 0.50, 0.96);
-            } else {
+            } else if (luma <= 1.0) {
                 hl = 1.0 - 0.50 * pow(max(1.0 - luma, 0.0) / 0.50, 1.08);
+            } else {
+                hl = luma;
             }
             let scale = select(1.0, pow(hl / luma, 0.25), luma > 1e-4);
             var desat = 0.0;
             if (hl > 0.85) { desat = min((hl - 0.85) / 0.15, 1.0) * 0.45; }
-            return sat01(vec3<f32>(hl) + (c - vec3<f32>(luma)) * scale * (1.0 - desat));
+            return sat_hdr(vec3<f32>(hl) + (c - vec3<f32>(luma)) * scale * (1.0 - desat), ceil);
         }
         case 22u: { // Hasselblad XPan
             let xl = s_curve((luma - 0.45) + 0.45, 0.45, 1.45, 0.52);
             let k = lratio(xl, luma);
-            return sat01(vec3<f32>(xl + (r * k - xl) * 0.85, xl + (g * k - xl) * 0.85, xl + (b * k - xl) * 0.82));
+            return sat_hdr(vec3<f32>(xl + (r * k - xl) * 0.85, xl + (g * k - xl) * 0.85, xl + (b * k - xl) * 0.82), ceil);
         }
         default: { return c; }
     }

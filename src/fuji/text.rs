@@ -227,10 +227,10 @@ pub fn parse(text: &str) -> Result<CameraRecipe, String> {
                 let v = value.to_ascii_lowercase();
                 let after = |key: &str| v.find(key).and_then(|i| number(&v[i + key.len()..]));
                 if let Some(n) = after("wc") {
-                    r.mono_warm_cool = clamp_step(n, -9, 9);
+                    r.mono_warm_cool = clamp_step(n, -9, 9) * 2;
                 }
                 if let Some(n) = after("mg") {
-                    r.mono_magenta_green = clamp_step(n, -9, 9);
+                    r.mono_magenta_green = clamp_step(n, -9, 9) * 2;
                 }
                 Some(())
             }
@@ -317,8 +317,8 @@ mod tests {
         assert_eq!(r.sharpness, -4);
         assert_eq!(r.noise_reduction, 4);
         assert_eq!(r.clarity, 5);
-        assert_eq!(r.mono_warm_cool, 9);
-        assert_eq!(r.mono_magenta_green, -9);
+        assert_eq!(r.mono_warm_cool, 18);
+        assert_eq!(r.mono_magenta_green, -18);
         assert!(r.exposure_bias.is_finite() && (-5.0..=5.0).contains(&r.exposure_bias));
 
         let out = r.to_recipe();

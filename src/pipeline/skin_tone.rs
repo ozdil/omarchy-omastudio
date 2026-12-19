@@ -5,7 +5,8 @@
 //! - Capture One style Hue, Saturation, and Lightness Uniformity (homogenization).
 //! - Target color matching without destroying micro-texture or facial highlights.
 
-use crate::pipeline::color_grading::{encoded_rgb_to_oklab, oklab_to_encoded_rgb};
+use crate::pipeline::color_grading::{encoded_rgb_to_oklab_with, oklab_to_encoded_rgb_with};
+use crate::pipeline::transfer::Transfer;
 use crate::recipe::Recipe;
 
 /// Standard photographic vectorscope skin line angle in Oklch space (approx 45° to 55° in Oklab,
@@ -71,28 +72,37 @@ pub fn apply_skin_tone_uniformity(
     b: f32,
     recipe: &Recipe,
 ) -> (f32, f32, f32) {
+    static DISPLAY: std::sync::LazyLock<Transfer> = std::sync::LazyLock::new(Transfer::srgb);
+    apply_skin_tone_uniformity_with_transfer(r, g, b, recipe, &DISPLAY)
+}
+
+#[inline(always)]
+pub fn apply_skin_tone_uniformity_with_transfer(
+    r: f32,
+    g: f32,
+    b: f32,
+    recipe: &Recipe,
+    transfer: &Transfer,
+) -> (f32, f32, f32) {
     // Fast exit if skin tone module is inactive
     if !recipe.skin_tone_enabled {
         return (r, g, b);
     }
 
-    let target_hue = if recipe.skin_target_hue > 0.0 {
-        recipe.skin_target_hue
+    let target_hue = if recipe.skin_target_hue.is_finite() && (0.0..=360.0).contains(&recipe.skin_target_hue) {
+        recipe.skin_target_hue.rem_euclid(360.0)
     } else {
         DEFAULT_SKIN_HUE_OKLCH
     };
-    let hue_tol = if recipe.skin_hue_range > 0.0 {
-        recipe.skin_hue_range
+    let hue_tol = if recipe.skin_hue_range.is_finite() && recipe.skin_hue_range > 0.0 {
+        recipe.skin_hue_range.clamp(1.0, 180.0)
     } else {
         DEFAULT_SKIN_HUE_TOLERANCE
     };
 
-    let (l, a, b_val) = encoded_rgb_to_oklab(r, g, b);
+    let (l, a, b_val) = encoded_rgb_to_oklab_with(r, g, b, transfer);
     let chroma = (a * a + b_val * b_val).sqrt();
-    let mut hue = b_val.atan2(a).to_degrees();
-    if hue < 0.0 {
-        hue += 360.0;
-    }
+    let hue = b_val.atan2(a).to_degrees().rem_euclid(360.0);
 
     let skin_weight = calculate_skin_weight(hue, chroma, l, target_hue, hue_tol);
     if skin_weight <= 0.001 {
@@ -114,12 +124,7 @@ pub fn apply_skin_tone_uniformity(
     } else if diff < -180.0 {
         diff += 360.0;
     }
-    let mut new_hue = hue + (diff * u_hue) + (delta_hue * skin_weight);
-    if new_hue < 0.0 {
-        new_hue += 360.0;
-    } else if new_hue >= 360.0 {
-        new_hue -= 360.0;
-    }
+    let new_hue = (hue + (diff * u_hue) + (delta_hue * skin_weight)).rem_euclid(360.0);
 
     // 2. Saturation Uniformity: pull chroma toward target nominal skin chroma (~0.12 Oklab)
     let nominal_skin_chroma = 0.115f32;
@@ -130,7 +135,7 @@ pub fn apply_skin_tone_uniformity(
     let new_a = new_chroma * rad.cos();
     let new_b = new_chroma * rad.sin();
 
-    oklab_to_encoded_rgb(l, new_a, new_b)
+    oklab_to_encoded_rgb_with(l, new_a, new_b, transfer)
 }
 
 #[cfg(test)]

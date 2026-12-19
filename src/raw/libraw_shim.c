@@ -94,16 +94,23 @@ unsigned char* omaraw_extract_thumb_mem(void *handle, size_t *out_size) {
             *out_size = data_size;
         }
     } else if (thumb->type == LIBRAW_IMAGE_BITMAP) {
-        if (thumb->width > 0 && thumb->height > 0) {
-            char header[64];
-            int hlen = snprintf(header, sizeof(header), "P6\n%u %u\n255\n", (unsigned)thumb->width, (unsigned)thumb->height);
-            if (hlen > 0 && (size_t)hlen < sizeof(header) && SIZE_MAX - (size_t)hlen >= data_size) {
-                size_t total = (size_t)hlen + data_size;
-                buf = (unsigned char*)malloc(total);
-                if (buf) {
-                    memcpy(buf, header, (size_t)hlen);
-                    memcpy(buf + (size_t)hlen, thumb->data, data_size);
-                    *out_size = total;
+        if (thumb->width > 0 && thumb->height > 0 && thumb->bits == 8 && (thumb->colors == 1 || thumb->colors == 3)) {
+            size_t tw = (size_t)thumb->width;
+            size_t th = (size_t)thumb->height;
+            size_t tc = (size_t)thumb->colors;
+            if (th <= SIZE_MAX / tc && tw <= SIZE_MAX / (th * tc) && data_size >= tw * th * tc) {
+                const char *magic = (tc == 1) ? "P5" : "P6";
+                size_t expected = tw * th * tc;
+                char header[64];
+                int hlen = snprintf(header, sizeof(header), "%s\n%u %u\n255\n", magic, (unsigned)thumb->width, (unsigned)thumb->height);
+                if (hlen > 0 && (size_t)hlen < sizeof(header) && SIZE_MAX - (size_t)hlen >= expected) {
+                    size_t total = (size_t)hlen + expected;
+                    buf = (unsigned char*)malloc(total);
+                    if (buf) {
+                        memcpy(buf, header, (size_t)hlen);
+                        memcpy(buf + (size_t)hlen, thumb->data, expected);
+                        *out_size = total;
+                    }
                 }
             }
         }
@@ -157,12 +164,20 @@ unsigned char* omaraw_process_image(void *handle, int half_size, int quality, in
 
     int err = 0;
     libraw_processed_image_t *img = libraw_dcraw_make_mem_image(lr, &err);
-    if (!img || err != 0 || img->data_size == 0 || img->width == 0 || img->height == 0 || img->colors == 0) {
+    if (!img || err != 0 || img->type != LIBRAW_IMAGE_BITMAP || img->data_size == 0 || img->width == 0 || img->height == 0 || (img->colors != 1 && img->colors != 3 && img->colors != 4) || (img->bits != 8 && img->bits != 16)) {
         if (img) libraw_dcraw_clear_mem(img);
         return NULL;
     }
 
     size_t data_size = (size_t)img->data_size;
+    size_t bytes_per_sample = (size_t)(img->bits / 8);
+    size_t iw = (size_t)img->width;
+    size_t ih = (size_t)img->height;
+    size_t ic = (size_t)img->colors;
+    if (ic > SIZE_MAX / bytes_per_sample || ih > SIZE_MAX / (ic * bytes_per_sample) || iw > SIZE_MAX / (ih * ic * bytes_per_sample) || data_size < iw * ih * ic * bytes_per_sample) {
+        libraw_dcraw_clear_mem(img);
+        return NULL;
+    }
     // Allocate continuous buffer to return to Rust with fail-closed safety
     unsigned char *buf = (unsigned char*)malloc(data_size);
     if (!buf) {

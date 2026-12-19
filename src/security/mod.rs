@@ -1794,6 +1794,50 @@ impl TempDirGuard {
         ))
     }
 
+    /// Creates a private `0700` temporary directory inside a user-chosen folder (which may be a
+    /// symlink or mount), without modifying the parent directory's permissions.
+    pub fn create_private_in_user_dir(parent: &Path, prefix: &str) -> io::Result<Self> {
+        use std::ffi::CString;
+
+        let user_parent = SecureDir::open_user_dir(parent)?;
+        let pid = std::process::id();
+        for _ in 0..32 {
+            let seq = TEMP_GUARD_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let name = format!("{prefix}_{pid}_{seq}");
+            let c_name = CString::new(name.as_str())
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+            // SAFETY: user_parent.fd is an open directory FD and c_name is NUL-terminated.
+            let ret = unsafe { libc::mkdirat(user_parent.fd, c_name.as_ptr(), 0o700) };
+            if ret == 0 {
+                // SAFETY: user_parent.fd and c_name refer to the directory we just created.
+                let dir_fd = unsafe {
+                    libc::openat(
+                        user_parent.fd,
+                        c_name.as_ptr(),
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+                if dir_fd >= 0 {
+                    // SAFETY: dir_fd is exclusively owned here and closed immediately after fchmod.
+                    unsafe {
+                        let _ = libc::fchmod(dir_fd, 0o700);
+                        libc::close(dir_fd);
+                    }
+                }
+                return Ok(Self { path: parent.join(name) });
+            }
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::AlreadyExists {
+                continue;
+            }
+            return Err(err);
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "Failed to allocate a unique temporary directory after 32 attempts",
+        ))
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

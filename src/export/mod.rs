@@ -112,8 +112,7 @@ pub fn export_photo<P: AsRef<Path>>(
 
     // Resolve output directory early so both HDR/EXR and SDR paths share destination setup
     let expanded_dir = if options.output_dir.starts_with("~/") {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-        PathBuf::from(home).join(&options.output_dir[2..])
+        crate::paths::home_dir().join(&options.output_dir[2..])
     } else {
         PathBuf::from(&options.output_dir)
     };
@@ -121,7 +120,7 @@ pub fn export_photo<P: AsRef<Path>>(
     crate::security::SecureDir::open_user_dir(&expanded_dir)
         .map_err(|e| format!("Failed to create export directory: {}", e))?;
 
-    let stem = raw_path
+    let raw_stem = raw_path
         .as_ref()
         .file_stem()
         .and_then(|s| s.to_str())
@@ -131,10 +130,17 @@ pub fn export_photo<P: AsRef<Path>>(
         "tiff" => "tif",
         other => other,
     };
-    let out_filename = match options.name_tag.as_deref().map(sanitize_name_tag) {
-        Some(tag) if !tag.is_empty() => format!("{}_{}_omastudio.{}", stem, tag, ext),
-        _ => format!("{}_omastudio.{}", stem, ext),
+    let suffix = match options.name_tag.as_deref().map(sanitize_name_tag) {
+        Some(tag) if !tag.is_empty() => format!("_{}_omastudio.{}", tag, ext),
+        _ => format!("_omastudio.{}", ext),
     };
+    let max_stem_bytes = 255usize.saturating_sub(suffix.len()).max(1);
+    let mut end = raw_stem.len().min(max_stem_bytes);
+    while end > 0 && !raw_stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    let stem = if end == 0 { "photo" } else { &raw_stem[..end] };
+    let out_filename = format!("{}{}", stem, suffix);
     let final_dest = expanded_dir.join(&out_filename);
     let quality = options.quality.clamp(1, 100);
     let artist = options.artist_copyright.as_deref().filter(|a| !a.trim().is_empty());
@@ -179,23 +185,23 @@ pub fn export_photo<P: AsRef<Path>>(
             crate::security::atomic_write_user(&final_dest, &buf)
                 .map_err(|e| format!("Failed to securely write OpenEXR file: {}", e))?;
         } else if matches!(options.hdr_mode, HdrMode::Pq10 | HdrMode::Hlg10) {
-            let linear_rec2020 = hdr::linearize_and_convert_f32(
+            let mut linear_rec2020 = hdr::linearize_and_convert_f32(
                 &f32_display,
                 transfer,
                 decoded_space,
                 icc::primaries(OutputColorSpace::Rec2020),
             );
+            if let Some(ref wm) = options.watermark {
+                let meta_opt = raw.get_metadata().ok();
+                watermark::apply_watermark_linear_f32(&mut linear_rec2020, out_w, out_h, wm, meta_opt.as_ref());
+            }
             let hdr_16 = hdr::encode_hdr_16_from_linear_rec2020(&linear_rec2020, options.hdr_mode);
             let hdr_buf: ImageBuffer<Rgb<u16>, Vec<u16>> = ImageBuffer::from_raw(out_w, out_h, hdr_16)
                 .ok_or_else(|| "Failed to construct 16-bit HDR ImageBuffer".to_string())?;
-            let mut hdr_img = DynamicImage::ImageRgb16(hdr_buf);
-            if let Some(ref wm) = options.watermark {
-                let meta_opt = raw.get_metadata().ok();
-                watermark::apply_watermark(&mut hdr_img, wm, meta_opt.as_ref());
-            }
+            let hdr_img = DynamicImage::ImageRgb16(hdr_buf);
             // Do not embed an sRGB iCCP chunk in PQ/HLG intermediate PNGs: CICP defines the space.
             let tmp = TempPng::write(&expanded_dir, &hdr_img, None)?;
-            let stage = StagedOutput::new(&final_dest, ext);
+            let stage = StagedOutput::new(&final_dest, ext)?;
             match fmt.as_str() {
                 "avif" => {
                     let mut cmd = secure_command("avifenc");
@@ -236,45 +242,54 @@ pub fn export_photo<P: AsRef<Path>>(
                 other => return Err(format!("Unsupported HDR export format: {}", other)),
             }
         } else if let HdrMode::GainMap { headroom_stops } = options.hdr_mode {
-            // SDR base image in sRGB (same dimensions & crop/resize as HDR alternate)
-            let mut sdr_u16: Vec<u16> = f32_display
-                .par_iter()
-                .map(|&v| (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16)
-                .collect();
-            if decoded_space != OutputColorSpace::Srgb {
-                icc::convert_rgb16(
-                    &mut sdr_u16,
-                    &icc::builtin_profile(decoded_space),
-                    &icc::builtin_profile(OutputColorSpace::Srgb),
-                    options.rendering_intent,
-                )?;
-            }
-            let sdr_buf: ImageBuffer<Rgb<u16>, Vec<u16>> = ImageBuffer::from_raw(out_w, out_h, sdr_u16)
-                .ok_or_else(|| "Failed to construct 16-bit SDR base ImageBuffer".to_string())?;
-            let mut sdr_img = DynamicImage::ImageRgb16(sdr_buf);
-            if let Some(ref wm) = options.watermark {
-                let meta_opt = raw.get_metadata().ok();
-                watermark::apply_watermark(&mut sdr_img, wm, meta_opt.as_ref());
-            }
-
-            // HDR alternate image in linear BT.2020 -> PQ
-            let linear_rec2020 = hdr::linearize_and_convert_f32(
+            // HDR alternate image in linear BT.2020 (1.0 = 203-nit SDR diffuse white).
+            let mut linear_rec2020 = hdr::linearize_and_convert_f32(
                 &f32_display,
                 transfer,
                 decoded_space,
                 icc::primaries(OutputColorSpace::Rec2020),
             );
-            let stage = StagedOutput::new(&final_dest, ext);
+            let sdr_u16: Vec<u16> = if let Some(ref wm) = options.watermark {
+                let meta_opt = raw.get_metadata().ok();
+                // Apply watermark once in linear Rec.2020 before splitting SDR & HDR so
+                // Ultra HDR / ISO 21496-1 gain maps remain flat across the watermark.
+                watermark::apply_watermark_linear_f32(&mut linear_rec2020, out_w, out_h, wm, meta_opt.as_ref());
+                let linear_srgb = hdr::linearize_and_convert_f32(
+                    &linear_rec2020,
+                    crate::pipeline::transfer::Transfer::linear(),
+                    OutputColorSpace::Rec2020,
+                    icc::primaries(OutputColorSpace::Srgb),
+                );
+                let srgb_tf = crate::pipeline::transfer::Transfer::srgb();
+                linear_srgb
+                    .par_iter()
+                    .map(|&v| (srgb_tf.encode(v.clamp(0.0, 1.0)).clamp(0.0, 1.0) * 65535.0 + 0.5) as u16)
+                    .collect()
+            } else {
+                let mut u16_buf: Vec<u16> = f32_display
+                    .par_iter()
+                    .map(|&v| (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16)
+                    .collect();
+                if decoded_space != OutputColorSpace::Srgb {
+                    icc::convert_rgb16(
+                        &mut u16_buf,
+                        &icc::builtin_profile(decoded_space),
+                        &icc::builtin_profile(OutputColorSpace::Srgb),
+                        options.rendering_intent,
+                    )?;
+                }
+                u16_buf
+            };
+            let sdr_buf: ImageBuffer<Rgb<u16>, Vec<u16>> = ImageBuffer::from_raw(out_w, out_h, sdr_u16)
+                .ok_or_else(|| "Failed to construct 16-bit SDR base ImageBuffer".to_string())?;
+            let sdr_img = DynamicImage::ImageRgb16(sdr_buf);
+            let stage = StagedOutput::new(&final_dest, ext)?;
             match fmt.as_str() {
                 "avif" => {
                     let hdr_16 = hdr::encode_hdr_16_from_linear_rec2020(&linear_rec2020, options.hdr_mode);
                     let hdr_buf: ImageBuffer<Rgb<u16>, Vec<u16>> = ImageBuffer::from_raw(out_w, out_h, hdr_16)
                         .ok_or_else(|| "Failed to construct 16-bit HDR alternate ImageBuffer".to_string())?;
-                    let mut hdr_img = DynamicImage::ImageRgb16(hdr_buf);
-                    if let Some(ref wm) = options.watermark {
-                        let meta_opt = raw.get_metadata().ok();
-                        watermark::apply_watermark(&mut hdr_img, wm, meta_opt.as_ref());
-                    }
+                    let hdr_img = DynamicImage::ImageRgb16(hdr_buf);
                     let tmp_sdr = TempPng::write(&expanded_dir, &sdr_img, None)?;
                     let tmp_hdr = TempPng::write(&expanded_dir, &hdr_img, None)?;
                     let mut cmd = secure_command("avifgainmaputil");
@@ -456,7 +471,7 @@ pub fn export_photo<P: AsRef<Path>>(
         match fmt.as_str() {
             "jxl" => {
                 let tmp = TempPng::write(&expanded_dir, &dyn_img, icc_bytes)?;
-                let stage = StagedOutput::new(&final_dest, ext);
+                let stage = StagedOutput::new(&final_dest, ext)?;
                 let mut cmd = secure_command("cjxl");
                 for arg in hdr::build_cjxl_args(&tmp.0, stage.stage_path(), quality, HdrMode::Sdr) {
                     cmd.arg(arg);
@@ -466,7 +481,7 @@ pub fn export_photo<P: AsRef<Path>>(
             }
             "avif" => {
                 let tmp = TempPng::write(&expanded_dir, &dyn_img, icc_bytes)?;
-                let stage = StagedOutput::new(&final_dest, ext);
+                let stage = StagedOutput::new(&final_dest, ext)?;
                 let mut cmd = secure_command("avifenc");
                 for arg in hdr::build_avifenc_args(&tmp.0, stage.stage_path(), depth, quality, HdrMode::Sdr) {
                     cmd.arg(arg);
@@ -489,7 +504,7 @@ pub fn export_photo<P: AsRef<Path>>(
             }
             "heic" => {
                 let tmp = TempPng::write(&expanded_dir, &dyn_img, icc_bytes)?;
-                let stage = StagedOutput::new(&final_dest, ext);
+                let stage = StagedOutput::new(&final_dest, ext)?;
                 let mut cmd = secure_command("heif-enc");
                 for arg in hdr::build_heif_enc_args(&tmp.0, stage.stage_path(), depth, quality, HdrMode::Sdr) {
                     cmd.arg(arg);
@@ -503,7 +518,7 @@ pub fn export_photo<P: AsRef<Path>>(
                 // falling back to lossless would silently write files many times larger.
                 if quality < 100 {
                     let tmp = TempPng::write(&expanded_dir, &dyn_img, icc_bytes)?;
-                    let stage = StagedOutput::new(&final_dest, ext);
+                    let stage = StagedOutput::new(&final_dest, ext)?;
                     let mut cmd = secure_command("cwebp");
                     cmd.arg("-q").arg(quality.to_string()).arg("-m").arg("6").arg("-metadata").arg("icc")
                         .arg("-o").arg(stage.stage_path()).arg("--").arg(&tmp.0);
@@ -696,8 +711,6 @@ pub fn effective_bit_depth(format: &str, requested: u8) -> u8 {
     if allowed.contains(&requested) { requested } else { best }
 }
 
-static EXPORT_TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// Creates a private (`0o600`), exclusive (`O_CREAT | O_EXCL | O_NOFOLLOW`), compact-named
 /// temporary file inside `dir`. Omits the source `stem` so 240–255 byte export filenames
 /// never overflow Linux `NAME_MAX` (255 bytes) with `ENAMETOOLONG`.
@@ -775,21 +788,22 @@ impl Drop for TempBytes {
 /// work, and atomically renames into `dest` only on `commit()`. Drops unlink the incomplete
 /// stage file on any error.
 struct StagedOutput {
+    _stage_dir: crate::security::TempDirGuard,
     stage: PathBuf,
     dest: PathBuf,
     committed: bool,
 }
 
 impl StagedOutput {
-    fn new(dest: &Path, ext: &str) -> Self {
+    fn new(dest: &Path, ext: &str) -> Result<Self, String> {
         let dir = match dest.parent() {
             Some(p) if !p.as_os_str().is_empty() => p,
             _ => Path::new("."),
         };
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let seq = EXPORT_TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let stage = dir.join(format!(".tmp_export_{}_{}_{}.{}", std::process::id(), seq, nanos, ext));
-        Self { stage, dest: dest.to_path_buf(), committed: false }
+        let stage_dir = crate::security::TempDirGuard::create_private_in_user_dir(dir, ".tmp_export")
+            .map_err(|e| format!("Failed to create private export staging directory: {}", e))?;
+        let stage = stage_dir.path().join(format!("out.{}", ext));
+        Ok(Self { _stage_dir: stage_dir, stage, dest: dest.to_path_buf(), committed: false })
     }
 
     fn stage_path(&self) -> &Path {
@@ -799,8 +813,18 @@ impl StagedOutput {
     fn commit(mut self) -> Result<(), String> {
         let meta = fs::symlink_metadata(&self.stage)
             .map_err(|e| format!("Encoder did not produce staged output: {}", e))?;
-        if meta.file_type().is_symlink() || meta.len() == 0 {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() == 0 {
             return Err("Encoder produced invalid or empty staged output".to_string());
+        }
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(&self.stage)
+                .map_err(|e| format!("Failed to verify staged output: {}", e))?;
+            file.sync_all()
+                .map_err(|e| format!("Failed to sync staged output: {}", e))?;
         }
         fs::rename(&self.stage, &self.dest)
             .map_err(|e| format!("Failed to finalize export {}: {}", self.dest.display(), e))?;
@@ -869,6 +893,13 @@ fn build_exiftool_args(
         // The export carries its own ICC profile or CICP; a profile copied from the
         // camera file would replace it
         args.push(OsString::from("--ICC_Profile:all"));
+        // Preserve freshly encoded Ultra HDR / ISO 21496-1 gain map containers and XMP.
+        if matches!(options.hdr_mode, HdrMode::GainMap { .. }) {
+            args.push(OsString::from("--MPF:all"));
+            args.push(OsString::from("--XMP-hdrgm:all"));
+            args.push(OsString::from("--XMP-Container:all"));
+            args.push(OsString::from("--XMP-GContainer:all"));
+        }
         // EXIF can only name sRGB; PQ/HLG or wide-gamut profiles are "uncalibrated" there
         let srgb = match options.hdr_mode {
             HdrMode::Pq10 | HdrMode::Hlg10 => false,
@@ -1255,7 +1286,7 @@ mod tests {
 
         // Dropped without commit leaves no stage file and does not create dest
         let abandoned_stage = {
-            let s = StagedOutput::new(&dest, "jxl");
+            let s = StagedOutput::new(&dest, "jxl").unwrap();
             fs::write(s.stage_path(), b"partial").unwrap();
             s.stage_path().to_path_buf()
         };
@@ -1263,7 +1294,7 @@ mod tests {
         assert!(!dest.exists());
 
         // Committed stage atomically appears at dest
-        let s = StagedOutput::new(&dest, "jxl");
+        let s = StagedOutput::new(&dest, "jxl").unwrap();
         fs::write(s.stage_path(), b"complete-jxl").unwrap();
         s.commit().unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"complete-jxl");

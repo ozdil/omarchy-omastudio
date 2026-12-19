@@ -166,8 +166,9 @@ impl Transport for UsbTransport {
             header_zlps = 0;
             data.extend(chunk);
         }
+        const MAX_USB_CONTAINER_BYTES: usize = 256 * 1024 * 1024;
         let len = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) as usize;
-        if !(12..=super::MAX_DATA).contains(&len) {
+        if !(12..=MAX_USB_CONTAINER_BYTES.min(super::MAX_DATA)).contains(&len) {
             return Err(Error::Protocol(format!("container length {}", len)));
         }
         data.reserve(len.saturating_sub(data.len()).min(MAX_INITIAL_RESERVE));

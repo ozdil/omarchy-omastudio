@@ -142,7 +142,7 @@ pub fn cap_preview_f32(data: &[f32], width: u32, height: u32) -> (Vec<f32>, u32,
 
 /// Decodes `path` at full resolution on a background thread and stores it in the cache
 /// if that photo is still the current one.
-pub fn spawn_full_decode(cache: Arc<Mutex<DaemonCache>>, path: String) {
+pub fn spawn_full_decode(cache: Arc<Mutex<DaemonCache>>, path: String) -> std::thread::JoinHandle<()> {
     // One full-resolution decode at a time: a 100 MP frame needs over a gigabyte, and
     // stepping through a folder must not start one per photo passed on the way.
     static FULL_DECODE: Mutex<()> = Mutex::new(());
@@ -183,7 +183,7 @@ pub fn spawn_full_decode(cache: Arc<Mutex<DaemonCache>>, path: String) {
         c.full_retouched = None;
         drop(c);
         print_json(&ResponseWrapper::ok_action("full_ready", ready).with_context(None, Some(path)));
-    });
+    })
 }
 
 /// The full-resolution frame with `spots` applied, reusing the last result while the
@@ -196,24 +196,33 @@ pub fn retouched_full(
     if spots.is_empty() {
         return full;
     }
-    let FullPixels::U16(ref u16_data) = full.data else {
-        return full;
-    };
     if let Some((base, cached_spots, done)) = &cache.lock().unwrap_or_else(|e| e.into_inner()).full_retouched
         && Arc::ptr_eq(base, &full)
         && cached_spots.as_slice() == spots
     {
         return done.clone();
     }
-    let done = match pipeline::retouch::apply(u16_data, full.width, full.height, 3, spots) {
-        std::borrow::Cow::Borrowed(_) => return full,
-        std::borrow::Cow::Owned(data) => Arc::new(FullFrame {
-            data: FullPixels::U16(data),
-            width: full.width,
-            height: full.height,
-            transfer: full.transfer,
-            baseline_exposure: full.baseline_exposure,
-        }),
+    let done = match &full.data {
+        FullPixels::U16(u16_data) => match pipeline::retouch::apply(u16_data, full.width, full.height, 3, spots) {
+            std::borrow::Cow::Borrowed(_) => return full,
+            std::borrow::Cow::Owned(data) => Arc::new(FullFrame {
+                data: FullPixels::U16(data),
+                width: full.width,
+                height: full.height,
+                transfer: full.transfer,
+                baseline_exposure: full.baseline_exposure,
+            }),
+        },
+        FullPixels::F32(f32_data) => match pipeline::retouch::apply_f32(f32_data, full.width, full.height, 3, spots) {
+            std::borrow::Cow::Borrowed(_) => return full,
+            std::borrow::Cow::Owned(data) => Arc::new(FullFrame {
+                data: FullPixels::F32(data),
+                width: full.width,
+                height: full.height,
+                transfer: full.transfer,
+                baseline_exposure: full.baseline_exposure,
+            }),
+        },
     };
     cache.lock().unwrap_or_else(|e| e.into_inner()).full_retouched = Some((full, spots.to_vec(), done.clone()));
     done
@@ -223,7 +232,19 @@ pub fn retouched_full(
 /// frame: box-filtered when reducing, bilinear when enlarging.
 pub fn resample_rect_u16(data: &[u16], fw: usize, fh: usize, scale: f64, rect: (usize, usize, usize, usize)) -> Vec<u16> {
     let (rx, ry, rw, rh) = rect;
-    let mut out = vec![0u16; rw * rh * 3];
+    if fw == 0 || fh == 0 || rw == 0 || rh == 0 || !scale.is_finite() || scale <= 0.0 {
+        return Vec::new();
+    }
+    let Some(expected) = fw.checked_mul(fh).and_then(|n| n.checked_mul(3)) else {
+        return Vec::new();
+    };
+    let Some(out_len) = rw.checked_mul(rh).and_then(|n| n.checked_mul(3)) else {
+        return Vec::new();
+    };
+    if data.len() < expected {
+        return Vec::new();
+    }
+    let mut out = vec![0u16; out_len];
     out.par_chunks_mut(rw * 3).enumerate().for_each(|(j, row)| {
         let vy = ry + j;
         for i in 0..rw {
@@ -274,7 +295,19 @@ pub fn resample_rect_u16(data: &[u16], fw: usize, fh: usize, scale: f64, rect: (
 /// Unclipped scene-linear `f32` version of [`resample_rect_u16`] preserving HDR `> 1.0` headroom.
 pub fn resample_rect_f32(data: &[f32], fw: usize, fh: usize, scale: f64, rect: (usize, usize, usize, usize)) -> Vec<f32> {
     let (rx, ry, rw, rh) = rect;
-    let mut out = vec![0.0f32; rw * rh * 3];
+    if fw == 0 || fh == 0 || rw == 0 || rh == 0 || !scale.is_finite() || scale <= 0.0 {
+        return Vec::new();
+    }
+    let Some(expected) = fw.checked_mul(fh).and_then(|n| n.checked_mul(3)) else {
+        return Vec::new();
+    };
+    let Some(out_len) = rw.checked_mul(rh).and_then(|n| n.checked_mul(3)) else {
+        return Vec::new();
+    };
+    if data.len() < expected {
+        return Vec::new();
+    }
+    let mut out = vec![0.0f32; out_len];
     out.par_chunks_mut(rw * 3).enumerate().for_each(|(j, row)| {
         let vy = ry + j;
         for i in 0..rw {
