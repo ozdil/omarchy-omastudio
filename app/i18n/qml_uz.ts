@@ -139,6 +139,10 @@
         <source>Close</source>
         <translation>Yopish</translation>
     </message>
+    <message>
+        <source>CPU</source>
+        <translation>CPU</translation>
+    </message>
 </context>
 <context>
     <name>AdjustTab</name>
@@ -1020,6 +1024,10 @@
     <message>
         <source>Encoded in BT.2020 with CICP metadata; ignores the SDR ICC profile.</source>
         <translation>CICP metamaʼlumotlari bilan BT.2020 da kodlanadi; SDR ICC profilini eʼtiborsiz qoldiradi.</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 px</translation>
     </message>
 </context>
 <context>
@@ -2730,6 +2738,10 @@
     <message>
         <source>Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.</source>
         <translation>Majenta rang profil chiqara olmaydigan ranglarni belgilaydi. Oldindan koʻrish sRGB da boʻlgani uchun Adobe RGB kabi kengroq fazolarda ogohlantirish chiqmaydi.</translation>
+    </message>
+    <message>
+        <source>Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.</source>
+        <translation>Majenta profil takrorlay olmaydigan ranglarni belgilaydi. Keng gamutli ko&apos;rib chiqish (%1) faol.</translation>
     </message>
 </context>
 <context>

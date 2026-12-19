@@ -243,12 +243,13 @@ impl OutputColorDesc {
             _ => classify_xy_gamut(self.primaries_xy),
         };
 
-        let (color_space, color_space_code) = match gamut {
-            2 => ("bt2020", 2),
-            1 => ("display_p3", 1),
-            _ => ("srgb", 0),
+        let (color_space, color_space_code, prefer_hdr_float) = match (gamut, self.tf_named) {
+            (2, Some(TF_ST2084_PQ)) => ("bt2100_pq", 3, false),
+            (2, Some(TF_HLG)) => ("bt2100_hlg", 4, false),
+            (2, _) => ("bt2020", 2, hdr_active),
+            (1, _) => ("display_p3", 1, hdr_active),
+            _ => ("srgb", 0, hdr_active),
         };
-        let prefer_hdr_float = hdr_active;
         let prefer_10bit = hdr_active || gamut > 0;
 
         DisplayColorInfo {
@@ -398,10 +399,8 @@ impl WireReader {
         };
         // Control buffer large enough for up to 16 SCM_RIGHTS FDs, aligned to `libc::cmsghdr`.
         let mut cmsg_buf = AlignedCmsgBuf::<256>::zeroed();
-        let mut hdr: libc::msghdr = unsafe {
-            // SAFETY: zero-initializing POSIX `msghdr` is standard and all fields are set below.
-            std::mem::zeroed()
-        };
+        // SAFETY: zero-initializing POSIX `msghdr` is standard and all fields are set below.
+        let mut hdr: libc::msghdr = unsafe { std::mem::zeroed() };
         hdr.msg_iov = &mut iov;
         hdr.msg_iovlen = 1;
         hdr.msg_control = cmsg_buf.bytes.as_mut_ptr().cast();
@@ -662,10 +661,8 @@ mod tests {
             iov_len: data.len(),
         };
         let mut cmsg_buf = AlignedCmsgBuf::<64>::zeroed();
-        let mut hdr: libc::msghdr = unsafe {
-            // SAFETY: zero-initialized POSIX `msghdr` populated below.
-            std::mem::zeroed()
-        };
+        // SAFETY: zero-initialized POSIX `msghdr` populated below.
+        let mut hdr: libc::msghdr = unsafe { std::mem::zeroed() };
         hdr.msg_iov = &mut iov;
         hdr.msg_iovlen = 1;
         hdr.msg_control = cmsg_buf.bytes.as_mut_ptr().cast();
@@ -772,10 +769,10 @@ mod tests {
 
         assert!(info.protocol_supported);
         assert!(info.hdr_active);
-        assert!(info.prefer_hdr_float);
+        assert!(!info.prefer_hdr_float);
         assert!(info.prefer_10bit);
-        assert_eq!(info.color_space, "bt2020");
-        assert_eq!(info.color_space_code, 2);
+        assert_eq!(info.color_space, "bt2100_pq");
+        assert_eq!(info.color_space_code, 3);
         assert_eq!(info.max_luminance_nits, 1000);
         assert_eq!(info.sdr_white_nits, 203);
     }

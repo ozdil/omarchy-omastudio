@@ -139,6 +139,10 @@
         <source>Close</source>
         <translation>Funga</translation>
     </message>
+    <message>
+        <source>CPU</source>
+        <translation>CPU</translation>
+    </message>
 </context>
 <context>
     <name>AdjustTab</name>
@@ -1020,6 +1024,10 @@
     <message>
         <source>Encoded in BT.2020 with CICP metadata; ignores the SDR ICC profile.</source>
         <translation>Imesimbwa kwa BT.2020 pamoja na data-meta za CICP; inapuuza wasifu wa SDR ICC.</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 px</translation>
     </message>
 </context>
 <context>
@@ -2730,6 +2738,10 @@
     <message>
         <source>Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.</source>
         <translation>Zambarau nyekundu huweka alama kwenye rangi ambazo wasifu hauwezi kuzitoa. Hakiki ni sRGB, hivyo nafasi pana zaidi kama Adobe RGB hazionyeshi maonyo.</translation>
+    </message>
+    <message>
+        <source>Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.</source>
+        <translation>Majenta inaashiria rangi ambazo wasifu hauwezi kutoa. Onyesho la awali la wigo mpana (%1) linatumika.</translation>
     </message>
 </context>
 <context>

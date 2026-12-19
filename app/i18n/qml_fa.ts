@@ -139,6 +139,10 @@
         <source>Close</source>
         <translation>بستن</translation>
     </message>
+    <message>
+        <source>CPU</source>
+        <translation>پردازنده</translation>
+    </message>
 </context>
 <context>
     <name>AdjustTab</name>
@@ -1019,6 +1023,10 @@
     <message>
         <source>Encoded in BT.2020 with CICP metadata; ignores the SDR ICC profile.</source>
         <translation>در BT.2020 با فراداده CICP کدگذاری می‌شود؛ نمایه ICC مربوط به SDR نادیده گرفته می‌شود.</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 پیکسل</translation>
     </message>
 </context>
 <context>
@@ -2723,6 +2731,10 @@
     <message>
         <source>Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.</source>
         <translation>سرخابی رنگ‌هایی را نشان می‌دهد که پروفایل نمی‌تواند بازتولید کند. پیش‌نمایش sRGB است، پس فضاهای گسترده‌تر مانند Adobe RGB هشداری نشان نمی‌دهند.</translation>
+    </message>
+    <message>
+        <source>Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.</source>
+        <translation>رنگ سرخابی رنگ‌هایی را که پروفایل نمی‌تواند بازتولید کند مشخص می‌کند. پیش‌نمایش گستره رنگ وسیع (%1) فعال است.</translation>
     </message>
 </context>
 <context>

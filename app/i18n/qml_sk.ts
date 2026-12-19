@@ -139,6 +139,10 @@
         <source>Close</source>
         <translation>Zavrieť</translation>
     </message>
+    <message>
+        <source>CPU</source>
+        <translation>CPU</translation>
+    </message>
 </context>
 <context>
     <name>AdjustTab</name>
@@ -1021,6 +1025,10 @@
     <message>
         <source>Encoded in BT.2020 with CICP metadata; ignores the SDR ICC profile.</source>
         <translation>Kódované v BT.2020 s metadátami CICP; profil ICC pre SDR sa ignoruje.</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 px</translation>
     </message>
 </context>
 <context>
@@ -2737,6 +2745,10 @@
     <message>
         <source>Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.</source>
         <translation>Purpurová označuje farby, ktoré profil nedokáže reprodukovať. Náhľad je v sRGB, preto širšie priestory ako Adobe RGB nezobrazujú upozornenia.</translation>
+    </message>
+    <message>
+        <source>Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.</source>
+        <translation>Purpurová označuje farby, ktoré profil nedokáže reprodukovať. Aktívny je náhľad so širokým gamutom (%1).</translation>
     </message>
 </context>
 <context>

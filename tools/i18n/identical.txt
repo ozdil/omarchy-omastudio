@@ -168,6 +168,8 @@ tr:Histogram
 tr:HDR, video
 3840 px
 2048 px
+%1 px
+CPU
 de:Tabs
 de:Format
 de:Linear, VFX

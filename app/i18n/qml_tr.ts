@@ -139,6 +139,10 @@
         <source>Close</source>
         <translation>Kapat</translation>
     </message>
+    <message>
+        <source>CPU</source>
+        <translation>CPU</translation>
+    </message>
 </context>
 <context>
     <name>AdjustTab</name>
@@ -268,7 +272,7 @@
     </message>
     <message>
         <source>Tint</source>
-        <translation>Ton</translation>
+        <translation>Renk tonu</translation>
     </message>
     <message>
         <source>Tone</source>
@@ -942,7 +946,7 @@
     </message>
     <message>
         <source>Sets the crop and output sharpening for a platform. Click it again to go back to your own.</source>
-        <translation>Bir platform için kırpma ve çıkış keskinleştirmesini ayarlar. Kendi ayarlarına dönmek için yeniden tıkla.</translation>
+        <translation>Bir platform için kırpma ve çıkış keskinleştirmesini ayarlar. Kendi ayarlarınıza dönmek için yeniden tıklayın.</translation>
     </message>
     <message>
         <source>Watermark</source>
@@ -1019,6 +1023,10 @@
     <message>
         <source>Encoded in BT.2020 with CICP metadata; ignores the SDR ICC profile.</source>
         <translation>CICP üst verisiyle BT.2020 olarak kodlanır; SDR ICC profili yok sayılır.</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 piksel</translation>
     </message>
 </context>
 <context>
@@ -2264,7 +2272,7 @@
     </message>
     <message>
         <source>Send to %1</source>
-        <translation>%1 ile gönder</translation>
+        <translation>%1 ajanına gönder</translation>
     </message>
 </context>
 <context>
@@ -2530,7 +2538,7 @@
     </message>
     <message>
         <source>Clipped shadows. Click to show them on the photo.</source>
-        <translation>Kırpılan gölgeler. Fotoğrafta göstermek için tıkla.</translation>
+        <translation>Kırpılan gölgeler. Fotoğrafta göstermek için tıklayın.</translation>
     </message>
     <message>
         <source>[H] %1%</source>
@@ -2539,7 +2547,7 @@
     </message>
     <message>
         <source>Clipped highlights. Click to show them on the photo.</source>
-        <translation>Kırpılan parlak alanlar. Fotoğrafta göstermek için tıkla.</translation>
+        <translation>Kırpılan parlak alanlar. Fotoğrafta göstermek için tıklayın.</translation>
     </message>
     <message>
         <source>No photo</source>
@@ -2724,6 +2732,10 @@
         <source>Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.</source>
         <translation>Macenta, profilin üretemediği renkleri işaretler. Önizleme sRGB olduğundan Adobe RGB gibi daha geniş alanlarda uyarı görünmez.</translation>
     </message>
+    <message>
+        <source>Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.</source>
+        <translation>Macenta, profilin üretemediği renkleri işaretler. Geniş gamutlu önizleme (%1) etkin.</translation>
+    </message>
 </context>
 <context>
     <name>TopBar</name>
@@ -2733,7 +2745,7 @@
     </message>
     <message>
         <source>Pick</source>
-        <translation>Seçildi</translation>
+        <translation>Seç</translation>
     </message>
     <message>
         <source>Reject (X)</source>
@@ -2878,7 +2890,7 @@
     </message>
     <message>
         <source>Peaking</source>
-        <translation>Odak</translation>
+        <translation>Odak vurgusu</translation>
     </message>
     <message>
         <source>Focus peaking (Shift+F): marks the sharpest edges in green</source>

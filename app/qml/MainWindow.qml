@@ -154,6 +154,9 @@ Rectangle {
     property string currentGradeVersion: "A"
     property var gradeVersions: ({ "A": null, "B": null, "C": null, "D": null })
 
+    // Active look preset name persisted across saves/reloads/grade versions
+    property string activePresetName: ""
+    property string lastLocalFolder: "~/Pictures"
     // Film Simulation & Medium Format Sensor Profiles
     property string activeFilmSimulation: "none"
     property real activeFilmSimIntensity: 1.0
@@ -559,8 +562,10 @@ Rectangle {
     onCompareModeChanged: {
         if (root.compareMode) {
             root.requestReference();
-            if (root.viewport && root.viewport.imageSource.indexOf("dmabuf://") === 0)
+            if (root.viewport && root.viewport.imageSource.indexOf("dmabuf://") === 0) {
+                root.viewport.clearDmaBuf();
                 root.requestRender();
+            }
         } else {
             root.referenceImage = "";
         }
@@ -708,6 +713,7 @@ Rectangle {
         root.viewport.rotationAngle = 0.0;
         root.viewport.flipH = false;
         root.viewport.flipV = false;
+        root.activePresetName = "";
         if (root.presetSel) root.presetSel.activePreset = "";
         root.exportDialog.socialOptimizer.activePlatform = "";
         root.preSocialRecipe = null;
@@ -827,7 +833,7 @@ Rectangle {
             "crop_aspect": root.cropAspect,
             "rating": root.photoRating,
             "flag": root.photoFlag,
-            "preset_name": null
+            "preset_name": root.activePresetName !== "" ? root.activePresetName : null
         };
     }
 
@@ -861,7 +867,6 @@ Rectangle {
     function aiMask(kind) {
         if (root.activePhotoPath === "") return "Error: no photo open";
         if (kind !== "subject" && kind !== "sky") return "Error: kind must be subject or sky";
-        root.pushUndoState();
         root.layersPanel.addAiLayer(kind);
         return "OK";
     }
@@ -1001,6 +1006,8 @@ Rectangle {
         root.photoFlag = r.flag || "none";
         root.highlightReconstruct = r.highlight_reconstruct !== undefined ? Boolean(r.highlight_reconstruct) : true;
         root.filmicAgx = Boolean(r.filmic_agx);
+        root.activePresetName = r.preset_name || "";
+        if (root.presetSel) root.presetSel.activePreset = root.activePresetName;
 
         // Programmatic recipe changes (load, undo, paste, AI) are not user edits
         historyController.setBaseline(JSON.stringify(root.buildRecipeObject()));
@@ -1117,6 +1124,10 @@ Rectangle {
         if (r.flag !== undefined) root.photoFlag = r.flag || "none";
         if (r.highlight_reconstruct !== undefined) root.highlightReconstruct = Boolean(r.highlight_reconstruct);
         if (r.filmic_agx !== undefined) root.filmicAgx = Boolean(r.filmic_agx);
+        if (r.preset_name !== undefined) {
+            root.activePresetName = r.preset_name || "";
+            if (root.presetSel) root.presetSel.activePreset = root.activePresetName;
+        }
 
         historyController.setBaseline(JSON.stringify(root.buildRecipeObject()));
         requestRender();
@@ -1173,6 +1184,7 @@ Rectangle {
         root.cropW = cw;
         root.cropH = ch;
         root.cropAspect = aspect;
+        root.requestRender();
         if (!root.isPerformingUndoRedo) undoCommitTimer.restart();
         if (root.savedRecipeJson !== "") autosaveTimer.restart();
     }
@@ -1522,6 +1534,10 @@ Rectangle {
             if (daemonProc.running && root.adjustOutstanding > 0 && root.renderWaitedMs < 60000) {
                 renderWatchdog.restart();
                 return;
+            }
+            if (daemonProc.running && root.adjustOutstanding > 0 && root.renderWaitedMs >= 60000) {
+                daemonProc.running = false;
+                daemonProc.running = true;
             }
             root.adjustOutstanding = 0;
             root.renderFinished();
@@ -2067,8 +2083,8 @@ Rectangle {
                         if (root.cloudAccounts[i].id === root.cloudAccount) known = true;
                     if (root.cloudAccount !== "" && !known) {
                         root.leaveCloud();
-                        filmstripBar.currentFolder = "~/Pictures";
-                        root.scanLocalFolder("~/Pictures");
+                        filmstripBar.currentFolder = root.lastLocalFolder;
+                        root.scanLocalFolder(root.lastLocalFolder);
                     }
                 }
             } catch (e) {
@@ -2211,6 +2227,7 @@ Rectangle {
     function openLocalFolder(dir) {
         root.leaveCloud();
         filmstripBar.isCatalogMode = false;
+        root.lastLocalFolder = dir;
         filmstripBar.currentFolder = dir;
         root.scanLocalFolder(dir);
     }
@@ -2388,6 +2405,7 @@ Rectangle {
                     return;
                 }
                 root.showToast(qsTr("Opening %1").arg(remotePath), Theme.accent);
+                root.lastLocalFolder = remotePath;
                 filmstripBar.currentFolder = remotePath;
                 root.scanLocalFolder(remotePath);
             }
@@ -2406,13 +2424,14 @@ Rectangle {
                     root.openCloudFolder(root.cloudAccount, segs.join("/"));
                     return;
                 }
-                var cur = filmstripBar.currentFolder || "~/Pictures";
+                var cur = filmstripBar.currentFolder || root.lastLocalFolder;
                 if (cur.indexOf("/") !== -1) {
                     var parts = cur.split("/").filter(function(p) { return p.length > 0; });
-                    if (parts.length > 1) {
+                    if (parts.length > 1 || (cur.startsWith("/") && parts.length >= 1)) {
                         parts.pop();
                         var parentP = (cur.startsWith("/") ? "/" : "") + parts.join("/");
                         if (parentP === "~") parentP = Host.homeDir;
+                        root.lastLocalFolder = parentP;
                         filmstripBar.currentFolder = parentP;
                         root.scanLocalFolder(parentP);
                     }
@@ -2424,8 +2443,8 @@ Rectangle {
                     root.showToast(qsTr("Loading the catalog…"), Theme.accentCyan);
                     root.loadStudioCatalog("");
                 } else {
-                    filmstripBar.currentFolder = "~/Pictures";
-                    root.scanLocalFolder("~/Pictures");
+                    filmstripBar.currentFolder = root.lastLocalFolder;
+                    root.scanLocalFolder(root.lastLocalFolder);
                 }
             }
             onRefreshRequested: {
@@ -2435,7 +2454,7 @@ Rectangle {
                     root.showToast(qsTr("Refreshing the catalog…"), Theme.accentCyan);
                     root.loadStudioCatalog("");
                 } else {
-                    root.scanLocalFolder(filmstripBar.currentFolder || "~/Pictures");
+                    root.scanLocalFolder(filmstripBar.currentFolder || root.lastLocalFolder);
                 }
             }
             onBatchExportRequested: {
@@ -2549,8 +2568,8 @@ Rectangle {
         if (acct === "") return;
         if (root.cloudAccount === acct) {
             root.leaveCloud();
-            filmstripBar.currentFolder = "~/Pictures";
-            root.scanLocalFolder("~/Pictures");
+            filmstripBar.currentFolder = root.lastLocalFolder;
+            root.scanLocalFolder(root.lastLocalFolder);
         }
         if (root.cloudUploadAccount === acct) root.cloudUploadAccount = "";
         if ((cloudDisconnectProc.running && cloudDisconnectProc.activeAccount === acct)
@@ -2643,8 +2662,14 @@ Rectangle {
         }
         if (exportProc.running) exportProc.running = false;
         if (listProc.running) listProc.running = false;
+        if (xmpProc.running) xmpProc.running = false;
+        if (cloudStatusProc.running) cloudStatusProc.running = false;
+        if (cloudListProc.running) cloudListProc.running = false;
+        if (cloudUploadProc.running) cloudUploadProc.running = false;
+        if (cloudDisconnectProc.running) cloudDisconnectProc.running = false;
         if (cloudConnectProc.running) cloudConnectProc.running = false;
         if (cloudFetchProc.running) cloudFetchProc.running = false;
+        if (desktopNotifyProc.running) desktopNotifyProc.running = false;
     }
 
     Component.onDestruction: root.shutdown()

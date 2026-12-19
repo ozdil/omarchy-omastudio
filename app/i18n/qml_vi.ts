@@ -139,6 +139,10 @@
         <source>Close</source>
         <translation>Đóng</translation>
     </message>
+    <message>
+        <source>CPU</source>
+        <translation>CPU</translation>
+    </message>
 </context>
 <context>
     <name>AdjustTab</name>
@@ -1019,6 +1023,10 @@
     <message>
         <source>Encoded in BT.2020 with CICP metadata; ignores the SDR ICC profile.</source>
         <translation>Mã hóa trong BT.2020 kèm siêu dữ liệu CICP; bỏ qua cấu hình ICC SDR.</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 px</translation>
     </message>
 </context>
 <context>
@@ -2723,6 +2731,10 @@
     <message>
         <source>Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.</source>
         <translation>Màu đỏ tím đánh dấu những màu hồ sơ không tái tạo được. Bản xem trước là sRGB, nên các không gian rộng hơn như Adobe RGB không hiện cảnh báo.</translation>
+    </message>
+    <message>
+        <source>Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.</source>
+        <translation>Màu hồng tím đánh dấu các màu hồ sơ không thể tái tạo. Bản xem trước gam màu rộng (%1) đang bật.</translation>
     </message>
 </context>
 <context>

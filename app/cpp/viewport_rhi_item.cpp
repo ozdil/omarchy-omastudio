@@ -49,6 +49,7 @@ struct VulkanFns {
     PFN_vkCreateImage createImage = nullptr;
     PFN_vkDestroyImage destroyImage = nullptr;
     PFN_vkGetImageMemoryRequirements getImageMemoryRequirements = nullptr;
+    PFN_vkGetImageSubresourceLayout getImageSubresourceLayout = nullptr;
     PFN_vkAllocateMemory allocateMemory = nullptr;
     PFN_vkFreeMemory freeMemory = nullptr;
     PFN_vkBindImageMemory bindImageMemory = nullptr;
@@ -76,6 +77,9 @@ struct VulkanFns {
         getImageMemoryRequirements = reinterpret_cast<PFN_vkGetImageMemoryRequirements>(
             getDevProc(dev, "vkGetImageMemoryRequirements")
         );
+        getImageSubresourceLayout = reinterpret_cast<PFN_vkGetImageSubresourceLayout>(
+            getDevProc(dev, "vkGetImageSubresourceLayout")
+        );
         allocateMemory = reinterpret_cast<PFN_vkAllocateMemory>(getDevProc(dev, "vkAllocateMemory"));
         freeMemory = reinterpret_cast<PFN_vkFreeMemory>(getDevProc(dev, "vkFreeMemory"));
         bindImageMemory = reinterpret_cast<PFN_vkBindImageMemory>(getDevProc(dev, "vkBindImageMemory"));
@@ -86,7 +90,7 @@ struct VulkanFns {
 
         return getPhysicalDeviceProperties2 && getPhysicalDeviceMemoryProperties
             && createImage && destroyImage && getImageMemoryRequirements
-            && allocateMemory && freeMemory && bindImageMemory
+            && getImageSubresourceLayout && allocateMemory && freeMemory && bindImageMemory
             && getMemoryFdPropertiesKHR && deviceWaitIdle;
     }
 };
@@ -97,6 +101,7 @@ struct ImportedVkTexture {
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     std::unique_ptr<QRhiTexture> rhiTexture;
+    std::unique_ptr<QRhiShaderResourceBindings> srb;
     int width = 0;
     int height = 0;
     int colorSpace = 0;
@@ -108,6 +113,7 @@ struct ImportedVkTexture {
     ImportedVkTexture &operator=(ImportedVkTexture &&) = delete;
 
     void destroyWithoutWait() noexcept {
+        srb.reset();
         rhiTexture.reset();
         if (dev != VK_NULL_HANDLE) {
             if (image != VK_NULL_HANDLE && fns.destroyImage) {
@@ -310,9 +316,9 @@ public:
             m_resyncGen = 0;
             m_lastImportOk = false;
             if (m_imported) {
-                rebindTexture(m_fallbackTex.get());
                 auto old = std::move(m_imported);
                 m_imported.reset();
+                swapBinding(m_fallbackTex.get(), old.get());
                 retireTexture(std::move(old));
             }
         }
@@ -331,6 +337,13 @@ public:
                 const int h = imported_ok ? static_cast<int>(pending.height) : 0;
                 const int cs = imported_ok ? static_cast<int>(pending.color_space) : 0;
                 postImportResult(consumedGen, imported_ok, w, h, cs);
+            } else {
+                m_lastConsumedGen = requestedGen;
+                m_pendingGen = 0;
+                m_reportedToReqGen = requestedGen;
+                if (!m_lastImportOk || !m_imported) {
+                    postImportResult(requestedGen, false, 0, 0, 0);
+                }
             }
         } else if (m_resyncGen > 0) {
             const qint64 resyncGen = m_resyncGen;
@@ -386,15 +399,22 @@ public:
     }
 
 private:
-    void rebindTexture(QRhiTexture *tex) {
-        if (!m_srb || !tex) {
+    void swapBinding(QRhiTexture *tex, ImportedVkTexture *retiringTarget) {
+        if (!m_rhi || !tex || !m_ubo || !m_sampler) {
             return;
         }
-        m_srb->setBindings({
+        std::unique_ptr<QRhiShaderResourceBindings> nextSrb(m_rhi->newShaderResourceBindings());
+        nextSrb->setBindings({
             QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage, m_ubo.get()),
             QRhiShaderResourceBinding::sampledTexture(1, QRhiShaderResourceBinding::FragmentStage, tex, m_sampler.get()),
         });
-        m_srb->create();
+        if (!nextSrb->create()) {
+            return;
+        }
+        if (retiringTarget) {
+            retiringTarget->srb = std::move(m_srb);
+        }
+        m_srb = std::move(nextSrb);
     }
 
     void postImportResult(qint64 generation, bool ok, int w, int h, int cs) const {
@@ -483,9 +503,9 @@ private:
             return false;
         }
 
-        // Complete explicit synchronization before importing the image.
-        // Always closes sync_fd; fail the import if the fence timed out or errored.
-        if (!omastudio_rhi::wait_and_close_sync_fd(sync_fd)) {
+        // Complete explicit synchronization before importing the image without stalling
+        // the scene graph for seconds. Always closes sync_fd; fail the import on timeout/error.
+        if (!omastudio_rhi::wait_and_close_sync_fd(sync_fd, 16)) {
             close_dmabuf();
             return false;
         }
@@ -528,6 +548,20 @@ private:
         if (m_vk.createImage(m_vkDev, &imgInfo, nullptr, &vkImage) != VK_SUCCESS) {
             close_dmabuf();
             return false;
+        }
+
+        if (!useModifier) {
+            VkImageSubresource sub {};
+            sub.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            sub.mipLevel = 0;
+            sub.arrayLayer = 0;
+            VkSubresourceLayout layout {};
+            m_vk.getImageSubresourceLayout(m_vkDev, vkImage, &sub, &layout);
+            if (frame.offset != 0 || layout.rowPitch != frame.stride) {
+                m_vk.destroyImage(m_vkDev, vkImage, nullptr);
+                close_dmabuf();
+                return false;
+            }
         }
 
         VkMemoryRequirements memReqs {};
@@ -619,9 +653,9 @@ private:
         next->height = static_cast<int>(frame.height);
         next->colorSpace = static_cast<int>(frame.color_space);
 
-        rebindTexture(next->rhiTexture.get());
         auto old = std::move(m_imported);
         m_imported = std::move(next);
+        swapBinding(m_imported->rhiTexture.get(), old.get());
         if (old) {
             retireTexture(std::move(old));
         }
@@ -686,6 +720,28 @@ QQuickRhiItemRenderer *OmaRhiViewport::createRenderer() {
     return new OmaRhiViewportRenderer(m_relay);
 }
 
+void OmaRhiViewport::setZoomScale(qreal scale) {
+    const qreal clamped = scale > 0.1 ? scale : 1.0;
+    if (std::abs(m_zoomScale - clamped) < 0.001) {
+        return;
+    }
+    m_zoomScale = clamped;
+    emit zoomScaleChanged();
+    updateColorBufferSize();
+}
+
+void OmaRhiViewport::updateColorBufferSize() {
+    if (m_zoomScale > 1.01 && m_frameWidth > 0 && m_frameHeight > 0 && width() > 0 && height() > 0) {
+        const int targetW = std::min({ m_frameWidth, 4096, std::max(1, static_cast<int>(width() * m_zoomScale)) });
+        const int targetH = std::min({ m_frameHeight, 4096, std::max(1, static_cast<int>(height() * m_zoomScale)) });
+        setFixedColorBufferWidth(targetW);
+        setFixedColorBufferHeight(targetH);
+    } else {
+        setFixedColorBufferWidth(0);
+        setFixedColorBufferHeight(0);
+    }
+}
+
 void OmaRhiViewport::presentFrame(qint64 generation, int width, int height, int colorSpace) {
     m_requestedGen = generation;
     if (m_frameWidth != width || m_frameHeight != height || m_colorSpace != colorSpace) {
@@ -694,6 +750,7 @@ void OmaRhiViewport::presentFrame(qint64 generation, int width, int height, int 
         m_colorSpace = colorSpace;
         emit frameMetricsChanged();
     }
+    updateColorBufferSize();
     update();
 }
 
@@ -708,6 +765,7 @@ void OmaRhiViewport::clearFrame() {
         m_frameHeight = 0;
         emit frameMetricsChanged();
     }
+    updateColorBufferSize();
     update();
 }
 
@@ -730,6 +788,7 @@ void OmaRhiViewport::reportImportResult(
             m_colorSpace = colorSpace;
             emit frameMetricsChanged();
         }
+        updateColorBufferSize();
         if (!m_dmaBufActive) {
             m_dmaBufActive = true;
             emit dmaBufActiveChanged();

@@ -139,6 +139,10 @@
         <source>Close</source>
         <translation>Dún</translation>
     </message>
+    <message>
+        <source>CPU</source>
+        <translation>LAP</translation>
+    </message>
 </context>
 <context>
     <name>AdjustTab</name>
@@ -1021,6 +1025,10 @@
     <message>
         <source>Encoded in BT.2020 with CICP metadata; ignores the SDR ICC profile.</source>
         <translation>Ionchódaithe in BT.2020 le meiteashonraí CICP; déanann sé neamhaird ar an bpróifíl SDR ICC.</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 px</translation>
     </message>
 </context>
 <context>
@@ -2737,6 +2745,10 @@
     <message>
         <source>Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.</source>
         <translation>Marcálann maigeanta dathanna nach féidir leis an bpróifíl a atáirgeadh. Is sRGB an réamhamharc, mar sin ní thaispeánann spásanna níos leithne ar nós Adobe RGB aon rabhadh.</translation>
+    </message>
+    <message>
+        <source>Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.</source>
+        <translation>Marcálann maigintea dathanna nach féidir leis an bpróifíl a atáirgeadh. Tá réamhamharc raoin leathain (%1) gníomhach.</translation>
     </message>
 </context>
 <context>

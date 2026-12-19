@@ -20,7 +20,10 @@ ColumnLayout {
         key: "profile"
         title: qsTr("Profile")
         host: tab.host
-        onReset: filmSimPanel.reset()
+        onReset: {
+            if (tab.host) tab.host.pushUndoState();
+            filmSimPanel.reset();
+        }
 
         FilmSimulationPanel {
             embedded: true
@@ -47,6 +50,7 @@ ColumnLayout {
         visible: tab.host ? (tab.host.isFujifilm || tab.host.activePhotoPath === "") : false
         onReset: {
             if (!tab.host) return;
+            tab.host.pushUndoState();
             tab.host.colorChrome = 0.0;
             tab.host.colorChromeBlue = 0.0;
             tab.host.requestRender();
@@ -105,6 +109,7 @@ ColumnLayout {
         host: tab.host
         onReset: {
             if (!tab.host) return;
+            tab.host.pushUndoState();
             tab.host.wbTemp = 5500.0;
             tab.host.wbTint = 0.0;
             tab.host.requestRender();
@@ -138,6 +143,7 @@ ColumnLayout {
         host: tab.host
         onReset: {
             if (!tab.host) return;
+            tab.host.pushUndoState();
             tab.host.expValue = 0.0;
             tab.host.contrastValue = 0.0;
             tab.host.highlightsValue = 0.0;
@@ -206,6 +212,7 @@ ColumnLayout {
         host: tab.host
         onReset: {
             if (!tab.host) return;
+            tab.host.pushUndoState();
             tab.host.textureValue = 0.0;
             tab.host.clarityValue = 0.0;
             tab.host.dehazeValue = 0.0;
@@ -338,7 +345,10 @@ ColumnLayout {
         host: tab.host
         visible: tab.host ? tab.host.isProMode : false
         pro: true
-        onReset: hslMixer.resetAll()
+        onReset: {
+            if (tab.host) tab.host.pushUndoState();
+            hslMixer.resetAll();
+        }
 
         HslMixer {
             id: hslMixer
@@ -427,6 +437,7 @@ ColumnLayout {
         pro: true
         onReset: {
             if (!tab.host) return;
+            tab.host.pushUndoState();
             tab.host.sharpnessVal = 25.0;
             tab.host.denoiseLumVal = 0.0;
             tab.host.denoiseColVal = 10.0;
@@ -546,7 +557,10 @@ ColumnLayout {
         host: tab.host
         visible: tab.host ? tab.host.isProMode : false
         pro: true
-        onReset: filmGrainPanel.reset()
+        onReset: {
+            if (tab.host) tab.host.pushUndoState();
+            filmGrainPanel.reset();
+        }
 
         FilmGrainPanel {
             embedded: true

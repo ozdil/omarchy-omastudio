@@ -139,6 +139,10 @@
         <source>Close</source>
         <translation>ปิด</translation>
     </message>
+    <message>
+        <source>CPU</source>
+        <translation>CPU</translation>
+    </message>
 </context>
 <context>
     <name>AdjustTab</name>
@@ -1019,6 +1023,10 @@
     <message>
         <source>Encoded in BT.2020 with CICP metadata; ignores the SDR ICC profile.</source>
         <translation>เข้ารหัสใน BT.2020 พร้อมเมตาดาตา CICP โดยไม่ใช้โปรไฟล์ ICC ของ SDR</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 px</translation>
     </message>
 </context>
 <context>
@@ -2723,6 +2731,10 @@
     <message>
         <source>Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.</source>
         <translation>สีม่วงแดงแสดงสีที่โปรไฟล์ไม่สามารถสร้างได้ ภาพตัวอย่างเป็น sRGB ดังนั้นพื้นที่สีที่กว้างกว่า เช่น Adobe RGB จะไม่แสดงคำเตือน</translation>
+    </message>
+    <message>
+        <source>Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.</source>
+        <translation>สีมาเจนตาจะทำเครื่องหมายสีที่โปรไฟล์ไม่สามารถแสดงได้ ตัวอย่างขอบเขตสีกว้าง (%1) เปิดใช้งานอยู่</translation>
     </message>
 </context>
 <context>

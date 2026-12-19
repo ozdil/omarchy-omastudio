@@ -125,7 +125,7 @@ Rectangle {
             delegate: Rectangle {
                 required property var modelData
                 readonly property bool mine: modelData.role === "user"
-                x: mine ? list.width - width : 0
+                x: (list.LayoutMirroring.enabled ? !mine : mine) ? list.width - width : 0
                 width: Math.min(list.width * 0.85, Math.ceil(measure.implicitWidth) + Theme.px(20))
                 // Unwrapped copy that gives the bubble its natural width
                 Text {

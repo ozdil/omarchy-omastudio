@@ -102,6 +102,10 @@ pub mod qobject {
         #[qinvokable]
         fn local_file_url(self: &Host, path: &QString) -> QString;
 
+        /// True when `path` refers to a regular non-symlink file starting with the PNG signature.
+        #[qinvokable]
+        fn is_png_file(self: &Host, path: &QString) -> bool;
+
         /// A `file://` URL for a local path ("~/" is the home folder), for a file
         /// dialog's starting folder; empty for anything that is not a folder.
         #[qinvokable]
@@ -314,6 +318,12 @@ impl qobject::Host {
         let raw = String::from(path);
         let home = String::from(&self.home_dir);
         local_file_url_with_home(&raw, &home)
+    }
+
+    pub fn is_png_file(&self, path: &QString) -> bool {
+        let raw = String::from(path);
+        let home = String::from(&self.home_dir);
+        is_png_file_with_home(&raw, &home)
     }
 
     pub fn folder_url(&self, path: &QString) -> cxx_qt_lib::QUrl {
@@ -580,6 +590,36 @@ fn local_file_url_with_home(raw: &str, home_dir: &str) -> QString {
         Ok(s) if !s.is_empty() => QString::from(s),
         _ => QString::default(),
     }
+}
+
+fn is_png_file_with_home(raw: &str, home_dir: &str) -> bool {
+    const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
+    if raw.is_empty() || raw.contains('\0') {
+        return false;
+    }
+    let expanded = if let Some(rest) = raw.strip_prefix("~/") {
+        let Some(home) = normalize_abs_dir(home_dir) else {
+            return false;
+        };
+        PathBuf::from(home).join(rest)
+    } else {
+        PathBuf::from(raw)
+    };
+    if !expanded.is_absolute() {
+        return false;
+    }
+    let Ok(mut file) = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(&expanded)
+    else {
+        return false;
+    };
+    if !file.metadata().is_ok_and(|m| m.file_type().is_file()) {
+        return false;
+    }
+    let mut header = [0u8; 8];
+    file.read_exact(&mut header).is_ok() && header == PNG_SIG
 }
 
 /// Resolves an XDG base directory (`$XDG_STATE_HOME`, `$XDG_CONFIG_HOME`, etc.).
@@ -1805,6 +1845,29 @@ mod tests {
                 "bad home {bad_home:?} must fall back to /usr/bin/omastudio-engine"
             );
         }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn is_png_file_validates_magic_bytes_and_rejects_symlinks() {
+        let base = std::env::temp_dir().join(format!("omastudio-ispng-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let good = base.join("good.png");
+        std::fs::write(&good, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        let fake = base.join("fake.png");
+        std::fs::write(&fake, b"GIF89a123456").unwrap();
+        let link = base.join("link.png");
+        std::os::unix::fs::symlink(&good, &link).unwrap();
+
+        assert!(is_png_file_with_home(&good.to_string_lossy(), ""));
+        assert!(is_png_file_with_home("~/good.png", &base.to_string_lossy()));
+        assert!(!is_png_file_with_home(&fake.to_string_lossy(), ""));
+        assert!(!is_png_file_with_home(&link.to_string_lossy(), ""));
+        assert!(!is_png_file_with_home("relative/good.png", ""));
+        assert!(!is_png_file_with_home(&base.to_string_lossy(), ""));
 
         let _ = std::fs::remove_dir_all(&base);
     }

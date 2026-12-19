@@ -51,6 +51,8 @@ Rectangle {
     property real zoomFactor: 1.0
 
     property real rotationAngle: 0.0
+    property bool flipH: false
+    property bool flipV: false
     property real normX: 0.0     // 0.0 to 1.0 (visible center X)
     property real normY: 0.0     // 0.0 to 1.0 (visible center Y)
     property real normW: 1.0     // 0.0 to 1.0 (visible width ratio)
@@ -99,6 +101,12 @@ Rectangle {
                 anchors.fill: parent
                 anchors.margins: 4
                 rotation: root.rotationAngle
+                transform: Scale {
+                    origin.x: miniImage.width / 2
+                    origin.y: miniImage.height / 2
+                    xScale: root.flipH ? -1.0 : 1.0
+                    yScale: root.flipV ? -1.0 : 1.0
+                }
 
                 property int activeBuffer: 0
                 property string currentSource: ""

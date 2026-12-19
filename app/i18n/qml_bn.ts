@@ -139,6 +139,10 @@
         <source>Close</source>
         <translation>বন্ধ করুন</translation>
     </message>
+    <message>
+        <source>CPU</source>
+        <translation>CPU</translation>
+    </message>
 </context>
 <context>
     <name>AdjustTab</name>
@@ -1020,6 +1024,10 @@
     <message>
         <source>Encoded in BT.2020 with CICP metadata; ignores the SDR ICC profile.</source>
         <translation>CICP মেটাডেটাসহ BT.2020-এ এনকোড করা হয়; SDR ICC প্রোফাইল উপেক্ষা করে।</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 পিক্সেল</translation>
     </message>
 </context>
 <context>
@@ -2730,6 +2738,10 @@
     <message>
         <source>Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.</source>
         <translation>ম্যাজেন্টা সেই রঙগুলো চিহ্নিত করে যা প্রোফাইলটি তৈরি করতে পারে না। প্রাকদর্শন sRGB হওয়ায় Adobe RGB-এর মতো বৃহত্তর পরিসরে কোনো সতর্কতা দেখায় না।</translation>
+    </message>
+    <message>
+        <source>Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.</source>
+        <translation>প্রোফাইল যে রঙগুলো তৈরি করতে পারে না সেগুলো ম্যাজেন্টা দিয়ে চিহ্নিত হয়। প্রশস্ত-গ্যামাট প্রিভিউ (%1) সক্রিয় আছে।</translation>
     </message>
 </context>
 <context>

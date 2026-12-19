@@ -237,6 +237,34 @@ class Host(QObject):
     def localFileUrl(self, path):
         return _local_file_url(path, os.environ.get("HOME", str(Path.home())))
 
+    @Slot(str, result=bool)
+    def isPngFile(self, path):
+        if not path or "\x00" in path:
+            return False
+        if path.startswith("~/"):
+            base = _normalize_abs_dir(os.environ.get("HOME", str(Path.home())))
+            if base is None:
+                return False
+            expanded = f"/{path[2:]}" if base == "/" else f"{base}/{path[2:]}"
+        else:
+            expanded = path
+        if not expanded.startswith("/"):
+            return False
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+        try:
+            fd = os.open(expanded, flags)
+        except OSError:
+            return False
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                return False
+            return os.read(fd, 8) == b"\x89PNG\r\n\x1a\n"
+        except OSError:
+            return False
+        finally:
+            os.close(fd)
+
     @Slot(str, result=QUrl)
     def folderUrl(self, path):
         p = Path(path).expanduser()
@@ -493,6 +521,11 @@ class OmaRhiViewport(QQuickItem):
     dmaBufActiveChanged = Signal()
     frameMetricsChanged = Signal()
     dmaBufFailed = Signal()
+    zoomScaleChanged = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._zoom_scale = 1.0
 
     @Property(bool, constant=True)
     def available(self):
@@ -513,6 +546,14 @@ class OmaRhiViewport(QQuickItem):
     @Property(int, notify=frameMetricsChanged)
     def colorSpace(self):
         return 0
+
+    def _set_zoom_scale(self, value):
+        val = float(value) if value is not None else 1.0
+        if val != self._zoom_scale:
+            self._zoom_scale = val
+            self.zoomScaleChanged.emit()
+
+    zoomScale = Property(float, lambda s: s._zoom_scale, _set_zoom_scale, notify=zoomScaleChanged)
 
     @Slot(int, int, int, int)
     def presentFrame(self, _generation, _width, _height, _color_space):

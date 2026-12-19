@@ -16,6 +16,10 @@ Item {
     property int margin: 24
     property string colorHex: "#ffffff"
     property bool dropShadow: true
+    property real cropX: 0.0
+    property real cropY: 0.0
+    property real cropW: 1.0
+    property real cropH: 1.0
 
     property var exifMetadata: null
 
@@ -36,38 +40,48 @@ Item {
     }
 
     Item {
-        id: watermarkItem
-        visible: root.shown && (root.watermarkType === "text" ? root.text.length > 0 : root.logoPath.length > 0)
-        opacity: root.watermarkOpacity
+        id: cropFrame
+        x: root.width * root.cropX
+        y: root.height * root.cropY
+        width: Math.max(1, root.width * root.cropW)
+        height: Math.max(1, root.height * root.cropH)
 
-        // 9-Point Placement
-        readonly property int col: root.positionIndex % 3
-        readonly property int row: Math.floor(root.positionIndex / 3)
-        x: col === 0 ? root.margin
-           : (col === 1 ? Math.round((parent.width - width) / 2)
-           : Math.max(root.margin, parent.width - width - root.margin))
-        y: row === 0 ? root.margin
-           : (row === 1 ? Math.round((parent.height - height) / 2)
-           : Math.max(root.margin, parent.height - height - root.margin))
+        readonly property real scaleFactor: Math.max(0.25, Math.min(1.0, root.cropW))
+        readonly property real scaledMargin: Math.round(root.margin * scaleFactor)
 
-        implicitWidth: contentRow.implicitWidth
-        implicitHeight: contentRow.implicitHeight
+        Item {
+            id: watermarkItem
+            visible: root.shown && (root.watermarkType === "text" ? root.text.length > 0 : (root.logoPath.length > 0 && Host.isPngFile(root.logoPath)))
+            opacity: root.watermarkOpacity
 
-        RowLayout {
-            id: contentRow
-            spacing: 6
+            // 9-Point Placement relative to the active cropped frame
+            readonly property int col: root.positionIndex % 3
+            readonly property int row: Math.floor(root.positionIndex / 3)
+            x: col === 0 ? cropFrame.scaledMargin
+               : (col === 1 ? Math.round((cropFrame.width - width) / 2)
+               : Math.max(cropFrame.scaledMargin, cropFrame.width - width - cropFrame.scaledMargin))
+            y: row === 0 ? cropFrame.scaledMargin
+               : (row === 1 ? Math.round((cropFrame.height - height) / 2)
+               : Math.max(cropFrame.scaledMargin, cropFrame.height - height - cropFrame.scaledMargin))
 
-            // Logo Image Mode
-            Image {
-                id: logoImage
-                visible: root.shown && root.watermarkType === "logo" && root.logoPath !== ""
-                source: logoImage.visible ? Host.localFileUrl(root.logoPath) : ""
-                fillMode: Image.PreserveAspectFit
-                Layout.preferredHeight: root.size * 2
-                sourceSize: Qt.size(512, 512)
-                asynchronous: true
-                mipmap: true
-            }
+            implicitWidth: contentRow.implicitWidth
+            implicitHeight: contentRow.implicitHeight
+
+            RowLayout {
+                id: contentRow
+                spacing: 6
+
+                // Logo Image Mode
+                Image {
+                    id: logoImage
+                    visible: root.shown && root.watermarkType === "logo" && root.logoPath !== "" && Host.isPngFile(root.logoPath)
+                    source: logoImage.visible ? Host.localFileUrl(root.logoPath) : ""
+                    fillMode: Image.PreserveAspectFit
+                    Layout.preferredHeight: Math.max(8, Math.round(root.size * 2 * cropFrame.scaleFactor))
+                    sourceSize: Qt.size(512, 512)
+                    asynchronous: true
+                    mipmap: true
+                }
 
             // Text Mode
             Item {
@@ -95,11 +109,12 @@ Item {
                     text: root.getResolvedText()
                     textFormat: Text.PlainText
                     font.family: Theme.fontFamily
-                    font.pixelSize: root.size
+                    font.pixelSize: Math.max(8, Math.round(root.size * cropFrame.scaleFactor))
                     font.weight: Font.DemiBold
                     color: root.colorHex
                 }
             }
+        }
         }
     }
 }

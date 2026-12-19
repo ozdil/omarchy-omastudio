@@ -52,6 +52,8 @@ Rectangle {
                 useSoftwareFallback: Host.softwareRenderer
                 zoomFactor: panel.viewport ? panel.viewport.zoomFactor : 1.0
                 rotationAngle: panel.viewport ? panel.viewport.rotationAngle : 0.0
+                flipH: panel.viewport ? panel.viewport.flipH : false
+                flipV: panel.viewport ? panel.viewport.flipV : false
                 normX: panel.viewport ? panel.viewport.normX : 0.0
                 normY: panel.viewport ? panel.viewport.normY : 0.0
                 normW: panel.viewport ? panel.viewport.normW : 1.0

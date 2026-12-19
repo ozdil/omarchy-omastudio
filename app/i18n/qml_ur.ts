@@ -139,6 +139,10 @@
         <source>Close</source>
         <translation>بند کریں</translation>
     </message>
+    <message>
+        <source>CPU</source>
+        <translation>سی پی یو</translation>
+    </message>
 </context>
 <context>
     <name>AdjustTab</name>
@@ -1020,6 +1024,10 @@
     <message>
         <source>Encoded in BT.2020 with CICP metadata; ignores the SDR ICC profile.</source>
         <translation>CICP میٹا ڈیٹا کے ساتھ BT.2020 میں انکوڈ کیا جاتا ہے؛ SDR ICC پروفائل کو نظرانداز کرتا ہے۔</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 پکسل</translation>
     </message>
 </context>
 <context>
@@ -2730,6 +2738,10 @@
     <message>
         <source>Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.</source>
         <translation>میجنٹا ان رنگوں کی نشاندہی کرتا ہے جو پروفائل نہیں بنا سکتا۔ پیش نظارہ sRGB ہے، اس لیے Adobe RGB جیسے وسیع رنگوں میں کوئی انتباہ نظر نہیں آتا۔</translation>
+    </message>
+    <message>
+        <source>Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.</source>
+        <translation>میجنٹا ان رنگوں کو نمایاں کرتا ہے جنہیں پروفائل تیار نہیں کر سکتا۔ وسیع گیمٹ پیش نظارہ (%1) فعال ہے۔</translation>
     </message>
 </context>
 <context>

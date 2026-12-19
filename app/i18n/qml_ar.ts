@@ -139,6 +139,10 @@
         <source>Close</source>
         <translation>إغلاق</translation>
     </message>
+    <message>
+        <source>CPU</source>
+        <translation>المعالج</translation>
+    </message>
 </context>
 <context>
     <name>AdjustTab</name>
@@ -1024,6 +1028,10 @@
     <message>
         <source>Encoded in BT.2020 with CICP metadata; ignores the SDR ICC profile.</source>
         <translation>مُرمَّز بفضاء BT.2020 وبيانات CICP؛ يتجاهل ملف تعريف ICC لـ SDR.</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 بكسل</translation>
     </message>
 </context>
 <context>
@@ -2233,9 +2241,9 @@
         <source>Downloading %n photo(s)…</source>
         <translation>
             <numerusform>جارٍ تنزيل %n صورة…</numerusform>
-            <numerusform>جارٍ تنزيل %n صورة…</numerusform>
-            <numerusform>جارٍ تنزيل %n صورة…</numerusform>
-            <numerusform>جارٍ تنزيل %n صورة…</numerusform>
+            <numerusform>جارٍ تنزيل صورة واحدة…</numerusform>
+            <numerusform>جارٍ تنزيل صورتين…</numerusform>
+            <numerusform>جارٍ تنزيل %n صور…</numerusform>
             <numerusform>جارٍ تنزيل %n صورة…</numerusform>
             <numerusform>جارٍ تنزيل %n صورة…</numerusform>
         </translation>
@@ -2256,10 +2264,10 @@
         <source>Uploaded %n file(s) to %1</source>
         <translation>
             <numerusform>تم رفع %n ملف إلى %1</numerusform>
-            <numerusform>تم رفع %n ملف إلى %1</numerusform>
-            <numerusform>تم رفع %n ملف إلى %1</numerusform>
-            <numerusform>تم رفع %n ملف إلى %1</numerusform>
-            <numerusform>تم رفع %n ملف إلى %1</numerusform>
+            <numerusform>تم رفع ملف واحد إلى %1</numerusform>
+            <numerusform>تم رفع ملفين إلى %1</numerusform>
+            <numerusform>تم رفع %n ملفات إلى %1</numerusform>
+            <numerusform>تم رفع %n ملفًا إلى %1</numerusform>
             <numerusform>تم رفع %n ملف إلى %1</numerusform>
         </translation>
     </message>
@@ -2729,7 +2737,7 @@
     </message>
     <message>
         <source>Shows the photo as it will look with the profile below, for example a printer and paper profile. The edit and the export do not change.</source>
-        <translation>يعرض الصورة كما ستبدو بالملف الشخصي أدناه، مثل ملف طابعة وورق. لا يتغير التعديل ولا التصدير.</translation>
+        <translation>يعرض الصورة كما ستبدو بملف تعريف الألوان أدناه، مثل ملف طابعة وورق. لا يتغير التعديل ولا التصدير.</translation>
     </message>
     <message>
         <source>Rendering intent</source>
@@ -2757,7 +2765,11 @@
     </message>
     <message>
         <source>Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.</source>
-        <translation>يُعلِّم اللون الأرجواني الألوان التي لا يستطيع الملف الشخصي إنتاجها. المعاينة بنظام sRGB، لذا لا تُظهر المساحات الأوسع مثل Adobe RGB أي تحذيرات.</translation>
+        <translation>يُعلِّم اللون الأرجواني الألوان التي لا يستطيع ملف تعريف الألوان إنتاجها. المعاينة بنظام sRGB، لذا لا تُظهر المساحات الأوسع مثل Adobe RGB أي تحذيرات.</translation>
+    </message>
+    <message>
+        <source>Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.</source>
+        <translation>يُعلِّم اللون الأرجواني الألوان التي لا يستطيع ملف تعريف الألوان إنتاجها. معاينة النطاق اللوني الواسع (%1) نشطة.</translation>
     </message>
 </context>
 <context>

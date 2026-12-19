@@ -139,6 +139,10 @@
         <source>Close</source>
         <translation>Loka</translation>
     </message>
+    <message>
+        <source>CPU</source>
+        <translation>CPU</translation>
+    </message>
 </context>
 <context>
     <name>AdjustTab</name>
@@ -1020,6 +1024,10 @@
     <message>
         <source>Encoded in BT.2020 with CICP metadata; ignores the SDR ICC profile.</source>
         <translation>Kóðað í BT.2020 með CICP-lýsigögnum; hunsar SDR ICC-sniðið.</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 px</translation>
     </message>
 </context>
 <context>
@@ -2730,6 +2738,10 @@
     <message>
         <source>Magenta marks colours the profile cannot reproduce. The preview is sRGB, so wider spaces such as Adobe RGB show no warnings.</source>
         <translation>Purpurarauður merkir liti sem sniðið getur ekki endurgert. Forskoðunin er í sRGB, þannig að víðari litarými eins og Adobe RGB sýna engar viðvaranir.</translation>
+    </message>
+    <message>
+        <source>Magenta marks colours the profile cannot reproduce. Wide-gamut preview (%1) is active.</source>
+        <translation>Magenta merkir liti sem sniðið getur ekki endurskapað. Víðlita forskoðun (%1) er virk.</translation>
     </message>
 </context>
 <context>

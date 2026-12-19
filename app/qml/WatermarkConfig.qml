@@ -207,13 +207,18 @@ Rectangle {
                         anchors.margins: 6
                         verticalAlignment: TextEdit.AlignVCenter
                         maxLength: 512
-                        text: root.text
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.px(10)
                         color: Theme.textMain
                         placeholderTextColor: Theme.textDim
                         onEditingFinished: root.emitWith({ "text": text })
                         onAccepted: root.emitWith({ "text": text })
+                        Binding {
+                            target: textInput
+                            property: "text"
+                            value: root.text
+                            when: !textInput.activeFocus
+                        }
                     }
                 }
 
@@ -293,17 +298,23 @@ Rectangle {
                     // full foreign clipboard text on every selection change; paste is
                     // routed through Host.clipboardTextBounded (4 KiB bounded QClipboard read).
                     BoundedTextInput {
+                        id: logoInput
                         anchors.fill: parent
                         anchors.margins: 6
                         verticalAlignment: TextEdit.AlignVCenter
                         maxLength: 4096
-                        text: root.logoPath
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.px(10)
                         color: Theme.textMain
                         placeholderTextColor: Theme.textDim
                         onEditingFinished: root.emitWith({ "logo_path": text ? text : null })
                         onAccepted: root.emitWith({ "logo_path": text ? text : null })
+                        Binding {
+                            target: logoInput
+                            property: "text"
+                            value: root.logoPath
+                            when: !logoInput.activeFocus
+                        }
                     }
                 }
             }
@@ -326,6 +337,8 @@ Rectangle {
                     }
 
                     GridLayout {
+                        LayoutMirroring.enabled: false
+                        LayoutMirroring.childrenInherit: true
                         columns: 3
                         rowSpacing: 3
                         columnSpacing: 3
