@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>Vùng trắng</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° trái</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° phải</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Ánh xạ tông Filmic / AgX</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Lật ngang</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Lật dọc</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>Khôi phục vùng sáng</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>Làm thẳng</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1266,6 +1294,22 @@
         <source>No folders or photos here.</source>
         <translation>Không có thư mục hay ảnh nào ở đây.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>Tất cả</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>Đánh giá sao tối thiểu</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>Tìm trong danh mục…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>Đã chọn</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1771,6 +1815,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>Độ bão hòa</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>Ám xanh lam</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>Ám xanh lá</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>Ám đỏ</translation>
     </message>
 </context>
 <context>
@@ -2968,6 +3024,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>Thả ảnh RAW hoặc thư mục để mở</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Lật ngang</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Lật dọc</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3010,6 +3074,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>Đổ bóng</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>Chọn PNG hình mờ</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Chọn…</translation>
     </message>
 </context>
 </TS>

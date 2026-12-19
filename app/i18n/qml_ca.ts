@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>Blancs</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° antihor.</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° hor.</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Mapa tonal Filmic / AgX</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Volteja H</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Volteja V</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>Reconstrucció de llums altes</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>Redreça</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1267,6 +1295,22 @@
         <source>No folders or photos here.</source>
         <translation>No hi ha carpetes ni fotos aquí.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>Tots</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>Valoració mínima d&apos;estrelles</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>Cerca al catàleg…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>Triada</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1774,6 +1818,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>Saturació objectiu</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>Matís blau</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>Matís verd</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>Matís vermell</translation>
     </message>
 </context>
 <context>
@@ -2976,6 +3032,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>Deixa anar una foto RAW o carpeta per obrir-la</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Volteja H</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Volteja V</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3018,6 +3082,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>Ombra paral·lela</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>Tria PNG de marca d&apos;aigua</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Tria…</translation>
     </message>
 </context>
 </TS>

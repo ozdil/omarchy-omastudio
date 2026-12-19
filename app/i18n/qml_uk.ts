@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>Білі</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° ліворуч</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° праворуч</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Тономапінг Filmic / AgX</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Віддзерк. Г</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Віддзерк. В</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>Відновлення світлих ділянок</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>Вирівняти</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1268,6 +1296,22 @@
         <source>No folders or photos here.</source>
         <translation>Тут немає тек і фотографій.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>Усі</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>Мінімальна оцінка зірками</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>Пошук у каталозі…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>Вибрано</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1777,6 +1821,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>Насиченість</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>Синій відтінок</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>Зелений відтінок</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>Червоний відтінок</translation>
     </message>
 </context>
 <context>
@@ -2984,6 +3040,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>Відпустіть фото RAW або теку, щоб відкрити</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Віддзерк. Г</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Віддзерк. В</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3026,6 +3090,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>Тінь</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>Вибрати PNG водяного знака</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Вибрати…</translation>
     </message>
 </context>
 </TS>

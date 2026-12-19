@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>Weupe</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° kushoto</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° kulia</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Ramani ya toni ya Filmic / AgX</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Geuza Mlalo</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Geuza Wima</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>Urejesho wa mwangaza</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>Nyoosha</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1267,6 +1295,22 @@
         <source>No folders or photos here.</source>
         <translation>Hakuna mafolda au picha hapa.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>Zote</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>Kiwango cha chini cha nyota</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>Tafuta katalogi…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>Imechaguliwa</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1774,6 +1818,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>Ukolevu lengwa</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>Rangi ya buluu</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>Rangi ya kijani</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>Rangi nyekundu</translation>
     </message>
 </context>
 <context>
@@ -2976,6 +3032,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>Dondosha Picha ya RAW au Folda ili Kufungua</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Geuza Mlalo</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Geuza Wima</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3018,6 +3082,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>Kivuli cha nyuma</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>Chagua PNG ya alama</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Chagua…</translation>
     </message>
 </context>
 </TS>

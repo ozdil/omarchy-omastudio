@@ -96,7 +96,7 @@ Rectangle {
             "shape": shape,
             "components": [],
             "exposure": 0.0, "contrast": 0.0, "highlights": 0.0, "shadows": 0.0,
-            "whites": 0.0, "blacks": 0.0, "clarity": 0.0, "saturation": 0.0,
+            "whites": 0.0, "blacks": 0.0, "saturation": 0.0,
             "tint_r": 0.0, "tint_g": 0.0, "tint_b": 0.0
         };
     }
@@ -743,6 +743,27 @@ Rectangle {
             LayerSlider { key: "whites"; title: qsTr("Whites") }
             LayerSlider { key: "blacks"; title: qsTr("Blacks") }
             LayerSlider { key: "saturation"; title: qsTr("Target Saturation"); accentColor: Theme.accentGreen }
+            LayerSlider {
+                key: "tint_r"
+                title: qsTr("Tint Red")
+                from: -1.0; to: 1.0; defaultValue: 0.0
+                stepSize: 0.05; decimals: 2
+                accentColor: Theme.accentRed
+            }
+            LayerSlider {
+                key: "tint_g"
+                title: qsTr("Tint Green")
+                from: -1.0; to: 1.0; defaultValue: 0.0
+                stepSize: 0.05; decimals: 2
+                accentColor: Theme.accentGreen
+            }
+            LayerSlider {
+                key: "tint_b"
+                title: qsTr("Tint Blue")
+                from: -1.0; to: 1.0; defaultValue: 0.0
+                stepSize: 0.05; decimals: 2
+                accentColor: Theme.accentCyan
+            }
         }
     }
 }

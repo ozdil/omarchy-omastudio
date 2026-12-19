@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>Valkoiset</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° vas.</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° oik.</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Filmic / AgX sävykartoitus</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Käännä vaaka</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Käännä pysty</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>Huippuvalojen palautus</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>Suorista</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1267,6 +1295,22 @@
         <source>No folders or photos here.</source>
         <translation>Täällä ei ole kansioita eikä kuvia.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>Kaikki</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>Vähimmäistähtiluokitus</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>Hae luettelosta…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>Valittu</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1774,6 +1818,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>Kylläisyys</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>Sininen sävy</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>Vihreä sävy</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>Punainen sävy</translation>
     </message>
 </context>
 <context>
@@ -2976,6 +3032,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>Pudota RAW-kuva tai kansio avataksesi sen</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Käännä vaaka</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Käännä pysty</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3018,6 +3082,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>Varjostus</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>Valitse vesileima-PNG</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Valitse…</translation>
     </message>
 </context>
 </TS>

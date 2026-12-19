@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>לבנים</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° שמאלה</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° ימינה</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>מיפוי גוונים Filmic / AgX</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>הפוך אופקי</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>הפוך אנכי</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>שחזור אזורים בהירים</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>יישור</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1267,6 +1295,22 @@
         <source>No folders or photos here.</source>
         <translation>אין כאן תיקיות או תמונות.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>הכל</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>דירוג כוכבים מינימלי</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>חפש בקטלוג…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>נבחרה</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1774,6 +1818,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>רוויה</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>גוון כחול</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>גוון ירוק</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>גוון אדום</translation>
     </message>
 </context>
 <context>
@@ -2976,6 +3032,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>שחררו תמונת RAW או תיקייה כדי לפתוח</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>הפוך אופקי</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>הפוך אנכי</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3018,6 +3082,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>הטלת צל</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>בחר PNG לסימן מים</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>בחר…</translation>
     </message>
 </context>
 </TS>

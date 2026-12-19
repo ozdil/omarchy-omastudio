@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>白色</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>左转 90°</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>右转 90°</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Filmic / AgX 色调映射</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>水平翻转</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>垂直翻转</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>高光重建</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>拉直</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1266,6 +1294,22 @@
         <source>No folders or photos here.</source>
         <translation>这里没有文件夹或照片。</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>全部</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>最低星级评分</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>搜索目录…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>已留用</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1771,6 +1815,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>饱和度</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>蓝色色调</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>绿色色调</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>红色色调</translation>
     </message>
 </context>
 <context>
@@ -2968,6 +3024,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>拖放 RAW 照片或文件夹以打开</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>水平翻转</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>垂直翻转</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3010,6 +3074,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>投影</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>选择水印 PNG</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>选择…</translation>
     </message>
 </context>
 </TS>

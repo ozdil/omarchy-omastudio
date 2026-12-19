@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>সাদা অংশ</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° বামে</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° ডানে</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Filmic / AgX টোন ম্যাপ</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>অনুভূমিক উল্টান</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>উল্লম্ব উল্টান</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>হাইলাইট পুনরুদ্ধার</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>সোজা করুন</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1267,6 +1295,22 @@
         <source>No folders or photos here.</source>
         <translation>এখানে কোনো ফোল্ডার বা ছবি নেই।</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>সব</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>ন্যূনতম তারা রেটিং</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>ক্যাটালগ খুঁজুন…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>বাছাইকৃত</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1774,6 +1818,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>লক্ষ্য স্যাচুরেশন</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>নীল টিন্ট</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>সবুজ টিন্ট</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>লাল টিন্ট</translation>
     </message>
 </context>
 <context>
@@ -2976,6 +3032,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>খুলতে RAW ছবি বা ফোল্ডার এখানে ছেড়ে দিন</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>অনুভূমিক উল্টান</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>উল্লম্ব উল্টান</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3018,6 +3082,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>ড্রপ শ্যাডো</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>ওয়াটারমার্ক PNG বেছে নিন</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>বাছুন…</translation>
     </message>
 </context>
 </TS>

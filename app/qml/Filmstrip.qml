@@ -33,6 +33,9 @@ Rectangle {
     property bool isListingFolder: false
     property int activeRating: 0
     property string activeFlag: "none"
+    property string catalogSearch: ""
+    property int catalogMinRating: 0
+    property string catalogFlag: ""
 
     signal selectPhoto(string path, bool isRemote)
     signal navigateFolder(string remotePath)
@@ -42,6 +45,14 @@ Rectangle {
     signal batchExportRequested()
     signal connectRequested()
     signal openCloudAccount(string account)
+    signal catalogFilterChanged(string search, int minRating, string flag)
+
+    Timer {
+        id: catalogSearchTimer
+        interval: 250
+        repeat: false
+        onTriggered: root.catalogFilterChanged(root.catalogSearch, root.catalogMinRating, root.catalogFlag)
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -121,7 +132,79 @@ Rectangle {
                 font.family: Theme.monoFont
                 color: Theme.textDim
                 elide: Text.ElideMiddle
+                Layout.fillWidth: !root.isCatalogMode
+            }
+
+            // Studio Catalog search, minimum star rating, and Pick flag filters
+            RowLayout {
+                visible: root.isCatalogMode
                 Layout.fillWidth: true
+                spacing: 4
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: Theme.px(90)
+                    Layout.maximumWidth: Theme.px(220)
+                    implicitHeight: Theme.sp(20)
+                    radius: Theme.r(4)
+                    color: Theme.bgCard
+                    border.color: catalogSearchInput.activeFocus ? Theme.accent : Theme.border
+                    border.width: 1
+
+                    BoundedTextInput {
+                        id: catalogSearchInput
+                        anchors.fill: parent
+                        anchors.leftMargin: 6
+                        anchors.rightMargin: 6
+                        verticalAlignment: TextEdit.AlignVCenter
+                        maxLength: 120
+                        font.pixelSize: Theme.px(9)
+                        color: Theme.textMain
+                        placeholderText: qsTr("Search catalog…")
+                        placeholderTextColor: Theme.textDim
+                        onTextChanged: {
+                            if (root.catalogSearch !== text) {
+                                root.catalogSearch = text;
+                                catalogSearchTimer.restart();
+                            }
+                        }
+                        onAccepted: {
+                            catalogSearchTimer.stop();
+                            root.catalogSearch = text;
+                            root.catalogFilterChanged(root.catalogSearch, root.catalogMinRating, root.catalogFlag);
+                        }
+                        onEditingFinished: {
+                            catalogSearchTimer.stop();
+                            root.catalogSearch = text;
+                            root.catalogFilterChanged(root.catalogSearch, root.catalogMinRating, root.catalogFlag);
+                        }
+                    }
+                }
+
+                OmaButton {
+                    implicitHeight: Theme.sp(20)
+                    text: root.catalogMinRating > 0 ? (root.catalogMinRating + "★+") : qsTr("All")
+                    tip: qsTr("Minimum star rating")
+                    checkable: true
+                    checked: root.catalogMinRating > 0
+                    onClicked: {
+                        root.catalogMinRating = (root.catalogMinRating + 1) % 6;
+                        root.catalogFilterChanged(root.catalogSearch, root.catalogMinRating, root.catalogFlag);
+                    }
+                }
+
+                OmaButton {
+                    implicitHeight: Theme.sp(20)
+                    text: qsTr("Picked")
+                    checkable: true
+                    checked: root.catalogFlag === "pick"
+                    onClicked: {
+                        root.catalogFlag = root.catalogFlag === "pick" ? "" : "pick";
+                        root.catalogFilterChanged(root.catalogSearch, root.catalogMinRating, root.catalogFlag);
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
             }
 
             // Scanning / Listing Folder Spinner / Badge

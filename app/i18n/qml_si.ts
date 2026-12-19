@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>සුදු කොටස්</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° වමට</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° දකුණට</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Filmic / AgX වර්ණ සිතියම</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>තිරස් පෙරළුම</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>සිරස් පෙරළුම</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>දීප්ති ප්‍රතිසාධනය</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>කෙළින් කරන්න</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1267,6 +1295,22 @@
         <source>No folders or photos here.</source>
         <translation>මෙහි ෆෝල්ඩර හෝ ඡායාරූප නැත.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>සියල්ල</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>අවම තරු ඇගයීම</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>නාමාවලිය සොයන්න…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>තෝරාගත්</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1774,6 +1818,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>ඉලක්ක සංතෘප්තිය</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>නිල් පැහැය</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>කොළ පැහැය</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>රතු පැහැය</translation>
     </message>
 </context>
 <context>
@@ -2976,6 +3032,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>විවෘත කිරීමට RAW ඡායාරූපය හෝ ෆෝල්ඩරය මෙහි දමන්න</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>තිරස් පෙරළුම</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>සිරස් පෙරළුම</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3018,6 +3082,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>හෙළුම් සෙවණැල්ල</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>දියසලකුණු PNG තෝරන්න</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>තෝරන්න…</translation>
     </message>
 </context>
 </TS>

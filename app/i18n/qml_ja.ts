@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>白レベル</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° 左回転</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° 右回転</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Filmic / AgX トーンマップ</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>左右反転</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>上下反転</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>ハイライト復元</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>傾き補正</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1266,6 +1294,22 @@
         <source>No folders or photos here.</source>
         <translation>フォルダーや写真はありません。</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>すべて</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>最低星評価</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>カタログを検索…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>採用</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1771,6 +1815,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>彩度</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>青ティント</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>緑ティント</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>赤ティント</translation>
     </message>
 </context>
 <context>
@@ -2968,6 +3024,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>RAW 写真またはフォルダをドロップして開く</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>左右反転</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>上下反転</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3010,6 +3074,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>ドロップシャドウ</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>透かし PNG を選択</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>選択…</translation>
     </message>
 </context>
 </TS>

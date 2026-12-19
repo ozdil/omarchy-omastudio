@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>Balti tonai</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° kairėn</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° dešinėn</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Filmic / AgX tonų žemėlapis</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Apversti H</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Apversti V</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>Šviesų atkūrimas</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>Ištiesinti</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1268,6 +1296,22 @@
         <source>No folders or photos here.</source>
         <translation>Čia nėra aplankų ar nuotraukų.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>Visi</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>Minimalus žvaigždučių įvertinimas</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>Ieškoti kataloge…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>Atrinkta</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1777,6 +1821,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>Tikslinis sodrumas</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>Mėlynas atspalvis</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>Žalias atspalvis</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>Raudonas atspalvis</translation>
     </message>
 </context>
 <context>
@@ -2984,6 +3040,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>Numeskite RAW nuotrauką arba aplanką, kad atidarytumėte</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Apversti H</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Apversti V</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3026,6 +3090,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>Krentantis šešėlis</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>Pasirinkti vandens ženklo PNG</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Pasirinkti…</translation>
     </message>
 </context>
 </TS>

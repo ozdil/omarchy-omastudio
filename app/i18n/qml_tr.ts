@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>Beyazlar</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° Sola</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° Sağa</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Filmic / AgX Ton Eşleme</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Yatay Çevir</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Dikey Çevir</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>Parlak Alan Onarımı</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>Düzelt</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1266,6 +1294,22 @@
         <source>No folders or photos here.</source>
         <translation>Burada klasör ya da fotoğraf yok.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>Tümü</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>En düşük yıldız puanı</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>Katalogda ara…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>Seçildi</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1771,6 +1815,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>Hedef doygunluk</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>Mavi Renk Tonu</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>Yeşil Renk Tonu</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>Kırmızı Renk Tonu</translation>
     </message>
 </context>
 <context>
@@ -2968,6 +3024,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>Açmak için RAW fotoğrafı veya klasörü bırakın</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Yatay Çevir</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Dikey Çevir</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3010,6 +3074,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>Gölge efekti</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>Filigran PNG Seç</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Seç…</translation>
     </message>
 </context>
 </TS>

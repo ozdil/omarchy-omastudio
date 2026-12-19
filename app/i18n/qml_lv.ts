@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>Baltie toņi</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° pa kreisi</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° pa labi</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Filmic / AgX toņu karte</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Apmest H</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Apmest V</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>Gaišumu rekonstrukcija</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>Iztaisnot</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1268,6 +1296,22 @@
         <source>No folders or photos here.</source>
         <translation>Šeit nav mapju vai fotoattēlu.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>Visi</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>Minimālais zvaigžņu vērtējums</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>Meklēt katalogā…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>Atlasīts</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1777,6 +1821,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>Mērķa piesātinājums</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>Zils tonis</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>Zaļš tonis</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>Sarkans tonis</translation>
     </message>
 </context>
 <context>
@@ -2984,6 +3040,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>Ievelciet RAW fotoattēlu vai mapi, lai atvērtu</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Apmest H</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Apmest V</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3026,6 +3090,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>Krītošā ēna</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>Izvēlēties ūdenszīmes PNG</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Izvēlēties…</translation>
     </message>
 </context>
 </TS>

@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>Bílé</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° vlevo</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° vpravo</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Tonální mapa Filmic / AgX</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Převrátit H</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Převrátit V</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>Rekonstrukce světel</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>Narovnat</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1268,6 +1296,22 @@
         <source>No folders or photos here.</source>
         <translation>Žádné složky ani fotky.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>Vše</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>Minimální hodnocení hvězdičkami</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>Hledat v katalogu…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>Vybráno</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1777,6 +1821,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>Sytost</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>Modrý nádech</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>Zelený nádech</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>Červený nádech</translation>
     </message>
 </context>
 <context>
@@ -2984,6 +3040,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>Pusťte fotografii RAW nebo složku pro otevření</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Převrátit H</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Převrátit V</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3026,6 +3090,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>Vržený stín</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>Vyberte PNG vodoznaku</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Vybrat…</translation>
     </message>
 </context>
 </TS>

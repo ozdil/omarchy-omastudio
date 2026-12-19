@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>வெள்ளைகள்</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° இடது</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° வலது</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Filmic / AgX தொனி வரைபடம்</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>கிடைமட்ட திருப்பு</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>செங்குத்து திருப்பு</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>பிரகாச மீட்டமைப்பு</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>நேராக்கு</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1267,6 +1295,22 @@
         <source>No folders or photos here.</source>
         <translation>இங்கே கோப்புறைகள் அல்லது புகைப்படங்கள் இல்லை.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>அனைத்தும்</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>குறைந்தபட்ச நட்சத்திர மதிப்பீடு</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>பட்டியலில் தேடு…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>தேர்ந்தெடுக்கப்பட்டது</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1774,6 +1818,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>இலக்கு செறிவு</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>நீல சாயல்</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>பச்சை சாயல்</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>சிவப்பு சாயல்</translation>
     </message>
 </context>
 <context>
@@ -2976,6 +3032,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>திறக்க RAW புகைப்படம் அல்லது கோப்புறையை இங்கே விடவும்</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>கிடைமட்ட திருப்பு</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>செங்குத்து திருப்பு</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3018,6 +3082,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>நிழல் விளைவு</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>நீர்க்குறி PNG தேர்ந்தெடு</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>தேர்ந்தெடு…</translation>
     </message>
 </context>
 </TS>

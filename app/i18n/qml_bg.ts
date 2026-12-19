@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>Бели тонове</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° наляво</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° надясно</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Filmic / AgX тонална карта</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Обърни хор.</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Обърни верт.</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>Възст. на светли части</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>Изправяне</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1267,6 +1295,22 @@
         <source>No folders or photos here.</source>
         <translation>Тук няма папки или снимки.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>Всички</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>Минимален рейтинг със звезди</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>Търсене в каталога…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>Избрана</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1774,6 +1818,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>Целева наситеност</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>Син оттенък</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>Зелен оттенък</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>Червен оттенък</translation>
     </message>
 </context>
 <context>
@@ -2976,6 +3032,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>Пуснете RAW снимка или папка за отваряне</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Обърни хор.</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Обърни верт.</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3018,6 +3082,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>Падаща сянка</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>Изберете PNG воден знак</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Избор…</translation>
     </message>
 </context>
 </TS>

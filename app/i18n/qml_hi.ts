@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>सफ़ेद</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° वामावर्त</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° दक्षिणावर्त</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Filmic / AgX टोन मैप</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>क्षैतिज पलटें</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>लंबवत पलटें</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>हाइलाइट पुनर्निर्माण</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>सीधा करें</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1267,6 +1295,22 @@
         <source>No folders or photos here.</source>
         <translation>यहाँ कोई फ़ोल्डर या फ़ोटो नहीं है।</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>सभी</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>न्यूनतम स्टार रेटिंग</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>कैटलॉग खोजें…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>चुनी गई</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1774,6 +1818,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>संतृप्ति</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>नीला टिंट</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>हरा टिंट</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>लाल टिंट</translation>
     </message>
 </context>
 <context>
@@ -2976,6 +3032,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>खोलने के लिए RAW फ़ोटो या फ़ोल्डर छोड़ें</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>क्षैतिज पलटें</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>लंबवत पलटें</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3018,6 +3082,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>ड्रॉप शैडो</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>वॉटरमार्क PNG चुनें</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>चुनें…</translation>
     </message>
 </context>
 </TS>

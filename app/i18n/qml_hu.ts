@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>Fehérek</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° balra</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° jobbra</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Filmic / AgX tónusleképezés</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Vízsz. tükrözés</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Függ. tükrözés</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>Csúcsfény-rekonstrukció</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>Kiegyenesítés</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1266,6 +1294,22 @@
         <source>No folders or photos here.</source>
         <translation>Itt nincs mappa vagy fénykép.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>Mind</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>Minimális csillagértékelés</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>Keresés a katalógusban…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>Kiválasztva</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1771,6 +1815,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>Telítettség</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>Kék árnyalat</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>Zöld árnyalat</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>Vörös árnyalat</translation>
     </message>
 </context>
 <context>
@@ -2968,6 +3024,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>Engedje el a RAW fotót vagy mappát a megnyitáshoz</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Vízsz. tükrözés</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Függ. tükrözés</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3010,6 +3074,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>Vetett árnyék</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>Vízjel PNG kiválasztása</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Tallózás…</translation>
     </message>
 </context>
 </TS>

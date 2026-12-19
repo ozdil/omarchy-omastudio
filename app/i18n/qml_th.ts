@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>ส่วนขาว</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° ทวนเข็ม</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° ตามเข็ม</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>แมปโทน Filmic / AgX</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>พลิกแนวนอน</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>พลิกแนวตั้ง</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>กู้คืนส่วนสว่าง</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>ปรับแนวตรง</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1266,6 +1294,22 @@
         <source>No folders or photos here.</source>
         <translation>ไม่มีโฟลเดอร์หรือรูปภาพที่นี่</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>ทั้งหมด</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>คะแนนดาวขั้นต่ำ</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>ค้นหาแคตตาล็อก…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>เลือกไว้</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1771,6 +1815,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>ความอิ่มตัว</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>โทนน้ำเงิน</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>โทนเขียว</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>โทนแดง</translation>
     </message>
 </context>
 <context>
@@ -2968,6 +3024,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>วางภาพ RAW หรือโฟลเดอร์เพื่อเปิด</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>พลิกแนวนอน</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>พลิกแนวตั้ง</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3010,6 +3074,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>เงาตกกระทบ</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>เลือก PNG ลายน้ำ</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>เลือก…</translation>
     </message>
 </context>
 </TS>
