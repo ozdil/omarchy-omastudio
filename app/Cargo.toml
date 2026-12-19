@@ -1,6 +1,6 @@
 [package]
 name = "omastudio-app"
-version = "3.4.5"
+version = "3.4.6"
 edition = "2024"
 rust-version = "1.100"
 authors = ["Ozan Özdil"]
