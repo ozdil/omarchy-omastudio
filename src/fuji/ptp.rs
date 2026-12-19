@@ -319,11 +319,11 @@ pub fn preset_writes(r: &CameraRecipe) -> Vec<(u16, i16)> {
     }
     if r.film_simulation.is_monochrome() {
         // The camera refuses 0 for the monochrome toning steps
-        let wc = r.mono_warm_cool.clamp(-9, 9);
+        let wc = (r.mono_warm_cool / 2).clamp(-9, 9);
         if wc != 0 {
             w.push((preset::MONO_WC, (wc * 10) as i16));
         }
-        let mg = r.mono_magenta_green.clamp(-9, 9);
+        let mg = (r.mono_magenta_green / 2).clamp(-9, 9);
         if mg != 0 {
             w.push((preset::MONO_MG, (mg * 10) as i16));
         }
@@ -462,8 +462,8 @@ impl<T: Transport> Camera<T> {
                     sharpness: self.prop_i16(preset::SHARPNESS)? as i32 / 10,
                     noise_reduction: nr_step(self.session.prop_u16(preset::NOISE_REDUCTION)?),
                     clarity: self.prop_i16(preset::CLARITY)? as i32 / 10,
-                    mono_warm_cool: if sim.is_monochrome() { self.prop_i16(preset::MONO_WC)? as i32 / 10 } else { 0 },
-                    mono_magenta_green: if sim.is_monochrome() { self.prop_i16(preset::MONO_MG)? as i32 / 10 } else { 0 },
+                    mono_warm_cool: if sim.is_monochrome() { (self.prop_i16(preset::MONO_WC)? as i32 / 10).clamp(-9, 9) * 2 } else { 0 },
+                    mono_magenta_green: if sim.is_monochrome() { (self.prop_i16(preset::MONO_MG)? as i32 / 10).clamp(-9, 9) * 2 } else { 0 },
                     ..CameraRecipe::default()
                 };
                 out.push(Preset { slot, name, recipe });
@@ -568,7 +568,7 @@ mod tests {
     fn preset_writes_follow_camera_rules_and_clamp_ranges() {
         let mono = CameraRecipe {
             film_simulation: FilmSim::AcrosRed,
-            mono_warm_cool: 2,
+            mono_warm_cool: 4,
             white_balance: "As Shot".into(),
             sharpness: 99,
             clarity: -99,

@@ -169,6 +169,7 @@ impl FilmSimulation {
     #[inline(always)]
     fn eval_simulation(&self, r: f32, g: f32, b: f32) -> (f32, f32, f32) {
         let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let ceil = r.max(g).max(b).max(1.0);
 
         match self {
             Self::None => (r, g, b),
@@ -178,7 +179,7 @@ impl FilmSimulation {
                 let r_p = luma + (r - luma) * 1.05;
                 let g_p = luma + (g - luma) * 1.02;
                 let b_p = luma + (b - luma) * 1.02;
-                (r_p.clamp(0.0, 1.0), g_p.clamp(0.0, 1.0), b_p.clamp(0.0, 1.0))
+                (r_p.clamp(0.0, ceil), g_p.clamp(0.0, ceil), b_p.clamp(0.0, ceil))
             }
 
             Self::FujiVelvia => {
@@ -196,7 +197,7 @@ impl FilmSimulation {
                 let r_v = l_c + (r_c - l_c) * 1.25;
                 let g_v = l_c + (g_c - l_c) * 1.38;
                 let b_v = l_c + (b_c - l_c) * 1.32;
-                (r_v.clamp(0.0, 1.0), g_v.clamp(0.0, 1.0), b_v.clamp(0.0, 1.0))
+                (r_v.clamp(0.0, ceil), g_v.clamp(0.0, ceil), b_v.clamp(0.0, ceil))
             }
 
             Self::FujiAstia => {
@@ -204,8 +205,10 @@ impl FilmSimulation {
                 let soft_curve = |v: f32| -> f32 {
                     if v < 0.5 {
                         v * 1.08 // Gentle shadow lift
-                    } else {
+                    } else if v <= 1.0 {
                         1.0 - (1.0 - v) * 0.94 // Protected highlight roll-off
+                    } else {
+                        v
                     }
                 };
                 let r_s = soft_curve(r);
@@ -217,7 +220,7 @@ impl FilmSimulation {
                 let r_a = l_s + (r_s - l_s) * 1.06;
                 let g_a = l_s + (g_s - l_s) * 0.98;
                 let b_a = l_s + (b_s - l_s) * 0.95;
-                (r_a.clamp(0.0, 1.0), g_a.clamp(0.0, 1.0), b_a.clamp(0.0, 1.0))
+                (r_a.clamp(0.0, ceil), g_a.clamp(0.0, ceil), b_a.clamp(0.0, ceil))
             }
 
             Self::FujiClassicChrome => {
@@ -238,7 +241,7 @@ impl FilmSimulation {
                 let blue_chroma = b_cc - new_luma;
                 b_cc = new_luma + blue_chroma * 0.72 + (g_cc - r_cc) * 0.08;
 
-                (r_cc.clamp(0.0, 1.0), g_cc.clamp(0.0, 1.0), b_cc.clamp(0.0, 1.0))
+                (r_cc.clamp(0.0, ceil), g_cc.clamp(0.0, ceil), b_cc.clamp(0.0, ceil))
             }
 
             Self::FujiClassicNeg => {
@@ -254,7 +257,7 @@ impl FilmSimulation {
 
                 // Warm amber highlights, emerald shadows
                 if new_luma > 0.50 {
-                    let h_weight = (new_luma - 0.50) * 2.0;
+                    let h_weight = ((new_luma - 0.50) * 2.0).min(1.0);
                     r_cn += 0.03 * h_weight;
                     b_cn -= 0.02 * h_weight;
                 } else {
@@ -263,7 +266,7 @@ impl FilmSimulation {
                     b_cn += 0.015 * s_weight;
                 }
 
-                (r_cn.clamp(0.0, 1.0), g_cn.clamp(0.0, 1.0), b_cn.clamp(0.0, 1.0))
+                (r_cn.clamp(0.0, ceil), g_cn.clamp(0.0, ceil), b_cn.clamp(0.0, ceil))
             }
 
             Self::FujiNostalgicNeg => {
@@ -279,7 +282,7 @@ impl FilmSimulation {
                 let new_luma = 0.2126 * r_nn + 0.7152 * g_nn + 0.0722 * b_nn;
 
                 // Rich amber tone in midtones/highlights
-                let amber = (new_luma - 0.25).max(0.0) / 0.75;
+                let amber = ((new_luma - 0.25).max(0.0) / 0.75).min(1.0);
                 r_nn += 0.045 * amber;
                 g_nn += 0.020 * amber;
                 b_nn -= 0.035 * amber;
@@ -290,7 +293,7 @@ impl FilmSimulation {
                     b_nn += 0.025 * s_fac;
                 }
 
-                (r_nn.clamp(0.0, 1.0), g_nn.clamp(0.0, 1.0), b_nn.clamp(0.0, 1.0))
+                (r_nn.clamp(0.0, ceil), g_nn.clamp(0.0, ceil), b_nn.clamp(0.0, ceil))
             }
 
             Self::FujiProNegHi => {
@@ -304,19 +307,19 @@ impl FilmSimulation {
                 let g_pn = contrast_luma + (g * ratio - contrast_luma) * 0.98;
                 let b_pn = contrast_luma + (b * ratio - contrast_luma) * 0.98;
 
-                (r_pn.clamp(0.0, 1.0), g_pn.clamp(0.0, 1.0), b_pn.clamp(0.0, 1.0))
+                (r_pn.clamp(0.0, ceil), g_pn.clamp(0.0, ceil), b_pn.clamp(0.0, ceil))
             }
 
             Self::FujiEterna => {
                 // Eterna: Cinema film with wide dynamic range, flat gamma (-25 contrast), soft shadow toe
-                let diff = luma - 0.46;
-                let flat_luma = (0.46 + diff * 0.75).clamp(0.0, 1.0);
+                let diff = luma.clamp(0.0, 1.0) - 0.46;
+                let flat_luma = (0.46 + diff * 0.75).clamp(0.0, 1.0) + (luma - 1.0).max(0.0);
                 let ratio = if luma > 1e-4 { flat_luma / luma } else { 1.0 };
 
                 let r_e = flat_luma + (r * ratio - flat_luma) * 0.70;
                 let g_e = flat_luma + (g * ratio - flat_luma) * 0.70;
                 let b_e = flat_luma + (b * ratio - flat_luma) * 0.70;
-                (r_e.clamp(0.0, 1.0), g_e.clamp(0.0, 1.0), b_e.clamp(0.0, 1.0))
+                (r_e.clamp(0.0, ceil), g_e.clamp(0.0, ceil), b_e.clamp(0.0, ceil))
             }
 
             Self::FujiProNegStd => {
@@ -327,9 +330,9 @@ impl FilmSimulation {
                 let ratio = if luma > 1e-4 { soft / luma } else { 1.0 };
                 let k = 0.90;
                 (
-                    (soft + (r * ratio - soft) * k).clamp(0.0, 1.0),
-                    (soft + (g * ratio - soft) * k).clamp(0.0, 1.0),
-                    (soft + (b * ratio - soft) * k * 0.97).clamp(0.0, 1.0),
+                    (soft + (r * ratio - soft) * k).clamp(0.0, ceil),
+                    (soft + (g * ratio - soft) * k).clamp(0.0, ceil),
+                    (soft + (b * ratio - soft) * k * 0.97).clamp(0.0, ceil),
                 )
             }
 
@@ -339,9 +342,9 @@ impl FilmSimulation {
                 let tone = s_curve(diff + 0.46, 0.46, 1.12, 0.50);
                 let ratio = if luma > 1e-4 { tone / luma } else { 1.0 };
                 (
-                    (tone + (r * ratio - tone) * 1.04).clamp(0.0, 1.0),
-                    (tone + (g * ratio - tone) * 1.03).clamp(0.0, 1.0),
-                    (tone + (b * ratio - tone) * 1.03).clamp(0.0, 1.0),
+                    (tone + (r * ratio - tone) * 1.04).clamp(0.0, ceil),
+                    (tone + (g * ratio - tone) * 1.03).clamp(0.0, ceil),
+                    (tone + (b * ratio - tone) * 1.03).clamp(0.0, ceil),
                 )
             }
 
@@ -352,9 +355,9 @@ impl FilmSimulation {
                 let ratio = if luma > 1e-4 { hard / luma } else { 1.0 };
                 let k = 0.38;
                 (
-                    (hard + (r * ratio - hard) * k).clamp(0.0, 1.0),
-                    (hard + (g * ratio - hard) * k).clamp(0.0, 1.0),
-                    (hard + (b * ratio - hard) * k).clamp(0.0, 1.0),
+                    (hard + (r * ratio - hard) * k).clamp(0.0, ceil),
+                    (hard + (g * ratio - hard) * k).clamp(0.0, ceil),
+                    (hard + (b * ratio - hard) * k).clamp(0.0, ceil),
                 )
             }
 
@@ -381,7 +384,7 @@ impl FilmSimulation {
             Self::FujiSepia => {
                 // Monochrome toned warm brown; all channels from one luminance
                 let v = eval_mono_curve(0.30 * r + 0.59 * g + 0.11 * b);
-                ((v * 1.07).min(1.0), v * 0.94, v * 0.76)
+                ((v * 1.07).min(ceil), v * 0.94, v * 0.76)
             }
 
             Self::FujiAcrosStandard => {
@@ -425,8 +428,10 @@ impl FilmSimulation {
                     // .max(0.0) keeps powf off negative bases: luma outside [0, 1] (normal after
                     // the tone stage) produced NaN and rendered highlights black
                     0.50 * (luma.max(0.0) / 0.50).powf(0.96) // Open clean shadows
-                } else {
+                } else if luma <= 1.0 {
                     1.0 - 0.50 * ((1.0 - luma).max(0.0) / 0.50).powf(1.08) // Film-like highlight preservation
+                } else {
+                    luma
                 };
 
                 let scale = if luma > 1e-4 {
@@ -446,7 +451,7 @@ impl FilmSimulation {
                 let g_h = hncs_luma + cg * scale * (1.0 - desat);
                 let b_h = hncs_luma + cb * scale * (1.0 - desat);
 
-                (r_h.clamp(0.0, 1.0), g_h.clamp(0.0, 1.0), b_h.clamp(0.0, 1.0))
+                (r_h.clamp(0.0, ceil), g_h.clamp(0.0, ceil), b_h.clamp(0.0, ceil))
             }
 
             Self::HasselbladXPan => {
@@ -460,9 +465,9 @@ impl FilmSimulation {
                 let cb = (b * ratio - xpan_luma) * 0.82;
 
                 (
-                    (xpan_luma + cr).clamp(0.0, 1.0),
-                    (xpan_luma + cg).clamp(0.0, 1.0),
-                    (xpan_luma + cb).clamp(0.0, 1.0),
+                    (xpan_luma + cr).clamp(0.0, ceil),
+                    (xpan_luma + cg).clamp(0.0, ceil),
+                    (xpan_luma + cb).clamp(0.0, ceil),
                 )
             }
         }
@@ -535,20 +540,20 @@ pub fn apply(sim: FilmSimulation, calibrated: Option<&Lut3D>, r: f32, g: f32, b:
 fn s_curve(y: f32, pivot: f32, k: f32, amp: f32) -> f32 {
     let f = |v: f32| pivot + ((v - pivot) * k).tanh() * amp;
     let (lo, hi) = (f(0.0), f(1.0));
-    ((f(y.clamp(0.0, 1.0)) - lo) / (hi - lo)).clamp(0.0, 1.0)
+    ((f(y.clamp(0.0, 1.0)) - lo) / (hi - lo)).clamp(0.0, 1.0) + (y - 1.0).max(0.0)
 }
 
 /// Monochrome: a gentler S-curve than Acros
 #[inline(always)]
 fn eval_mono_curve(y: f32) -> f32 {
-    let diff = y.clamp(0.0, 1.0) - 0.46;
+    let diff = y.max(0.0) - 0.46;
     s_curve(diff + 0.46, 0.46, 1.10, 0.52)
 }
 
 /// Acros high micro-contrast S-curve
 #[inline(always)]
 fn eval_acros_curve(y: f32) -> f32 {
-    let diff = y.clamp(0.0, 1.0) - 0.44;
+    let diff = y.max(0.0) - 0.44;
     s_curve(diff + 0.44, 0.44, 1.30, 0.50)
 }
 

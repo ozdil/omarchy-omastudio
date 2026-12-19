@@ -131,7 +131,7 @@ impl CommandQueue {
                     self.cv.notify_one();
                     return;
                 }
-                if matches!(existing.cmd.as_str(), "load" | "save_recipe" | "exit") {
+                if matches!(existing.cmd.as_str(), "load" | "save_recipe" | "export" | "batch_export" | "exit") {
                     break;
                 }
             }
@@ -252,11 +252,15 @@ pub fn run() {
     let cache = Arc::new(Mutex::new(DaemonCache::default()));
     let (export_tx, export_worker) = spawn_export_worker();
     let mut warm_up_worker: Option<std::thread::JoinHandle<()>> = None;
+    let mut full_decode_workers: Vec<std::thread::JoinHandle<()>> = Vec::new();
 
     let queue = Arc::new(CommandQueue::new());
     spawn_stdin_reader(Arc::clone(&queue));
 
-    while let Some(cmd_obj) = queue.pop() {
+    while let Some(mut cmd_obj) = queue.pop() {
+        if let Some(ref mut r) = cmd_obj.recipe {
+            r.sanitize_for_local();
+        }
         let req_id = cmd_obj.request_id;
 
         match cmd_obj.cmd.as_str() {
@@ -457,7 +461,8 @@ pub fn run() {
                                 c.full_retouched = None;
                                 c.preview_gen = c.preview_gen.wrapping_add(1).max(1);
                                 drop(c);
-                                spawn_full_decode(Arc::clone(&cache), p.clone());
+                                full_decode_workers.retain(|h| !h.is_finished());
+                                full_decode_workers.push(spawn_full_decode(Arc::clone(&cache), p.clone()));
 
                                 let thumb_path = thumbnail_path_for(Path::new(p));
                                 let _ = raw.extract_thumbnail(&thumb_path);
@@ -533,6 +538,33 @@ pub fn run() {
                     cmd_obj.display_color_space.as_deref(),
                 );
 
+                let base_dir = security::get_secure_preview_dir();
+                let validated_out: Option<String> = match cmd_obj.out.as_deref() {
+                    Some(raw_out) => {
+                        let p = Path::new(raw_out);
+                        let is_confined = !raw_out.is_empty()
+                            && !raw_out.contains('\0')
+                            && !p.components().any(|c| matches!(c, std::path::Component::ParentDir))
+                            && p.file_name().is_some()
+                            && match (p.parent(), base_dir.canonicalize()) {
+                                (Some(parent), Ok(canon_base)) if !parent.as_os_str().is_empty() => {
+                                    parent.canonicalize().is_ok_and(|cp| cp == canon_base || cp.starts_with(&canon_base))
+                                }
+                                (Some(parent), _) => parent == base_dir || parent.starts_with(&base_dir),
+                                (None, _) => false,
+                            };
+                        if !is_confined {
+                            print_json::<()>(
+                                &ResponseWrapper::err_action("adjust", "Output path must be inside the preview directory")
+                                    .with_context(req_id, photo_path),
+                            );
+                            continue;
+                        }
+                        Some(raw_out.to_string())
+                    }
+                    None => None,
+                };
+
                 let (mut final_buf, hist, already_proofed) = match preview_buf {
                     CachedPreview::U16(buffer_arc) => {
                         let buffer = buffer_arc.as_ref();
@@ -540,7 +572,7 @@ pub fn run() {
                         // enabled and no CPU-only overlay (split/clipping/peaking) is active.
                         // Soft-proofing and display gamut mapping run directly on GPU via cached 33³ 3D LUT.
                         let allow_dmabuf = dmabuf_active
-                            && cmd_obj.out.is_none()
+                            && validated_out.is_none()
                             && cmd_obj.prefer_memfd != Some(true)
                             && split <= 0.001
                             && !highlight_mask
@@ -587,7 +619,7 @@ pub fn run() {
 
                         gpu::with_preview_source_key(preview_key, || {
                             if split > 0.001 {
-                                let (buf, hist) = process_split_comparison_16_to_8_ex(
+                                let (mut buf, hist) = process_split_comparison_16_to_8_ex(
                                     buffer,
                                     width,
                                     height,
@@ -595,10 +627,14 @@ pub fn run() {
                                     &recipe,
                                     transfer,
                                     split,
-                                    highlight_mask,
-                                    shadow_mask,
+                                    false,
+                                    false,
                                 );
-                                (buf, hist, false)
+                                if let Some(lut) = preview_lut.as_deref() {
+                                    lut.apply_rgb8(&mut buf);
+                                }
+                                pipeline::clipping_overlay(&mut buf, channels as usize, highlight_mask, shadow_mask);
+                                (buf, hist, true)
                             } else {
                                 process_buffer_16_to_8_proof(
                                     buffer,
@@ -617,7 +653,7 @@ pub fn run() {
                     CachedPreview::F32(buffer_arc) => {
                         let buffer = buffer_arc.as_ref();
                         if split > 0.001 {
-                            let (buf, hist) = process_split_comparison_f32_to_8_ex(
+                            let (mut buf, hist) = process_split_comparison_f32_to_8_ex(
                                 buffer,
                                 width,
                                 height,
@@ -625,10 +661,14 @@ pub fn run() {
                                 &recipe,
                                 transfer,
                                 split,
-                                highlight_mask,
-                                shadow_mask,
+                                false,
+                                false,
                             );
-                            (buf, hist, false)
+                            if let Some(lut) = preview_lut.as_deref() {
+                                lut.apply_rgb8(&mut buf);
+                            }
+                            pipeline::clipping_overlay(&mut buf, 3, highlight_mask, shadow_mask);
+                            (buf, hist, true)
                         } else {
                             let (buf, hist) = process_buffer_f32_to_8_proof(
                                 buffer,
@@ -653,7 +693,7 @@ pub fn run() {
                     pipeline::peaking::apply(&mut final_buf, width as usize, height as usize);
                 }
 
-                if cmd_obj.out.is_none()
+                if validated_out.is_none()
                     && let Some(published) = preview_ring.as_mut().and_then(|ring| {
                         ring.write_rgb8_as_rgba8(SlotKind::Preview, &final_buf, width, height, display_tag)
                     })
@@ -668,8 +708,7 @@ pub fn run() {
                     continue;
                 }
 
-                let base_dir = security::get_secure_preview_dir();
-                let out_dest = cmd_obj.out.unwrap_or_else(|| {
+                let out_dest = validated_out.unwrap_or_else(|| {
                     base_dir.join(format!("omastudio_preview_{}.ppm", next_slot)).to_string_lossy().to_string()
                 });
                 let dest_path = Path::new(&out_dest);
@@ -767,13 +806,13 @@ pub fn run() {
                         pipeline::render_region_f32_8(&input, src.2, src.3, window, out, &recipe, full.transfer)
                     }
                 };
+                let proof_error = apply_proof(&mut rgb, cmd_obj.proof.as_ref());
                 pipeline::clipping_overlay(
                     &mut rgb,
                     3,
                     cmd_obj.highlight_mask.unwrap_or(false),
                     cmd_obj.shadow_mask.unwrap_or(false),
                 );
-                let proof_error = apply_proof(&mut rgb, cmd_obj.proof.as_ref());
                 if cmd_obj.focus_peaking == Some(true) {
                     pipeline::peaking::apply(&mut rgb, ow, oh);
                 }
@@ -1110,6 +1149,9 @@ pub fn run() {
     drop(export_tx);
     let _ = export_worker.join();
     if let Some(worker) = warm_up_worker {
+        let _ = worker.join();
+    }
+    for worker in full_decode_workers {
         let _ = worker.join();
     }
 }

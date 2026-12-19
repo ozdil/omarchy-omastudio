@@ -37,7 +37,10 @@ mod quick_style_ffi {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     match args.first().map(String::as_str) {
         Some("--version" | "-v") => println!("omastudio-app v{}", env!("CARGO_PKG_VERSION")),
         Some("--help" | "-h") => usage(),

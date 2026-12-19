@@ -355,6 +355,19 @@ fn rasterize_brush_with_budget(strokes: &[BrushStroke], aspect: f32, budget: usi
     )
 }
 
+/// Display-encoded RGB to OKLab using the active transfer curve.
+fn oklab_with_transfer(r: f32, g: f32, b: f32, transfer: &crate::pipeline::transfer::Transfer) -> [f32; 3] {
+    let (r, g, b) = (transfer.decode(r.max(0.0)), transfer.decode(g.max(0.0)), transfer.decode(b.max(0.0)));
+    let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+    [
+        0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+        1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+        0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+    ]
+}
+
 /// Display-encoded sRGB to OKLab (decoded with a 2.2 power).
 fn oklab(r: f32, g: f32, b: f32) -> [f32; 3] {
     let lin = |v: f32| v.max(0.0).powf(2.2);
@@ -436,16 +449,20 @@ pub(crate) fn is_valid_mask_bitmap_path(path: &str) -> bool {
 }
 
 fn load_bitmap(path: &str) -> Option<Arc<MaskBitmap>> {
-    if path.is_empty() {
+    if !is_valid_mask_bitmap_path(path) {
         return None;
     }
     let file = Path::new(path);
-    let dir = std::fs::canonicalize(masks_dir()).ok()?;
-    if !std::fs::canonicalize(file).ok()?.starts_with(&dir) {
-        return None;
-    }
     let bytes = crate::security::read_secure_file(file, 256 << 20).ok()?;
-    let img = image::load_from_memory(&bytes).ok()?.to_luma8();
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()?;
+    reader.limits(limits);
+    let img = reader.decode().ok()?.to_luma8();
     if img.width() == 0 || img.height() == 0 {
         return None;
     }
@@ -661,7 +678,7 @@ pub fn sample_mask_weight(
 pub fn layer_mask_weight(layer: &AdjustmentLayer, u: f32, v: f32, rgb: (f32, f32, f32)) -> f32 {
     let mut brush_masks_used = 0usize;
     let mut brush_ops_used = 0usize;
-    layer_mask_weight_with_budget(layer, u, v, rgb, &mut brush_masks_used, &mut brush_ops_used)
+    layer_mask_weight_with_budget(layer, u, v, rgb, &DISPLAY, &mut brush_masks_used, &mut brush_ops_used)
 }
 
 #[inline]
@@ -670,12 +687,13 @@ fn layer_mask_weight_with_budget(
     u: f32,
     v: f32,
     rgb: (f32, f32, f32),
+    transfer: &crate::pipeline::transfer::Transfer,
     brush_masks_used: &mut usize,
     brush_ops_used: &mut usize,
 ) -> f32 {
-    let mut w = shape_weight_with_budget(&layer.shape, u, v, rgb, brush_masks_used, brush_ops_used);
+    let mut w = shape_weight_with_budget(&layer.shape, u, v, rgb, transfer, brush_masks_used, brush_ops_used);
     for c in layer.components.iter().take(MAX_MASK_COMPONENTS) {
-        let cw = shape_weight_with_budget(&c.shape, u, v, rgb, brush_masks_used, brush_ops_used);
+        let cw = shape_weight_with_budget(&c.shape, u, v, rgb, transfer, brush_masks_used, brush_ops_used);
         let cw = if c.invert { 1.0 - cw } else { cw };
         w = match c.mode {
             MaskMode::Add => w.max(cw),
@@ -692,7 +710,7 @@ fn layer_mask_weight_with_budget(
 pub fn shape_weight(shape: &MaskShape, u: f32, v: f32, rgb: (f32, f32, f32)) -> f32 {
     let mut brush_masks_used = 0usize;
     let mut brush_ops_used = 0usize;
-    shape_weight_with_budget(shape, u, v, rgb, &mut brush_masks_used, &mut brush_ops_used)
+    shape_weight_with_budget(shape, u, v, rgb, &DISPLAY, &mut brush_masks_used, &mut brush_ops_used)
 }
 
 #[inline]
@@ -701,6 +719,7 @@ fn shape_weight_with_budget(
     u: f32,
     v: f32,
     rgb: (f32, f32, f32),
+    transfer: &crate::pipeline::transfer::Transfer,
     brush_masks_used: &mut usize,
     brush_ops_used: &mut usize,
 ) -> f32 {
@@ -791,7 +810,7 @@ fn shape_weight_with_budget(
                 return 0.0;
             }
             let t = oklab(*r, *g, *b);
-            let p = oklab(rgb.0, rgb.1, rgb.2);
+            let p = oklab_with_transfer(rgb.0, rgb.1, rgb.2, transfer);
             // Lightness counts half as much as hue and chroma
             let d = (0.5 * (p[0] - t[0]).powi(2) + (p[1] - t[1]).powi(2) + (p[2] - t[2]).powi(2)).sqrt();
             if !d.is_finite() {
@@ -821,15 +840,29 @@ fn finite_or(v: f32, default: f32) -> f32 {
     if v.is_finite() { v } else { default }
 }
 
-/// Applies active adjustment layers to a display-encoded RGB pixel (0.0..1.0).
+/// Applies active adjustment layers to a display-encoded RGB pixel (0.0..1.0) using sRGB transfer.
 #[inline]
 pub fn apply_layers_pixel(
+    r: f32,
+    g: f32,
+    b: f32,
+    layers: &[AdjustmentLayer],
+    u: f32,
+    v: f32,
+) -> (f32, f32, f32) {
+    apply_layers_pixel_with_transfer(r, g, b, layers, u, v, &DISPLAY)
+}
+
+/// Applies active adjustment layers using the active display `transfer` curve.
+#[inline]
+pub fn apply_layers_pixel_with_transfer(
     mut r: f32,
     mut g: f32,
     mut b: f32,
     layers: &[AdjustmentLayer],
     u: f32,
     v: f32,
+    transfer: &crate::pipeline::transfer::Transfer,
 ) -> (f32, f32, f32) {
     r = finite_or(r, 0.0);
     g = finite_or(g, 0.0);
@@ -850,6 +883,7 @@ pub fn apply_layers_pixel(
             u,
             v,
             (r, g, b),
+            transfer,
             &mut brush_masks_used,
             &mut brush_ops_used,
         );
@@ -871,11 +905,10 @@ pub fn apply_layers_pixel(
         // Layer exposure acts on light: the values here are display-encoded, so they
         // are decoded, scaled by 2^EV and encoded again
         let (mut lr, mut lg, mut lb) = if exposure.abs() > 1e-4 {
-            let t = &*DISPLAY;
             let exp_mul = 2.0f32.powf(exposure * weight);
-            let nr = t.encode(t.decode(r) * exp_mul);
-            let ng = t.encode(t.decode(g) * exp_mul);
-            let nb = t.encode(t.decode(b) * exp_mul);
+            let nr = transfer.encode(transfer.decode(r) * exp_mul);
+            let ng = transfer.encode(transfer.decode(g) * exp_mul);
+            let nb = transfer.encode(transfer.decode(b) * exp_mul);
             (
                 if nr.is_finite() { nr } else { r },
                 if ng.is_finite() { ng } else { g },

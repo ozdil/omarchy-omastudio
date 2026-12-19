@@ -91,7 +91,7 @@ pub(super) fn decode_with_image(path: &Path) -> Result<DynamicImage, String> {
 
 /// Preserves scene-linear float images (EXR, HDR, float TIFF) as unclipped non-negative
 /// `ImageRgb32F` (so > 1.0 HDR highlight headroom survives into exposure & HDR export, `BUG-BE-18`),
-/// and converts embedded non-sRGB ICC profiles on integer rasters to sRGB.
+/// and converts embedded non-sRGB ICC profiles on integer and float rasters to sRGB.
 pub fn to_srgb(img: DynamicImage, icc: Option<&[u8]>) -> DynamicImage {
     let is_float = matches!(img, DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_));
     if is_float {
@@ -99,20 +99,82 @@ pub fn to_srgb(img: DynamicImage, icc: Option<&[u8]>) -> DynamicImage {
         for v in rgb.as_mut() {
             *v = if v.is_finite() && *v > 0.0 { *v } else { 0.0 };
         }
+        if let Some(bytes) = icc
+            && let Ok(profile) = lcms2::Profile::new_icc(bytes)
+            && profile.color_space() == lcms2::ColorSpaceSignature::RgbData
+        {
+            let desc = profile
+                .info(lcms2::InfoType::Description, lcms2::Locale::none())
+                .unwrap_or_default()
+                .to_lowercase();
+            let is_linear_srgb = desc.contains("linear rec.709") || desc.contains("linear srgb") || desc.contains("scrgb");
+            if !is_linear_srgb {
+                let dst = icc::linear_profile(OutputColorSpace::Srgb);
+                if let Ok(t) = lcms2::Transform::<[f32; 3], [f32; 3]>::new(
+                    &profile,
+                    lcms2::PixelFormat::RGB_FLT,
+                    &dst,
+                    lcms2::PixelFormat::RGB_FLT,
+                    RenderingIntent::RelativeColorimetric.into(),
+                ) {
+                    let (pixels, _) = rgb.as_mut().as_chunks_mut::<3>();
+                    t.transform_in_place(pixels);
+                    for v in rgb.as_mut() {
+                        *v = if v.is_finite() && *v > 0.0 { *v } else { 0.0 };
+                    }
+                }
+            }
+        }
         return DynamicImage::ImageRgb32F(rgb);
     }
     let Some(bytes) = icc else { return img };
     let Ok(profile) = lcms2::Profile::new_icc(bytes) else { return img };
-    let description = profile.info(lcms2::InfoType::Description, lcms2::Locale::none()).unwrap_or_default();
-    if profile.color_space() != lcms2::ColorSpaceSignature::RgbData || description.to_lowercase().contains("srgb") {
-        return img;
-    }
-    let mut rgb = img.to_rgb16();
+    let description = profile
+        .info(lcms2::InfoType::Description, lcms2::Locale::none())
+        .unwrap_or_default()
+        .to_lowercase();
+    let is_standard_srgb = description.contains("srgb")
+        && !description.contains("linear")
+        && !description.contains("scrgb");
     let srgb = icc::builtin_profile(OutputColorSpace::Srgb);
-    if icc::convert_rgb16(&mut rgb, &profile, &srgb, RenderingIntent::RelativeColorimetric).is_err() {
-        return img;
+    match profile.color_space() {
+        lcms2::ColorSpaceSignature::RgbData => {
+            if is_standard_srgb {
+                return img;
+            }
+            let mut rgb = img.to_rgb16();
+            if icc::convert_rgb16(&mut rgb, &profile, &srgb, RenderingIntent::RelativeColorimetric).is_err() {
+                return img;
+            }
+            DynamicImage::ImageRgb16(rgb)
+        }
+        lcms2::ColorSpaceSignature::GrayData => {
+            let gray = img.to_luma16();
+            let (w, h) = gray.dimensions();
+            let src_px: Vec<u16> = gray.into_raw();
+            let mut dst_px = vec![[0u16; 3]; src_px.len()];
+            let Ok(t) = lcms2::Transform::new(
+                &profile,
+                lcms2::PixelFormat::GRAY_16,
+                &srgb,
+                lcms2::PixelFormat::RGB_16,
+                RenderingIntent::RelativeColorimetric.into(),
+            ) else {
+                return img;
+            };
+            t.transform_pixels(&src_px, &mut dst_px);
+            let flat: Vec<u16> = dst_px.into_iter().flatten().collect();
+            image::ImageBuffer::<image::Rgb<u16>, Vec<u16>>::from_raw(w, h, flat)
+                .map(DynamicImage::ImageRgb16)
+                .unwrap_or(img)
+        }
+        lcms2::ColorSpaceSignature::CmykData => {
+            // DynamicImage has already converted CMYK raster decoding to RGBA/RGB when loaded
+            // via the `image` crate, so skip double-transforming RGB pixels as CMYK bytes.
+            img
+        }
+        _ => img,
     }
-    DynamicImage::ImageRgb16(rgb)
 }
 
 #[cfg(test)]

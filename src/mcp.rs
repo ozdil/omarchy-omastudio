@@ -206,7 +206,10 @@ fn recipe_arg(args: &Value) -> Result<Option<String>, String> {
         None | Some(Value::Null) => Ok(None),
         Some(r) => serde_json::from_value::<Recipe>(r.clone())
             .map_err(|e| format!("Invalid recipe: {e}"))
-            .and_then(|r| serde_json::to_string(&r).map_err(|e| e.to_string()))
+            .and_then(|mut r| {
+                r.sanitize_for_local();
+                serde_json::to_string(&r).map_err(|e| e.to_string())
+            })
             .map(Some),
     }
 }

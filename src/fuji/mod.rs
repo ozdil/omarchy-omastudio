@@ -363,8 +363,8 @@ impl CameraRecipe {
             sharpness,
             noise_reduction,
             clarity: int(0x100f).map(|v| (v / 1000).clamp(-5, 5) as i32).unwrap_or(0),
-            mono_warm_cool: int(0x1049).unwrap_or(0).clamp(-9, 9) as i32,
-            mono_magenta_green: int(0x104b).unwrap_or(0).clamp(-9, 9) as i32,
+            mono_warm_cool: (int(0x1049).unwrap_or(0).clamp(-9, 9) * 2) as i32,
+            mono_magenta_green: (int(0x104b).unwrap_or(0).clamp(-9, 9) * 2) as i32,
             exposure_bias: 0.0,
         })
     }
@@ -373,8 +373,14 @@ impl CameraRecipe {
     ///
     /// Camera steps are mapped onto OmaStudio's -100..100 sliders. The raw file
     /// already carries the camera's white balance, so only the shift is applied.
-    #[allow(clippy::field_reassign_with_default)]
     pub fn to_recipe(&self) -> Recipe {
+        self.to_recipe_for_photo(false)
+    }
+
+    /// Starting OmaStudio recipe from this camera recipe; when `external_profile` is true
+    /// (e.g., applying an `.FP1` or text recipe), explicit Kelvin/named WB presets are applied.
+    #[allow(clippy::field_reassign_with_default)]
+    pub fn to_recipe_for_photo(&self, external_profile: bool) -> Recipe {
         let mut r = Recipe::default();
         r.film_simulation = self.film_simulation.engine_id().to_string();
         r.preset_name = Some(format!("Camera: {}", self.film_simulation_name));
@@ -389,6 +395,13 @@ impl CameraRecipe {
         } else {
             (self.color as f32 * 10.0).clamp(-100.0, 100.0)
         };
+        if self.film_simulation.is_monochrome() && (self.mono_warm_cool != 0 || self.mono_magenta_green != 0) {
+            let wc = (self.mono_warm_cool.clamp(-18, 18) as f32) / 18.0;
+            let mg = (self.mono_magenta_green.clamp(-18, 18) as f32) / 18.0;
+            r.gain[0] = (wc * 0.08 + (-mg) * 0.04).clamp(-1.0, 1.0);
+            r.gain[1] = (mg * 0.05).clamp(-1.0, 1.0);
+            r.gain[2] = (-wc * 0.08 + (-mg) * 0.04).clamp(-1.0, 1.0);
+        }
         r.sharpness = (25.0 + self.sharpness as f32 * 10.0).clamp(0.0, 100.0);
         r.denoise_lum = (10.0 + self.noise_reduction as f32 * 5.0).clamp(0.0, 100.0);
         r.clarity = (self.clarity as f32 * 10.0).clamp(-100.0, 100.0);
@@ -412,9 +425,21 @@ impl CameraRecipe {
         let exposure_bias = if self.exposure_bias.is_finite() { self.exposure_bias } else { 0.0 };
         r.exposure = (r.exposure + exposure_bias).clamp(-5.0, 5.0);
 
+        let base_kelvin = if external_profile {
+            self.color_temperature.map(|k| k as f32).unwrap_or_else(|| match self.white_balance.as_str() {
+                "Daylight" => 5500.0,
+                "Shade" => 7000.0,
+                "Fluorescent" => 4200.0,
+                "Incandescent" => 3000.0,
+                "Underwater" => 6000.0,
+                _ => 5500.0,
+            })
+        } else {
+            5500.0
+        };
         // WB shift: blue steps move along the amber/blue axis, red steps along magenta/green
         let (red, blue) = self.wb_shift;
-        r.wb_temperature = (5500.0 - blue as f32 * 150.0 + red as f32 * 50.0).clamp(2000.0, 12000.0);
+        r.wb_temperature = (base_kelvin - blue as f32 * 150.0 + red as f32 * 50.0).clamp(2000.0, 12000.0);
         r.wb_tint = (red as f32 * 4.0).clamp(-100.0, 100.0);
 
         if self.grain != Strength::Off {
@@ -522,8 +547,8 @@ mod tests {
         assert_eq!(r.highlight, -2.0);
         assert_eq!(r.shadow, 4.0);
         assert_eq!(r.clarity, 5);
-        assert_eq!(r.mono_warm_cool, 9);
-        assert_eq!(r.mono_magenta_green, -9);
+        assert_eq!(r.mono_warm_cool, 18);
+        assert_eq!(r.mono_magenta_green, -18);
 
         t.insert(0x1005, Value::Ints(vec![999_999]));
         let r2 = CameraRecipe::from_tags(&t, "X-T5").unwrap();

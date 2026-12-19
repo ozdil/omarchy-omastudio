@@ -132,6 +132,7 @@ pub fn try_container(kind: u16, code: u16, transaction: u32, params: &[u32], pay
 }
 
 /// Builds a container: length, type, code, transaction id, then params or payload.
+#[cfg(test)]
 pub fn container(kind: u16, code: u16, transaction: u32, params: &[u32], payload: &[u8]) -> Vec<u8> {
     try_container(kind, code, transaction, params, payload).expect("PTP container exceeds u32::MAX")
 }
@@ -262,7 +263,10 @@ impl<'a> Reader<'a> {
 
 /// Encodes a PTP string (at most 254 characters).
 pub fn string(s: &str) -> Vec<u8> {
-    let units: Vec<u16> = s.encode_utf16().take(254).collect();
+    let mut units: Vec<u16> = s.encode_utf16().take(254).collect();
+    if units.last().is_some_and(|u| (0xD800..=0xDBFF).contains(u)) {
+        units.pop();
+    }
     if units.is_empty() {
         return vec![0];
     }

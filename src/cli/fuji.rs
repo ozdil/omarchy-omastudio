@@ -16,7 +16,7 @@ pub struct FujiRecipeResult {
 
 impl FujiRecipeResult {
     pub fn new(profile: fuji::fp1::Profile) -> Self {
-        let omastudio = profile.recipe.to_recipe();
+        let omastudio = profile.recipe.to_recipe_for_photo(true);
         Self { profile, omastudio }
     }
 }
@@ -233,7 +233,7 @@ pub fn run_camera(args: &[String]) {
                 presets
                     .into_iter()
                     .map(|p| {
-                        let omastudio = p.recipe.to_recipe();
+                        let omastudio = p.recipe.to_recipe_for_photo(true);
                         serde_json::json!({ "slot": p.slot, "name": p.name, "recipe": p.recipe, "omastudio": omastudio })
                     })
                     .collect()

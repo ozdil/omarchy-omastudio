@@ -123,12 +123,21 @@ pub fn list_icc_profiles() -> Vec<IccProfileInfo> {
 }
 
 pub fn resolve_icc_path(name_or_id: &str) -> Option<PathBuf> {
+    if name_or_id.is_empty() || name_or_id.contains('\0') {
+        return None;
+    }
     let lower = name_or_id.to_lowercase();
 
-    // Direct path check
+    // Direct path check (must be an absolute regular file with no `..` traversal).
     let direct = Path::new(name_or_id);
-    if direct.exists() && direct.is_file() {
+    if direct.is_absolute()
+        && !direct.components().any(|c| matches!(c, std::path::Component::ParentDir))
+        && std::fs::symlink_metadata(direct).is_ok_and(|m| m.file_type().is_file())
+    {
         return Some(direct.to_path_buf());
+    }
+    if name_or_id.contains('/') || name_or_id.contains('\\') || name_or_id.contains("..") {
+        return None;
     }
 
     for dir in get_icc_directories() {
@@ -229,7 +238,7 @@ fn rgb_profile(description: &str, prim: Primaries, curve: &ToneCurve) -> Profile
     let (p, w) = prim;
     let triple = CIExyYTRIPLE { Red: xy(p[0].0, p[0].1), Green: xy(p[1].0, p[1].1), Blue: xy(p[2].0, p[2].1) };
     let mut profile = Profile::new_rgb(&xy(w.0, w.1), &triple, &[curve, curve, curve])
-        .expect("valid RGB primaries");
+        .unwrap_or_else(|_| Profile::new_srgb());
     set_text_tags(&mut profile, description);
     profile
 }
@@ -258,8 +267,7 @@ pub fn builtin_profile(space: OutputColorSpace) -> Profile {
             ToneCurve::new_parametric(4, &[1.0 / 0.45, 1.0 / 1.099, 0.099 / 1.099, 1.0 / 4.5, 0.081]),
         ),
     };
-    // Parametric curves with these constant parameters cannot fail to build
-    let curve = curve.expect("valid parametric curve");
+    let curve = curve.unwrap_or_else(|_| ToneCurve::new(2.2));
     rgb_profile(description, primaries(space), &curve)
 }
 
@@ -434,8 +442,14 @@ pub struct SoftProofLut {
 
 impl SoftProofLut {
     /// Trilinearly samples the baked 33³ LUT on CPU (matching GPU hardware `textureSampleLevel`).
+    /// Alpha `0.0` encodes out-of-gamut and `1.0` encodes in-gamut so trilinear RGB interpolation
+    /// never bleeds magenta halos onto neighbouring in-gamut texels.
     pub fn sample(&self, rgb: [f32; 3]) -> [f32; 3] {
         let n = self.size as usize;
+        let total = match n.checked_mul(n).and_then(|v| v.checked_mul(n)) {
+            Some(t) if n >= 2 && self.rgb_f32.len() >= t => t,
+            _ => return rgb,
+        };
         let max_i = (n - 1) as f32;
         let x = rgb[0].clamp(0.0, 1.0) * max_i;
         let y = rgb[1].clamp(0.0, 1.0) * max_i;
@@ -451,13 +465,28 @@ impl SoftProofLut {
         let fz = z - z0 as f32;
 
         let at = |rx: usize, gy: usize, bz: usize| self.rgb_f32[(bz * n + gy) * n + rx];
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
         let lerp3 = |a: [f32; 3], b: [f32; 3], t: f32| {
-            [
-                a[0] + (b[0] - a[0]) * t,
-                a[1] + (b[1] - a[1]) * t,
-                a[2] + (b[2] - a[2]) * t,
-            ]
+            [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)]
         };
+
+        if self.rgba_f16.len() >= total * 4 {
+            let alpha_at = |rx: usize, gy: usize, bz: usize| {
+                if self.rgba_f16[((bz * n + gy) * n + rx) * 4 + 3] == 0 { 0.0f32 } else { 1.0f32 }
+            };
+            let a00 = lerp(alpha_at(x0, y0, z0), alpha_at(x1, y0, z0), fx);
+            let a10 = lerp(alpha_at(x0, y1, z0), alpha_at(x1, y1, z0), fx);
+            let a01 = lerp(alpha_at(x0, y0, z1), alpha_at(x1, y0, z1), fx);
+            let a11 = lerp(alpha_at(x0, y1, z1), alpha_at(x1, y1, z1), fx);
+            let a = lerp(lerp(a00, a10, fy), lerp(a01, a11, fy), fz);
+            if a < 0.5 {
+                return [
+                    GAMUT_WARNING_RGB[0] as f32 / 65535.0,
+                    GAMUT_WARNING_RGB[1] as f32 / 65535.0,
+                    GAMUT_WARNING_RGB[2] as f32 / 65535.0,
+                ];
+            }
+        }
 
         let c00 = lerp3(at(x0, y0, z0), at(x1, y0, z0), fx);
         let c10 = lerp3(at(x0, y1, z0), at(x1, y1, z0), fx);
@@ -581,9 +610,6 @@ pub fn bake_soft_proof_lut(
         .map_err(|e| format!("Invalid proof profile: {}", e))?;
 
     let mut flags = Flags::NO_CACHE | Flags::SOFT_PROOFING;
-    if gamut_warning {
-        flags = flags | Flags::GAMUT_CHECK;
-    }
     if intent != RenderingIntent::AbsoluteColorimetric {
         flags = flags | Flags::BLACKPOINT_COMPENSATION;
     }
@@ -615,12 +641,45 @@ pub fn bake_soft_proof_lut(
             }
         }
     }
+    let out_of_gamut: Vec<bool> = if gamut_warning {
+        let check_with_alarm = |alarm: [u16; 3]| -> Result<Vec<[u16; 3]>, String> {
+            let mut ctx = ThreadContext::new();
+            let mut codes = [0u16; 16];
+            codes[..3].copy_from_slice(&alarm);
+            ctx.set_alarm_codes(codes);
+            let s = profile_for_space_in_context(&ctx, working_space)?;
+            let d = profile_for_space_in_context(&ctx, display_space)?;
+            let p = Profile::new_icc_context(&ctx, proof_icc)
+                .map_err(|e| format!("Invalid proof profile: {}", e))?;
+            let tr: Transform<[u16; 3], [u16; 3], ThreadContext, _> = Transform::new_proofing_context(
+                &ctx,
+                &s,
+                PixelFormat::RGB_16,
+                &d,
+                PixelFormat::RGB_16,
+                &p,
+                intent.into(),
+                Intent::RelativeColorimetric,
+                flags | Flags::GAMUT_CHECK,
+            )
+            .map_err(|e| format!("Could not build gamut-check transform: {}", e))?;
+            let mut buf = lattice.clone();
+            tr.transform_in_place(&mut buf);
+            Ok(buf)
+        };
+        let lo = check_with_alarm([0, 0, 0])?;
+        let hi = check_with_alarm([65535, 65535, 65535])?;
+        lo.iter().zip(hi.iter()).map(|(a, b)| a != b).collect()
+    } else {
+        Vec::new()
+    };
     transform.transform_in_place(&mut lattice);
 
     let one_f16 = f32_to_f16_bits(1.0);
+    let zero_f16 = f32_to_f16_bits(0.0);
     let mut rgba_f16 = Vec::with_capacity(total * 4);
     let mut rgb_f32 = Vec::with_capacity(total);
-    for [r, g, b] in lattice {
+    for (idx, [r, g, b]) in lattice.into_iter().enumerate() {
         let rf = r as f32 / 65535.0;
         let gf = g as f32 / 65535.0;
         let bf = b as f32 / 65535.0;
@@ -628,7 +687,7 @@ pub fn bake_soft_proof_lut(
         rgba_f16.push(f32_to_f16_bits(rf));
         rgba_f16.push(f32_to_f16_bits(gf));
         rgba_f16.push(f32_to_f16_bits(bf));
-        rgba_f16.push(one_f16);
+        rgba_f16.push(if gamut_warning && out_of_gamut[idx] { zero_f16 } else { one_f16 });
     }
 
     let lut = Arc::new(SoftProofLut {

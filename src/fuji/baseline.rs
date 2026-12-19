@@ -187,10 +187,19 @@ fn aspect_matches(tw: u32, th: u32, rw: u32, rh: u32) -> bool {
 /// ratio matches the RAW frame (skipping letterboxed 4:3 thumbnails on 16:9 / 1:1 crops).
 fn camera_median(path: &Path, raw_w: u32, raw_h: u32) -> Option<f32> {
     let jpeg = makernote::embedded_jpeg(path).ok()?;
+    let decode_jpeg_bounded = |bytes: &[u8]| -> Option<image::DynamicImage> {
+        let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg);
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(16384);
+        limits.max_image_height = Some(16384);
+        limits.max_alloc = Some(256 * 1024 * 1024);
+        reader.limits(limits);
+        reader.decode().ok()
+    };
     let img = exif_thumbnail(&jpeg)
-        .and_then(|t| image::load_from_memory_with_format(t, image::ImageFormat::Jpeg).ok())
+        .and_then(decode_jpeg_bounded)
         .filter(|t| aspect_matches(t.width(), t.height(), raw_w, raw_h))
-        .or_else(|| image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg).ok())?
+        .or_else(|| decode_jpeg_bounded(&jpeg))?
         .to_rgb8();
     if std::env::var_os("OMASTUDIO_BASELINE_DEBUG").is_some() {
         eprintln!("baseline: {} reference {}x{}, median {:.3}", path.display(), img.width(), img.height(), median_luma(img.as_raw()));

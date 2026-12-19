@@ -25,8 +25,8 @@ const MIN_INNER_ROWS: usize = 32;
 const CHUNK: u32 = 32;
 /// Maximum box-blur radius using shared-memory tiled blur kernels (`blur_h_tiled` / `blur_v_tiled`).
 const TILED_BLUR_MAX_R: u32 = 64;
-/// Minimum workgroup storage required to fuse `hist_main` + `hist_wf` + `hist_par` into `hist_all` (33,800 B).
-const COMBINED_HIST_WG_STORAGE: u32 = 34_816;
+/// Minimum workgroup storage required to fuse `hist_main` + `hist_wf` + `hist_par` into `hist_all` (13,320 B).
+const COMBINED_HIST_WG_STORAGE: u32 = 16_384;
 /// Precomputed luma multiplication table size in uniform memory (768 f32 = 3072 B).
 const LUMA_TERMS_BYTES: u64 = 768 * 4;
 /// Parameter words per step (40 x u32 = 160 bytes, matching `struct Params` in local.wgsl).
@@ -106,11 +106,11 @@ fn luma8(v: u32) -> u32 {
     return min(u32((r + g) + b), 255u);
 }
 
-var<workgroup> h_all: array<atomic<u32>, 8450>;
+var<workgroup> h_all: array<atomic<u32>, 3330>;
 
 @compute @workgroup_size(256, 1, 1)
 fn hist_all(@builtin(local_invocation_index) li: u32, @builtin(workgroup_id) wg: vec3<u32>) {
-    for (var k = li; k < 8450u; k += 256u) {
+    for (var k = li; k < 3330u; k += 256u) {
         atomicStore(&h_all[k], 0u);
     }
     workgroupBarrier();
@@ -142,18 +142,18 @@ fn hist_all(@builtin(local_invocation_index) li: u32, @builtin(workgroup_id) wg:
         let x = i % p.w;
         let wx = min((x * 64u) / p.w, 63u);
         let wy = 31u - (luma * 31u) / 255u;
-        atomicAdd(&h_all[3330u + wy * 64u + wx], 1u);
+        atomicAdd(&hist[3330u + wy * 64u + wx], 1u);
 
         let col = min((x * 32u) / p.w, 31u);
         let rr = 31u - (r * 31u) / 255u;
         let gr = 31u - (g * 31u) / 255u;
         let br = 31u - (b * 31u) / 255u;
-        atomicAdd(&h_all[5378u + rr * 32u + col], 1u);
-        atomicAdd(&h_all[5378u + 1024u + gr * 32u + col], 1u);
-        atomicAdd(&h_all[5378u + 2048u + br * 32u + col], 1u);
+        atomicAdd(&hist[5378u + rr * 32u + col], 1u);
+        atomicAdd(&hist[5378u + 1024u + gr * 32u + col], 1u);
+        atomicAdd(&hist[5378u + 2048u + br * 32u + col], 1u);
     }
     workgroupBarrier();
-    for (var k = li; k < 8450u; k += 256u) {
+    for (var k = li; k < 3330u; k += 256u) {
         let c = atomicLoad(&h_all[k]);
         if (c > 0u) {
             atomicAdd(&hist[k], c);
@@ -191,7 +191,12 @@ fn proof_px8(@builtin(global_invocation_id) id: vec3<u32>) {
     );
     let n = f32(pp.lut_size);
     let uvw = (c * (n - 1.0) + vec3<f32>(0.5)) / n;
-    let out_c = clamp(textureSampleLevel(proof_lut, proof_sampler, uvw, 0.0).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let s = textureSampleLevel(proof_lut, proof_sampler, uvw, 0.0);
+    let out_c = select(
+        clamp(s.rgb, vec3<f32>(0.0), vec3<f32>(1.0)),
+        vec3<f32>(1.0, 0.0, 0.7529412),
+        s.a < 0.5,
+    );
     let r8 = u32(out_c.x * 255.0 + 0.5);
     let g8 = u32(out_c.y * 255.0 + 0.5);
     let b8 = u32(out_c.z * 255.0 + 0.5);
@@ -498,11 +503,11 @@ fn plan(w: usize, h: usize, frame_w: usize, frame_h: usize, recipe: &Recipe, sca
 /// The adjustment layers of `recipe` packed for the shader and the step that applies
 /// them to a `w` x `h` band whose first pixel is (`frame.0`, `frame.1`) of a
 /// `frame.2` x `frame.3` frame; None when there are no layers.
-fn layer_step(w: usize, h: usize, frame: (usize, usize, usize, usize), recipe: &Recipe) -> Result<Option<(Vec<f32>, Step)>, String> {
+fn layer_step(w: usize, h: usize, frame: (usize, usize, usize, usize), recipe: &Recipe, transfer: crate::pipeline::transfer::Transfer) -> Result<Option<(Vec<f32>, Step)>, String> {
     if recipe.layers.is_empty() {
         return Ok(None);
     }
-    let lay = super::layers::pack(&recipe.layers).ok_or("masks too large for the GPU")?;
+    let lay = super::layers::pack_with_transfer(&recipe.layers, transfer).ok_or("masks too large for the GPU")?;
     Ok(Some((lay, layer_dispatch(w, h, frame))))
 }
 
@@ -551,8 +556,9 @@ fn build_display_strips(
                         let ex = t * wf;
                         let ey = top + t * (bot - top);
                         for (x, y) in [(ex, top), (ex, bot), (0.0, ey), (wf, ey)] {
-                            let (_, sy) = geom.source(x, y);
-                            if sy.is_finite() {
+                            if let Some((_, sy)) = geom.source(x, y)
+                                && sy.is_finite()
+                            {
                                 y_min = y_min.min(sy);
                                 y_max = y_max.max(sy);
                             }
@@ -622,7 +628,11 @@ fn display_steps_for_strip(
         scale.max(1.0),
         recipe.grain_roughness / 100.0,
         recipe.vignette,
+        recipe.crop_x,
+        recipe.crop_y,
+        recipe.crop_w,
     ];
+    let crop_h_bits = recipe.crop_h.to_bits();
     let finish = |h_u32: u32, mode: u32, flags: u32, strip0: [u32; 4], strip1: [u32; 4], groups: (u32, u32)| {
         let mut params = words(&[wu, h_u32, 0, 0, 0, mode, flags]);
         for (k, v) in f.iter().enumerate() {
@@ -642,7 +652,7 @@ fn display_steps_for_strip(
                     1,
                     1,
                     [frame_w as u32, frame_h as u32, strip.sy0 as u32, 0],
-                    [strip_hu, strip.out_y0 as u32, 0, 0],
+                    [strip_hu, strip.out_y0 as u32, crop_h_bits, 0],
                     px_strip,
                 ));
             }
@@ -659,7 +669,7 @@ fn display_steps_for_strip(
                 2,
                 ((vignette as u32) << 1) | write_f32_flag,
                 [frame_w as u32, frame_h as u32, strip.out_y0 as u32, 0],
-                [valid_hu, strip.out_y0 as u32, 0, 0],
+                [valid_hu, strip.out_y0 as u32, crop_h_bits, 0],
                 px_valid,
             ));
         }
@@ -671,7 +681,7 @@ fn display_steps_for_strip(
                 0,
                 grain as u32 | ((vignette as u32) << 1) | write_f32_flag,
                 [frame_w as u32, frame_h as u32, strip.sy0 as u32, valid_y0],
-                [valid_y1, strip.out_y0 as u32, 0, 0],
+                [valid_y1, strip.out_y0 as u32, crop_h_bits, 0],
                 px_strip,
             ));
         }
@@ -815,7 +825,10 @@ impl ProofPass {
             )?;
             *guard = Some(uploaded);
         }
-        let proof_view = &guard.as_ref().expect("proof 3d lut texture").view;
+        let proof_view = &guard
+            .as_ref()
+            .ok_or_else(|| "proof 3d lut texture unavailable".to_string())?
+            .view;
         gpu.queue.write_buffer(&self.params, 0, as_bytes(&[w, h, lut.size, 0u32]));
         let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("local proof_px8 bg"),
@@ -1074,7 +1087,7 @@ impl DisplayBuffers {
         layout: &wgpu::BindGroupLayout,
         compute: &ComputeBuffers,
     ) -> &wgpu::Buffer {
-        if self.out8.is_none() {
+        self.out8.get_or_insert_with(|| {
             let out8_bytes = self.pixel_cap.saturating_mul(3).next_multiple_of(4);
             let out8 = create_buf(
                 device,
@@ -1083,9 +1096,8 @@ impl DisplayBuffers {
                 wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             );
             self.bind_display = Self::build_bind_group(device, layout, compute, &self.px8, &out8, &self.hist);
-            self.out8 = Some(out8);
-        }
-        self.out8.as_ref().expect("out8")
+            out8
+        })
     }
 
     /// Lazily allocates 4 B/px host readback staging buffer (only needed for `Out::Display`).
@@ -1480,7 +1492,7 @@ fn chained_on_with_limit(
     if w == 0 || h == 0 || !(3..=4).contains(&ch) || input.len() < needed {
         return Err("unsupported buffer".to_string());
     }
-    let (lay, has_layers) = match layer_step(w, h, frame, recipe)? {
+    let (lay, has_layers) = match layer_step(w, h, frame, recipe, inputs.transfer)? {
         Some((lay, _)) => (lay, true),
         None => (Vec::new(), false),
     };
@@ -1627,7 +1639,7 @@ pub(super) fn display_on_for_bench(
     recipe: &Recipe,
     transfer: crate::pipeline::transfer::Transfer,
 ) -> Result<(), String> {
-    let ops = crate::pipeline::PointOps::new(recipe);
+    let ops = crate::pipeline::PointOps::new_with_transfer(recipe, transfer);
     let (wr, wg, wb) = crate::pipeline::white_balance::kelvin_to_rgb_multipliers(recipe.wb_temperature, recipe.wb_tint);
     let e = 2.0f32.powf(recipe.exposure + recipe.baseline_exposure);
     let inputs = ops.gpu_inputs([wr * e, wg * e, wb * e], transfer);
@@ -1687,7 +1699,7 @@ fn display_on_with_options(
     if w == 0 || h == 0 || !(3..=4).contains(&ch) || input.len() < needed {
         return Err("unsupported buffer".to_string());
     }
-    let (lay, has_layers) = match layer_step(w, h, (0, 0, w, h), recipe)? {
+    let (lay, has_layers) = match layer_step(w, h, (0, 0, w, h), recipe, inputs.transfer)? {
         Some((lay, _)) => (lay, true),
         None => (Vec::new(), false),
     };
@@ -1786,7 +1798,9 @@ fn prepare_dmabuf_buffers(
             layers_size.max(m).max(256),
         ));
     }
-    let bufs = cache.as_mut().expect("buffers");
+    let Some(bufs) = cache.as_mut() else {
+        return;
+    };
     // Reclaim stale 12 B/px F32 readback staging buffer when entering DMA-BUF mode (`O-16`).
     bufs.compute.staging_f32 = None;
     if !bufs.display.as_ref().is_some_and(|d| d.pixel_cap >= pixels_u64) {
@@ -1913,7 +1927,7 @@ where
     if w == 0 || h == 0 || ch != 3 || input.len() < needed {
         return Err("unsupported buffer".to_string());
     }
-    let (lay, has_layers) = match layer_step(w, h, (0, 0, w, h), recipe)? {
+    let (lay, has_layers) = match layer_step(w, h, (0, 0, w, h), recipe, inputs.transfer)? {
         Some((lay, _)) => (lay, true),
         None => (Vec::new(), false),
     };
@@ -2001,7 +2015,9 @@ where
             pixels_u64,
             stride,
         );
-        let bufs = cache.as_ref().expect("buffers");
+        let bufs = cache
+            .as_ref()
+            .ok_or_else(|| "GPU local buffers unavailable".to_string())?;
         if !lay.is_empty() {
             gpu.queue.write_buffer(&bufs.compute.layers, 0, as_bytes(&lay));
         }
@@ -2018,7 +2034,10 @@ where
             gpu.queue.write_buffer(&bufs.compute.params, 0, &params_bytes);
         }
 
-        let disp = bufs.display.as_ref().expect("display buffers");
+        let disp = bufs
+            .display
+            .as_ref()
+            .ok_or_else(|| "GPU display buffers unavailable".to_string())?;
         let hist_len = (crate::pipeline::histogram::SCOPE_WORDS * 4) as u64;
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("local dmabuf") });
         enc.clear_buffer(&disp.hist, 0, Some(hist_len));
@@ -2029,7 +2048,10 @@ where
             });
             for (i, s) in steps.iter().enumerate() {
                 let step_pipeline = if s.entry == HIST_ALL_ENTRY {
-                    pipeline.hist_all.as_ref().expect("hist_all pipeline")
+                    pipeline
+                        .hist_all
+                        .as_ref()
+                        .ok_or_else(|| "hist_all pipeline unavailable".to_string())?
                 } else {
                     &pipeline.pipelines[s.entry]
                 };
@@ -2277,7 +2299,9 @@ fn execute_bands(
                 layers_size.max(m).max(256),
             ));
         }
-        let bufs = cache.as_mut().expect("buffers");
+        let bufs = cache
+            .as_mut()
+            .ok_or_else(|| "GPU local buffers unavailable".to_string())?;
         match &out {
             Out::F32(_) => {
                 // Drop unused display buffers when switching modes would cross the VRAM cap.
@@ -2315,14 +2339,19 @@ fn execute_bands(
                     bufs.display = None;
                     bufs.display = Some(DisplayBuffers::new(device, &pipeline.layout, &bufs.compute, cap));
                 }
-                let disp = bufs.display.as_mut().expect("display buffers");
+                let disp = bufs
+                    .display
+                    .as_mut()
+                    .ok_or_else(|| "GPU display buffers unavailable".to_string())?;
                 if *ch == 3 {
                     let _ = disp.ensure_out8(device, &pipeline.layout, &bufs.compute);
                 }
                 let _ = disp.ensure_staging_display(device);
             }
         }
-        let bufs = cache.as_ref().expect("buffers");
+        let bufs = cache
+            .as_ref()
+            .ok_or_else(|| "GPU local buffers unavailable".to_string())?;
         if !lay.is_empty() {
             gpu.queue.write_buffer(&bufs.compute.layers, 0, as_bytes(lay));
         }
@@ -2372,14 +2401,25 @@ fn execute_bands(
                     &bufs.compute.bind_compute,
                     &bufs.compute.rgb,
                     (band.valid_y0 * w * 12) as u64,
-                    bufs.compute.staging_f32.as_ref().expect("staging_f32"),
+                    bufs.compute
+                        .staging_f32
+                        .as_ref()
+                        .ok_or_else(|| "GPU staging_f32 buffer unavailable".to_string())?,
                     (valid_rows * w * 12) as u64,
                     None,
                 ),
                 Out::Display { ch, .. } => {
-                    let disp = bufs.display.as_ref().expect("display buffers");
+                    let disp = bufs
+                        .display
+                        .as_ref()
+                        .ok_or_else(|| "GPU display buffers unavailable".to_string())?;
                     let (src, len) = if *ch == 3 {
-                        (disp.out8.as_ref().expect("out8"), ((w * valid_rows * 3).div_ceil(4) * 4) as u64)
+                        (
+                            disp.out8
+                                .as_ref()
+                                .ok_or_else(|| "GPU out8 buffer unavailable".to_string())?,
+                            ((w * valid_rows * 3).div_ceil(4) * 4) as u64,
+                        )
                     } else {
                         (&disp.px8, (w * valid_rows * 4) as u64)
                     };
@@ -2387,7 +2427,9 @@ fn execute_bands(
                         &disp.bind_display,
                         src,
                         0u64,
-                        disp.staging_display.as_ref().expect("staging_display"),
+                        disp.staging_display
+                            .as_ref()
+                            .ok_or_else(|| "GPU staging_display buffer unavailable".to_string())?,
                         len,
                         Some((&disp.hist, &disp.staging_hist)),
                     )
@@ -2424,7 +2466,10 @@ fn execute_bands(
                 });
                 for (i, s) in band.steps[..split_at].iter().enumerate() {
                     let step_pipeline = if s.entry == HIST_ALL_ENTRY {
-                        pipeline.hist_all.as_ref().expect("hist_all pipeline")
+                        pipeline
+                            .hist_all
+                            .as_ref()
+                            .ok_or_else(|| "hist_all pipeline unavailable".to_string())?
                     } else {
                         &pipeline.pipelines[s.entry]
                     };
@@ -2434,7 +2479,10 @@ fn execute_bands(
                 }
             }
             if let Some(lut) = proof_lut {
-                let disp = bufs.display.as_ref().expect("display buffers");
+                let disp = bufs
+                    .display
+                    .as_ref()
+                    .ok_or_else(|| "GPU display buffers unavailable".to_string())?;
                 pipeline.proof.encode(&mut enc, gpu, &disp.px8, w as u32, valid_rows as u32, lut)?;
                 if split_at < band.steps.len() {
                     let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -2704,7 +2752,7 @@ mod tests {
             ..Recipe::default()
         };
         let transfer = Transfer::bt709();
-        let ops = PointOps::new(&recipe);
+        let ops = PointOps::new_with_transfer(&recipe, transfer);
         let (wr, wg, wb) = white_balance::kelvin_to_rgb_multipliers(recipe.wb_temperature, recipe.wb_tint);
         let e = 2.0f32.powf(recipe.exposure + recipe.baseline_exposure);
         let k = [wr * e, wg * e, wb * e];
@@ -2718,7 +2766,7 @@ mod tests {
             let (r, g, b) = ops.apply(enc(0), enc(1), enc(2));
             // The band's rows sit at y0.. of the frame
             let (u, v) = (((i % w) as f32 + 0.5) / w as f32, ((y0 + i / w) as f32 + 0.5) / h as f32);
-            let (r, g, b) = crate::pipeline::layers::apply_layers_pixel(r, g, b, &recipe.layers, u, v);
+            let (r, g, b) = crate::pipeline::layers::apply_layers_pixel_with_transfer(r, g, b, &recipe.layers, u, v, &transfer);
             cpu[i * 3..i * 3 + 3].copy_from_slice(&[r, g, b]);
         }
         presence::apply_presence_scaled(&mut cpu, w, rows, recipe.clarity, recipe.texture, recipe.dehaze, recipe.midtone_detail, 1.0);

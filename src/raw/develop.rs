@@ -74,15 +74,27 @@ impl CfaFrame {
 
         // As-shot white balance, normalised so the weakest channel is 1: every channel
         // then clips at 1.0 together and blown highlights stay neutral.
-        let mut mul = if info.cam_mul[0] > 0.0 && info.cam_mul[1] > 0.0 { info.cam_mul } else { info.pre_mul };
-        if mul[1] <= 0.0 {
+        if !info.white.is_finite() || info.white <= 0.0 || !info.black.iter().all(|v| v.is_finite()) {
             return None;
         }
-        if mul[3] <= 0.0 {
+        let mut mul = if info.cam_mul[0].is_finite()
+            && info.cam_mul[1].is_finite()
+            && info.cam_mul[2].is_finite()
+            && info.cam_mul[0] > 0.0
+            && info.cam_mul[1] > 0.0
+        {
+            info.cam_mul
+        } else {
+            info.pre_mul
+        };
+        if !mul[0].is_finite() || !mul[1].is_finite() || !mul[2].is_finite() || mul[1] <= 0.0 {
+            return None;
+        }
+        if !mul[3].is_finite() || mul[3] <= 0.0 {
             mul[3] = mul[1];
         }
         let min = mul[..3].iter().copied().fold(f32::MAX, f32::min);
-        if min <= 0.0 {
+        if !min.is_finite() || min <= 0.0 {
             return None;
         }
         let mul = [mul[0] / min, mul[1] / min, mul[2] / min];
@@ -102,7 +114,10 @@ impl CfaFrame {
                 let c = pattern.color(y, x);
                 let mut black = info.black[c];
                 if ph > 0 && pw > 0 {
-                    black += info.black_pattern[(y % ph) * pw + x % pw];
+                    let bp = info.black_pattern[(y % ph) * pw + x % pw];
+                    if bp.is_finite() {
+                        black += bp;
+                    }
                 }
                 // Black can live in the per-colour levels or the pattern (Fujifilm uses the
                 // 6x6 pattern), so the usable range is taken per photosite

@@ -30,14 +30,44 @@ pub(crate) fn apply_vignette_usize(
     height: usize,
     vignette_amount: f32,
 ) -> (f32, f32, f32) {
+    apply_vignette_cropped(r, g, b, x, y, width, height, vignette_amount, (0.0, 0.0, 1.0, 1.0))
+}
+
+#[inline(always)]
+pub(crate) fn apply_vignette_cropped(
+    r: f32,
+    g: f32,
+    b: f32,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    vignette_amount: f32,
+    crop: (f32, f32, f32, f32),
+) -> (f32, f32, f32) {
     if !vignette_amount.is_finite() || vignette_amount.abs() < 0.01 || width == 0 || height == 0 {
         return (r, g, b);
     }
     let vignette_amount = vignette_amount.clamp(-100.0, 100.0);
 
-    let cx = width as f32 / 2.0;
-    let cy = height as f32 / 2.0;
-    let max_dist = cx.hypot(cy);
+    let (crop_x, crop_y, crop_w, crop_h) = if crop.0.is_finite()
+        && crop.1.is_finite()
+        && crop.2.is_finite()
+        && crop.3.is_finite()
+        && crop.2 > 0.0
+        && crop.3 > 0.0
+        && crop.2 <= 1.0
+        && crop.3 <= 1.0
+    {
+        crop
+    } else {
+        (0.0, 0.0, 1.0, 1.0)
+    };
+    let cx = (crop_x + crop_w * 0.5) * width as f32;
+    let cy = (crop_y + crop_h * 0.5) * height as f32;
+    let hx = (crop_w * 0.5) * width as f32;
+    let hy = (crop_h * 0.5) * height as f32;
+    let max_dist = hx.hypot(hy);
     if !max_dist.is_finite() || max_dist <= 0.0 {
         return (r, g, b);
     }
@@ -264,7 +294,7 @@ pub fn apply_detail_scaled(
                 // Noise-gate threshold: do not sharpen tiny noise fluctuations (< 0.012)
                 let noise_gate = ((edge_mag - 0.012) / 0.03).clamp(0.0, 1.0);
                 let boost = laplacian * sh_strength * noise_gate;
-                final_l = (final_l + boost).clamp(0.0, 6.0);
+                final_l = (final_l + boost).max(0.0);
             }
 
             row[x] = final_l;
@@ -422,24 +452,24 @@ impl Geometry {
         (t, self.inverse.is_some(), self.lens.is_some())
     }
 
-    /// Where the output pixel (x, y) samples the photo. Points the perspective sends
-    /// behind the virtual camera come back far outside the photo.
+    /// Where the output pixel (x, y) samples the photo, or `None` when the perspective
+    /// projection sends it behind the virtual camera.
     #[inline(always)]
-    pub fn source(&self, x: f32, y: f32) -> (f32, f32) {
+    pub fn source(&self, x: f32, y: f32) -> Option<(f32, f32)> {
         let (mut x, mut y) = (x, y);
         if let Some(m) = &self.inverse {
             let (dx, dy) = (x - self.cx, y - self.cy);
             let w = m[6] * dx + m[7] * dy + m[8];
             if w <= 1e-6 {
-                return (-1e9, -1e9);
+                return None;
             }
             x = (m[0] * dx + m[1] * dy + m[2]) / w + self.cx;
             y = (m[3] * dx + m[4] * dy + m[5]) / w + self.cy;
         }
-        match &self.lens {
+        Some(match &self.lens {
             Some(l) => l.source(x, y),
             None => (x, y),
-        }
+        })
     }
 }
 
@@ -458,7 +488,9 @@ pub fn apply_geometry(input: &[f32], width: usize, height: usize, channels: usiz
     let mut output = vec![0.0f32; expected];
     output.par_chunks_mut(row_stride).enumerate().for_each(|(y_idx, row)| {
         for x_idx in 0..width {
-            let (src_x, src_y) = geometry.source(x_idx as f32, y_idx as f32);
+            let Some((src_x, src_y)) = geometry.source(x_idx as f32, y_idx as f32) else {
+                continue;
+            };
             let px = x_idx * channels;
             if src_x >= 0.0 && src_x <= (width - 1) as f32 && src_y >= 0.0 && src_y <= (height - 1) as f32 {
                 let (x0, y0) = ((src_x.floor() as usize).min(width - 1), (src_y.floor() as usize).min(height - 1));
@@ -515,12 +547,12 @@ mod tests {
         let (w, h) = (400usize, 300usize);
         let r = crate::recipe::Recipe { perspective_vertical: 50.0, ..Default::default() };
         let g = Geometry::new(w, h, &r).unwrap();
-        let (sx, sy) = g.source(200.0, 150.0);
+        let (sx, sy) = g.source(200.0, 150.0).unwrap();
         assert!((sx - 200.0).abs() < 1e-3 && (sy - 150.0).abs() < 1e-3);
         // The top is enlarged, so an output point near the top-left corner samples
         // further in than one near the bottom-left corner
-        let (tx, _) = g.source(20.0, 10.0);
-        let (bx, _) = g.source(20.0, 290.0);
+        let (tx, _) = g.source(20.0, 10.0).unwrap();
+        let (bx, _) = g.source(20.0, 290.0).unwrap();
         assert!(tx > bx, "top {tx}, bottom {bx}");
         // Neutral settings are no correction at all
         assert!(Geometry::new(w, h, &crate::recipe::Recipe::default()).is_none());
@@ -536,7 +568,7 @@ mod tests {
             let (dx, dy) = (x - 320.0, y - 240.0);
             let ww = m[6] * dx + m[7] * dy + m[8];
             let (ox, oy) = ((m[0] * dx + m[1] * dy + m[2]) / ww + 320.0, (m[3] * dx + m[4] * dy + m[5]) / ww + 240.0);
-            let (bx, by) = g.source(ox, oy);
+            let (bx, by) = g.source(ox, oy).unwrap();
             assert!((bx - x).abs() < 0.01 && (by - y).abs() < 0.01, "({x}, {y}) -> ({ox}, {oy}) -> ({bx}, {by})");
         }
     }

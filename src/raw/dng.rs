@@ -5,7 +5,6 @@
 //! distortion and lateral chromatic aberration, FixVignetteRadial for vignetting.
 //! Other DNG readers apply them too; OmaStudio applies them when it opens the file.
 
-use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
@@ -265,11 +264,13 @@ fn encode_opcodes(corr: &RadialCorrection) -> Vec<u8> {
 fn decode_opcodes(data: &[u8]) -> Option<RadialCorrection> {
     let be32 = |b: &[u8], o: usize| {
         b.get(o..o.checked_add(4)?)
-            .map(|s| u32::from_be_bytes(s.try_into().unwrap()))
+            .and_then(|s| s.try_into().ok())
+            .map(u32::from_be_bytes)
     };
     let f64_at = |b: &[u8], o: usize| {
         b.get(o..o.checked_add(8)?)
-            .map(|s| f64::from_be_bytes(s.try_into().unwrap()))
+            .and_then(|s| s.try_into().ok())
+            .map(f64::from_be_bytes)
     };
     let count = be32(data, 0)?.min(64);
     let mut pos = 4usize;
@@ -290,13 +291,16 @@ fn decode_opcodes(data: &[u8]) -> Option<RadialCorrection> {
         match id {
             OP_WARP_RECTILINEAR => {
                 let planes = be32(p, 0)? as usize;
-                if !(planes == 1 || planes == 3) || !centred(4 + planes * 48)? {
+                let center_off = planes.checked_mul(48)?.checked_add(4)?;
+                if !(planes == 1 || planes == 3) || !centred(center_off)? {
                     return None;
                 }
                 let mut k = Vec::new();
                 for plane in 0..planes {
-                    let o = 4 + plane * 48;
-                    let c: Vec<f64> = (0..6).map(|i| f64_at(p, o + i * 8)).collect::<Option<_>>()?;
+                    let o = plane.checked_mul(48)?.checked_add(4)?;
+                    let c: Vec<f64> = (0usize..6)
+                        .map(|i| f64_at(p, o.checked_add(i.checked_mul(8)?)?))
+                        .collect::<Option<_>>()?;
                     if !c.iter().all(|v| v.is_finite()) || c[4].abs() > 1e-4 || c[5].abs() > 1e-4 {
                         return None;
                     }
@@ -375,8 +379,17 @@ fn decode_opcodes(data: &[u8]) -> Option<RadialCorrection> {
 
 /// Lens corrections of a DNG file (OpcodeList3), if any.
 pub fn read_corrections(path: &Path) -> Option<RadialCorrection> {
-    let mut f = File::open(path).ok()?;
-    let len = f.metadata().ok()?.len();
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+        .ok()?;
+    let meta = f.metadata().ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let len = meta.len();
     let mut head = [0u8; 8];
     f.read_exact(&mut head).ok()?;
     let le = match &head[..4] {
@@ -404,7 +417,7 @@ pub fn read_corrections(path: &Path) -> Option<RadialCorrection> {
             break;
         }
         let n = u16_of(read(ifd, 2)?.try_into().ok()?).min(512) as usize;
-        let entries = read(ifd + 2, n * 12)?;
+        let entries = read(ifd.checked_add(2)?, n.checked_mul(12)?)?;
         for e in entries.as_chunks::<12>().0 {
             let tag = u16_of([e[0], e[1]]);
             let kind = u16_of([e[2], e[3]]);
@@ -415,7 +428,7 @@ pub fn read_corrections(path: &Path) -> Option<RadialCorrection> {
                 TAG_SUB_IFDS if kind == 4 || kind == 13 => {
                     if count == 1 {
                         queue.push(value as u64);
-                    } else if let Some(v) = read(value as u64, count.min(8) as usize * 4) {
+                    } else if let Some(v) = read(value as u64, (count.min(8) as usize).checked_mul(4)?) {
                         queue.extend(v.as_chunks::<4>().0.iter().map(|b| u32_of(*b) as u64));
                     }
                 }

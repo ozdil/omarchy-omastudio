@@ -11,6 +11,8 @@ mod mcp;
 mod theme;
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = std::env::args_os()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     cli::dispatch(&args);
 }

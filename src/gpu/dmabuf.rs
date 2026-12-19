@@ -82,7 +82,8 @@ fn pack_rgba16f(@builtin(global_invocation_id) id: vec3<u32>) {
     if bp.proof_size > 1u {
         let n = f32(bp.proof_size);
         let uvw = (clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)) * (n - 1.0) + vec3<f32>(0.5)) / n;
-        c = textureSampleLevel(proof_lut, proof_sampler, uvw, 0.0).rgb;
+        let s = textureSampleLevel(proof_lut, proof_sampler, uvw, 0.0);
+        c = select(s.rgb, vec3<f32>(1.0, 0.0, 0.7529412), s.a < 0.5);
     }
     textureStore(out_tex, vec2<i32>(i32(id.x), i32(id.y)), vec4<f32>(c, 1.0));
 }
@@ -925,7 +926,11 @@ impl DmaBufPool {
         };
 
         let export_res = {
-            let slot = &self.slots.as_ref().expect("just initialized")[slot_idx];
+            let slot = self
+                .slots
+                .as_ref()
+                .and_then(|s| s.get(slot_idx))
+                .ok_or_else(|| "DMA-BUF slot unavailable".to_string())?;
             export_fn(gpu, slot)
         };
         match export_res {
@@ -968,7 +973,11 @@ impl DmaBufPool {
         let slot_idx = self.ensure_slots(gpu, width, height)?;
 
         let (slot_width, slot_height, slot_stride, slot_offset, slot_drm_modifier, slot_alloc_size) = {
-            let slot = &self.slots.as_ref().expect("just initialized")[slot_idx];
+            let slot = self
+                .slots
+                .as_ref()
+                .and_then(|s| s.get(slot_idx))
+                .ok_or_else(|| "DMA-BUF slot unavailable".to_string())?;
             let (proof_size, proof_view) = match (proof_lut, self.proof_tex.as_ref()) {
                 (Some(lut), Some(cached)) => (lut.size, &cached.view),
                 _ => (0u32, &self.dummy_proof_view),

@@ -311,18 +311,14 @@ fn render_text_to_rgba(
 }
 
 /// Applies watermark (text or logo) directly onto an image buffer
-pub fn apply_watermark(
-    img: &mut DynamicImage,
+fn render_watermark_rgba(
+    img_w: u32,
+    img_h: u32,
     opts: &WatermarkOptions,
     meta: Option<&RawMetadata>,
-) {
-    if !opts.enabled {
-        return;
-    }
-
-    let (img_w, img_h) = (img.width(), img.height());
-    if img_w < 50 || img_h < 50 {
-        return;
+) -> Option<(Vec<u8>, u32, u32, u32, u32, f32)> {
+    if !opts.enabled || img_w < 50 || img_h < 50 {
+        return None;
     }
 
     let clamped_size = opts.size.clamp(4, 128);
@@ -335,14 +331,23 @@ pub fn apply_watermark(
         render_text_to_rgba(&text, scale, fg, opts.drop_shadow)
     };
 
-    // Determine watermark graphic (RGBA buffer)
     let (wm_buf, wm_w, wm_h) = if opts.watermark_type == "logo" {
         if let Some(ref path) = opts.logo_path {
             let p = std::path::Path::new(path);
             // Atomic O_NOFOLLOW + size-bounded read eliminates symlink TOCTOU
             let logo = crate::security::read_secure_file(p, 50 * 1024 * 1024)
                 .ok()
-                .and_then(|bytes| image::load_from_memory(&bytes).ok());
+                .and_then(|bytes| {
+                    let mut limits = image::Limits::default();
+                    limits.max_image_width = Some(8192);
+                    limits.max_image_height = Some(8192);
+                    limits.max_alloc = Some(32 * 1024 * 1024);
+                    let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+                        .with_guessed_format()
+                        .ok()?;
+                    reader.limits(limits);
+                    reader.decode().ok()
+                });
             if let Some(logo_img) = logo {
                 let target_w = ((img_w as f32 * 0.15 * (clamped_size as f32 / 14.0)).round() as u32)
                     .clamp(32, img_w.max(32));
@@ -362,7 +367,7 @@ pub fn apply_watermark(
     };
 
     if wm_w == 0 || wm_h == 0 {
-        return;
+        return None;
     }
 
     // 9-Point Grid Positioning
@@ -372,14 +377,80 @@ pub fn apply_watermark(
         1 | 4 | 7 => img_w.saturating_sub(wm_w) / 2,               // Center
         _ => img_w.saturating_sub(wm_w.saturating_add(margin)),    // Right (default: 8)
     };
-
     let target_y = match opts.position_index {
         0..=2 => margin,                                           // Top
         3..=5 => img_h.saturating_sub(wm_h) / 2,                   // Middle
         _ => img_h.saturating_sub(wm_h.saturating_add(margin)),    // Bottom (default: 8)
     };
-
     let opacity = if opts.opacity.is_finite() { opts.opacity.clamp(0.05, 1.0) } else { 0.85 };
+    Some((wm_buf, wm_w, wm_h, target_x, target_y, opacity))
+}
+
+/// Composites an sRGB watermark onto a linear Rec.2020 `f32` RGB frame where `1.0` equals
+/// 203-nit BT.2408 SDR reference white, avoiding PQ/HLG highlight flares and inverted gain maps.
+pub fn apply_watermark_linear_f32(
+    rgb: &mut [f32],
+    img_w: u32,
+    img_h: u32,
+    opts: &WatermarkOptions,
+    meta: Option<&RawMetadata>,
+) {
+    let Some(expected) = (img_w as usize)
+        .checked_mul(img_h as usize)
+        .and_then(|px| px.checked_mul(3))
+    else {
+        return;
+    };
+    if rgb.len() < expected {
+        return;
+    }
+    let Some((wm_buf, wm_w, wm_h, target_x, target_y, opacity)) =
+        render_watermark_rgba(img_w, img_h, opts, meta)
+    else {
+        return;
+    };
+    let srgb = crate::pipeline::transfer::Transfer::srgb();
+    for y in 0..wm_h {
+        let dst_y = target_y.saturating_add(y);
+        if dst_y >= img_h {
+            continue;
+        }
+        for x in 0..wm_w {
+            let dst_x = target_x.saturating_add(x);
+            if dst_x >= img_w {
+                continue;
+            }
+            let wm_idx = ((y as usize) * (wm_w as usize) + (x as usize)) * 4;
+            let wm_a = (wm_buf[wm_idx + 3] as f32 / 255.0) * opacity;
+            if wm_a <= 0.001 {
+                continue;
+            }
+            // Linearize sRGB watermark color and adapt D65 sRGB primaries -> BT.2020 linear.
+            let sr = srgb.decode(wm_buf[wm_idx] as f32 / 255.0);
+            let sg = srgb.decode(wm_buf[wm_idx + 1] as f32 / 255.0);
+            let sb = srgb.decode(wm_buf[wm_idx + 2] as f32 / 255.0);
+            let wr = 0.627_404_0 * sr + 0.329_282_0 * sg + 0.043_313_6 * sb;
+            let wg = 0.069_097_0 * sr + 0.919_540_0 * sg + 0.011_361_2 * sb;
+            let wb = 0.016_391_6 * sr + 0.088_013_2 * sg + 0.895_595_0 * sb;
+            let dst_idx = ((dst_y as usize) * (img_w as usize) + (dst_x as usize)) * 3;
+            rgb[dst_idx] = rgb[dst_idx] * (1.0 - wm_a) + wr * wm_a;
+            rgb[dst_idx + 1] = rgb[dst_idx + 1] * (1.0 - wm_a) + wg * wm_a;
+            rgb[dst_idx + 2] = rgb[dst_idx + 2] * (1.0 - wm_a) + wb * wm_a;
+        }
+    }
+}
+
+pub fn apply_watermark(
+    img: &mut DynamicImage,
+    opts: &WatermarkOptions,
+    meta: Option<&RawMetadata>,
+) {
+    let (img_w, img_h) = (img.width(), img.height());
+    let Some((wm_buf, wm_w, wm_h, target_x, target_y, opacity)) =
+        render_watermark_rgba(img_w, img_h, opts, meta)
+    else {
+        return;
+    };
 
     // Alpha blend watermark onto image
     match img {
