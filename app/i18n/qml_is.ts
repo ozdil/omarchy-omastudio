@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>Hvítir tónar</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° vinstri</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° hægri</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Filmic / AgX tónakort</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Spegla L</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Spegla V</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>Endurgerð ljósbletta</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>Rétta af</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1267,6 +1295,22 @@
         <source>No folders or photos here.</source>
         <translation>Engar möppur eða myndir hér.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>Allt</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>Lágmarks stjörnueinkunn</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>Leita í skrá…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>Valin</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1774,6 +1818,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>Marklitmettun</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>Blár blær</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>Grænn blær</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>Rauður blær</translation>
     </message>
 </context>
 <context>
@@ -2976,6 +3032,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>Slepptu RAW-mynd eða möppu til að opna</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Spegla L</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Spegla V</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3018,6 +3082,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>Skuggavarp</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>Velja vatnsmerki PNG</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Velja…</translation>
     </message>
 </context>
 </TS>

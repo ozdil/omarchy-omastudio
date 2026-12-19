@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>Bijeli tonovi</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° ulijevo</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° udesno</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Filmic / AgX mapiranje tonova</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Zrcali H</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Zrcali V</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>Rekonstrukcija svijetlih tonova</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>Izravnaj</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1268,6 +1296,22 @@
         <source>No folders or photos here.</source>
         <translation>Ovdje nema mapa ni fotografija.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>Sve</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>Minimalna ocjena zvjezdicama</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>Pretraži katalog…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>Odabrano</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1777,6 +1821,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>Ciljna zasićenost</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>Plavi ton</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>Zeleni ton</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>Crveni ton</translation>
     </message>
 </context>
 <context>
@@ -2984,6 +3040,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>Ispustite RAW fotografiju ili mapu za otvaranje</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Zrcali H</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Zrcali V</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3026,6 +3090,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>Bačena sjena</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>Odaberi PNG vodenog žiga</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Odaberi…</translation>
     </message>
 </context>
 </TS>

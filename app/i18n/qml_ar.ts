@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>البيضاء</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° عكس</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° مع</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>خريطة درجات Filmic / AgX</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>قلب أفقي</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>قلب رأسي</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>استعادة الإضاءة العالية</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>تقويم</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1271,6 +1299,22 @@
         <source>No folders or photos here.</source>
         <translation>لا توجد مجلدات أو صور هنا.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>الكل</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>أدنى تقييم بالنجوم</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>بحث في الكتالوج…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>مختارة</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1786,6 +1830,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>التشبع</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>صبغة زرقاء</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>صبغة خضراء</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>صبغة حمراء</translation>
     </message>
 </context>
 <context>
@@ -3008,6 +3064,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>أسقط صورة RAW أو مجلدًا لفتحه</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>قلب أفقي</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>قلب رأسي</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3050,6 +3114,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>ظل مُسقط</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>اختر PNG للعلامة المائية</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>اختر…</translation>
     </message>
 </context>
 </TS>

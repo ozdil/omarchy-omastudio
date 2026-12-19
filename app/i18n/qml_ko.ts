@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>흰색 계열</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° 왼쪽</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° 오른쪽</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Filmic / AgX 톤 맵</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>좌우 반전</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>상하 반전</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>하이라이트 복원</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>수평 맞추기</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1266,6 +1294,22 @@
         <source>No folders or photos here.</source>
         <translation>여기에는 폴더나 사진이 없습니다.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>전체</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>최소 별점</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>카탈로그 검색…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>선택됨</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1771,6 +1815,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>채도</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>파란 색조</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>초록 색조</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>빨간 색조</translation>
     </message>
 </context>
 <context>
@@ -2968,6 +3024,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>RAW 사진이나 폴더를 놓아서 열기</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>좌우 반전</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>상하 반전</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3010,6 +3074,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>그림자</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>워터마크 PNG 선택</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>선택…</translation>
     </message>
 </context>
 </TS>

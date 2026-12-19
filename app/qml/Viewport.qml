@@ -1609,21 +1609,33 @@ Rectangle {
 
     // FLOATING TOP CROP & COMPOSITION TOOLBAR (Active in Crop Mode)
     Rectangle {
+        id: cropToolbar
         visible: root.isCropMode
         anchors.top: parent.top
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.topMargin: 14
-        implicitHeight: Theme.sp(34)
-        implicitWidth: cropRow.implicitWidth + 20
+        height: Theme.sp(34)
+        width: Math.min(cropRow.implicitWidth + 20, Math.max(120, root.width - 24))
         radius: Theme.r(17)
         color: Theme.isDarkTheme ? Qt.rgba(Theme.bgDark.r, Theme.bgDark.g, Theme.bgDark.b, 0.94) : Qt.rgba(Theme.bgSurface.r, Theme.bgSurface.g, Theme.bgSurface.b, 0.98)
         border.color: Theme.accent
         border.width: 1
+        clip: true
         z: 35
+
+        Flickable {
+            anchors.fill: parent
+            anchors.leftMargin: 10
+            anchors.rightMargin: 10
+            contentWidth: cropRow.implicitWidth
+            contentHeight: height
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            interactive: contentWidth > width
 
         RowLayout {
             id: cropRow
-            anchors.centerIn: parent
+            height: parent.height
             spacing: 6
 
             Text {
@@ -1671,6 +1683,62 @@ Rectangle {
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: root.applyAspectPreset(modelData)
+                    }
+                }
+            }
+
+            Rectangle { implicitWidth: 1; implicitHeight: 16; color: Theme.border }
+
+            // Flip H / Flip V toggles
+            Rectangle {
+                implicitWidth: flipHText.implicitWidth + 12
+                implicitHeight: Theme.sp(22)
+                radius: Theme.r(4)
+                color: root.flipH ? Theme.controlFill("selected") : (flipHMouse.containsMouse ? Theme.controlFill("hover-cursor") : Theme.controlFill("normal"))
+                Text {
+                    id: flipHText
+                    font.family: Theme.fontFamily
+                    anchors.centerIn: parent
+                    text: qsTr("Flip H")
+                    textFormat: Text.PlainText
+                    font.pixelSize: Theme.px(9)
+                    font.weight: Font.DemiBold
+                    color: root.flipH ? Theme.selectedText : Theme.textMain
+                }
+                MouseArea {
+                    id: flipHMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        root.flipH = !root.flipH;
+                        root.rotationChangedByUser(root.rotationAngle);
+                    }
+                }
+            }
+            Rectangle {
+                implicitWidth: flipVText.implicitWidth + 12
+                implicitHeight: Theme.sp(22)
+                radius: Theme.r(4)
+                color: root.flipV ? Theme.controlFill("selected") : (flipVMouse.containsMouse ? Theme.controlFill("hover-cursor") : Theme.controlFill("normal"))
+                Text {
+                    id: flipVText
+                    font.family: Theme.fontFamily
+                    anchors.centerIn: parent
+                    text: qsTr("Flip V")
+                    textFormat: Text.PlainText
+                    font.pixelSize: Theme.px(9)
+                    font.weight: Font.DemiBold
+                    color: root.flipV ? Theme.selectedText : Theme.textMain
+                }
+                MouseArea {
+                    id: flipVMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        root.flipV = !root.flipV;
+                        root.rotationChangedByUser(root.rotationAngle);
                     }
                 }
             }
@@ -1757,6 +1825,7 @@ Rectangle {
                     onClicked: root.isCropMode = false
                 }
             }
+        }
         }
     }
 

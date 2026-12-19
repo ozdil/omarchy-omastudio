@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>Λευκά</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° αριστ.</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° δεξιά</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Χαρτογράφηση Filmic / AgX</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Αναστρ. Ορ.</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Αναστρ. Κάθ.</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>Ανάκτηση φωτεινών</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>Ευθυγράμμιση</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1267,6 +1295,22 @@
         <source>No folders or photos here.</source>
         <translation>Δεν υπάρχουν φάκελοι ή φωτογραφίες εδώ.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>Όλα</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>Ελάχιστη βαθμολογία αστεριών</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>Αναζήτηση καταλόγου…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>Επιλεγμένη</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1774,6 +1818,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>Κορεσμός</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>Μπλε απόχρωση</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>Πράσινη απόχρωση</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>Κόκκινη απόχρωση</translation>
     </message>
 </context>
 <context>
@@ -2976,6 +3032,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>Αφήστε μια φωτογραφία RAW ή έναν φάκελο για άνοιγμα</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Αναστρ. Ορ.</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Αναστρ. Κάθ.</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3018,6 +3082,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>Σκιά</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>Επιλογή PNG υδατογραφήματος</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Επιλογή…</translation>
     </message>
 </context>
 </TS>

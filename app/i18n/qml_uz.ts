@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>Oqlar</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° chapga</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° o&apos;ngga</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Filmic / AgX ton xaritasi</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Gorizontal aks</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Vertikal aks</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>Yorug&apos; joylarni tiklash</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>Tekislash</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1267,6 +1295,22 @@
         <source>No folders or photos here.</source>
         <translation>Bu yerda jildlar yoki rasmlar yoʻq.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>Barchasi</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>Minimal yulduz bahosi</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>Katalogdan qidirish…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>Tanlangan</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1774,6 +1818,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>Maqsadli toʻyinganlik</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>Ko&apos;k tus</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>Yashil tus</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>Qizil tus</translation>
     </message>
 </context>
 <context>
@@ -2976,6 +3032,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>Ochish uchun RAW rasm yoki jildni shu yerga tashlang</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Gorizontal aks</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Vertikal aks</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3018,6 +3082,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>Tushuvchi soya</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>Suv belgisi PNG tanlang</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Tanlash…</translation>
     </message>
 </context>
 </TS>

@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>Mga puti</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° kaliwa</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° kanan</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Filmic / AgX Mapa ng Tono</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Baligtarin H</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Baligtarin V</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>Pagbawi ng Liwanag</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>Ituwid</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1267,6 +1295,22 @@
         <source>No folders or photos here.</source>
         <translation>Walang mga polder o larawan dito.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>Lahat</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>Pinakamababang bituin</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>Maghanap sa katalogo…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>Napili</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1774,6 +1818,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>Target na saturasyon</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>Kulay Asul</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>Kulay Berde</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>Kulay Pula</translation>
     </message>
 </context>
 <context>
@@ -2976,6 +3032,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>Maglaglag ng larawang RAW o polder upang buksan</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Baligtarin H</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Baligtarin V</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3018,6 +3082,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>Anino sa ilalim</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>Pumili ng Watermark PNG</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Pumili…</translation>
     </message>
 </context>
 </TS>

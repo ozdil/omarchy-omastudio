@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>Bána</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° tuathal</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° deiseal</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Mapáil tón Filmic / AgX</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Smeach C</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Smeach I</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>Athchruthú buaicphointí</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>Dírigh</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1268,6 +1296,22 @@
         <source>No folders or photos here.</source>
         <translation>Níl aon fhillteán ná grianghraf anseo.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>Uile</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>Íosrátáil réaltaí</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>Cuardaigh sa chatalóg…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>Roghnaithe</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1777,6 +1821,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>Spriocsáithiú</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>Imirt ghorm</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>Imirt ghlas</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>Imirt dhearg</translation>
     </message>
 </context>
 <context>
@@ -2984,6 +3040,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>Scaoil grianghraf RAW nó fillteán le hoscailt</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Smeach C</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Smeach I</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3026,6 +3090,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>Scáth tite</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>Roghnaigh PNG comhartha uisce</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Roghnaigh…</translation>
     </message>
 </context>
 </TS>

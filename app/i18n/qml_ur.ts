@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>سفید حصے</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° بائیں</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° دائیں</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Filmic / AgX ٹون میپ</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>افقی پلٹیں</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>عمودی پلٹیں</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>روشنی کی بحالی</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>سیدھا کریں</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1267,6 +1295,22 @@
         <source>No folders or photos here.</source>
         <translation>یہاں کوئی فولڈر یا تصویر نہیں ہے۔</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>سب</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>کم از کم اسٹار ریٹنگ</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>کیٹلاگ میں تلاش…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>منتخب</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1774,6 +1818,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>مطلوبہ سیچوریشن</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>نیلا رنگ</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>سبز رنگ</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>سرخ رنگ</translation>
     </message>
 </context>
 <context>
@@ -2976,6 +3032,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>کھولنے کے لیے RAW تصویر یا فولڈر یہاں چھوڑیں</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>افقی پلٹیں</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>عمودی پلٹیں</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3018,6 +3082,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>ڈراپ شیڈو</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>واٹر مارک PNG منتخب کریں</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>منتخب کریں…</translation>
     </message>
 </context>
 </TS>

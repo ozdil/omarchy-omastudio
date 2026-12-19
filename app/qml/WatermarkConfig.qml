@@ -1,6 +1,8 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
+import QtQuick.Dialogs
+import OmaStudio.Host
 
 Rectangle {
     id: root
@@ -286,34 +288,57 @@ Rectangle {
                     color: Theme.textDim
                 }
 
-                Rectangle {
+                RowLayout {
                     Layout.fillWidth: true
-                    implicitHeight: Theme.sp(28)
-                    radius: Theme.radiusSm
-                    color: Theme.bgCard
-                    border.color: Theme.border
-                    border.width: 1
+                    spacing: 6
 
-                    // TextEdit-based bounded input: unlike TextInput it does not read the
-                    // full foreign clipboard text on every selection change; paste is
-                    // routed through Host.clipboardTextBounded (4 KiB bounded QClipboard read).
-                    BoundedTextInput {
-                        id: logoInput
-                        anchors.fill: parent
-                        anchors.margins: 6
-                        verticalAlignment: TextEdit.AlignVCenter
-                        maxLength: 4096
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.px(10)
-                        color: Theme.textMain
-                        placeholderTextColor: Theme.textDim
-                        onEditingFinished: root.emitWith({ "logo_path": text ? text : null })
-                        onAccepted: root.emitWith({ "logo_path": text ? text : null })
-                        Binding {
-                            target: logoInput
-                            property: "text"
-                            value: root.logoPath
-                            when: !logoInput.activeFocus
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: Theme.sp(28)
+                        radius: Theme.radiusSm
+                        color: Theme.bgCard
+                        border.color: Theme.border
+                        border.width: 1
+
+                        // TextEdit-based bounded input: unlike TextInput it does not read the
+                        // full foreign clipboard text on every selection change; paste is
+                        // routed through Host.clipboardTextBounded (4 KiB bounded QClipboard read).
+                        BoundedTextInput {
+                            id: logoInput
+                            anchors.fill: parent
+                            anchors.margins: 6
+                            verticalAlignment: TextEdit.AlignVCenter
+                            maxLength: 4096
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.px(10)
+                            color: Theme.textMain
+                            placeholderTextColor: Theme.textDim
+                            onEditingFinished: root.emitWith({ "logo_path": text ? text : null })
+                            onAccepted: root.emitWith({ "logo_path": text ? text : null })
+                            Binding {
+                                target: logoInput
+                                property: "text"
+                                value: root.logoPath
+                                when: !logoInput.activeFocus
+                            }
+                        }
+                    }
+
+                    OmaButton {
+                        implicitHeight: Theme.sp(28)
+                        text: qsTr("Choose…")
+                        onClicked: logoFileDialog.open()
+                    }
+                }
+
+                FileDialog {
+                    id: logoFileDialog
+                    title: qsTr("Choose Watermark PNG")
+                    nameFilters: ["PNG (*.png *.PNG)"]
+                    onAccepted: {
+                        var p = Host.localPath(selectedFile);
+                        if (p !== "" && Host.isPngFile(p)) {
+                            root.emitWith({ "logo_path": p });
                         }
                     }
                 }

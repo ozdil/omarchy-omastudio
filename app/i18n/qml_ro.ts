@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>Albe</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° stânga</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° dreapta</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Mapare tonală Filmic / AgX</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Oglindește O</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Oglindește V</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>Reconstrucție lumini</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>Îndreaptă</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1268,6 +1296,22 @@
         <source>No folders or photos here.</source>
         <translation>Niciun dosar sau fotografie aici.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>Toate</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>Evaluare minimă cu stele</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>Caută în catalog…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>Aleasă</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1777,6 +1821,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>Saturație</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>Tentă albastră</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>Tentă verde</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>Tentă roșie</translation>
     </message>
 </context>
 <context>
@@ -2984,6 +3040,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>Plasați o fotografie RAW sau un dosar pentru a-l deschide</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Oglindește O</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Oglindește V</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3026,6 +3090,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>Umbră</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>Alege PNG filigran</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Alege…</translation>
     </message>
 </context>
 </TS>

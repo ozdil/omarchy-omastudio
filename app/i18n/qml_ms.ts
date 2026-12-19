@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>Putih</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° kiri</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° kanan</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Peta Nada Filmic / AgX</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Balik H</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Balik V</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>Pembinaan Semula Sorotan</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>Luruskan</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1266,6 +1294,22 @@
         <source>No folders or photos here.</source>
         <translation>Tiada folder atau foto di sini.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>Semua</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>Penarafan bintang minimum</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>Cari katalog…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>Dipilih</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1771,6 +1815,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>Ketepuan sasaran</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>Warna Biru</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>Warna Hijau</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>Warna Merah</translation>
     </message>
 </context>
 <context>
@@ -2968,6 +3024,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>Lepaskan Foto RAW atau Folder untuk Dibuka</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Balik H</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Balik V</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3010,6 +3074,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>Bayang jatuh</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>Pilih PNG Tera Air</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Pilih…</translation>
     </message>
 </context>
 </TS>

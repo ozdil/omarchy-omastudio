@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>Hvide</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° mod uret</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° med uret</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Filmic / AgX tonekortlægning</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Vend H</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Vend V</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>Genskab højlys</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>Ret op</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1267,6 +1295,22 @@
         <source>No folders or photos here.</source>
         <translation>Ingen mapper eller billeder her.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>Alle</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>Mindste stjernevurdering</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>Søg i katalog…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>Valgt</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1774,6 +1818,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>Mætning</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>Blå farvetone</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>Grøn farvetone</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>Rød farvetone</translation>
     </message>
 </context>
 <context>
@@ -2976,6 +3032,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>Slip et RAW-foto eller en mappe for at åbne</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Vend H</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Vend V</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3018,6 +3082,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>Skygge</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>Vælg vandmærke-PNG</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Vælg…</translation>
     </message>
 </context>
 </TS>

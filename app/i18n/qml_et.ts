@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>Valged</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° vasakule</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° paremale</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Filmic / AgX toonikaart</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Peegelda H</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Peegelda V</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>Heledate alade taastamine</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>Sirgenda</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1267,6 +1295,22 @@
         <source>No folders or photos here.</source>
         <translation>Siin pole kaustu ega fotosid.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>Kõik</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>Minimaalne tärnihinnang</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>Otsi kataloogist…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>Valitud</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1774,6 +1818,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>Sihtküllastus</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>Sinine toon</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>Roheline toon</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>Punane toon</translation>
     </message>
 </context>
 <context>
@@ -2976,6 +3032,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>Lohista avamiseks RAW-foto või kaust</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>Peegelda H</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>Peegelda V</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3018,6 +3082,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>Langev vari</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>Vali vesimärgi PNG</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Vali…</translation>
     </message>
 </context>
 </TS>

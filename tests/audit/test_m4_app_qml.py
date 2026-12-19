@@ -584,7 +584,12 @@ class M4AppQmlAuditTests(unittest.TestCase):
         self.assertIn('[root.resolveEnginePath(), "cloud", "disconnect", "--", acct]', mw)
 
         # Valued-flag-only catalog query must NOT insert "--"
-        self.assertIn('[root.resolveEnginePath(), "catalog", "query", "--search", q]', mw)
+        catalog_fn = _extract_js_function_body(mw, r"function\s+loadStudioCatalog\s*\([^)]*\)\s*\{")
+        self.assertIn('cmd.push("query");', catalog_fn)
+        self.assertIn('cmd.push("--search=" + q);', catalog_fn)
+        self.assertIn('cmd.push("--rating=" + Math.round(rating));', catalog_fn)
+        self.assertIn('cmd.push("--flag=" + fl);', catalog_fn)
+        self.assertNotIn('"--"', catalog_fn)
         # notifyDesktop omarchy-notification-send must NOT have "--" (preserves E2E t2_c07)
         notify_fn = _extract_js_function_body(mw, r"function\s+notifyDesktop\s*\([^)]*\)\s*\{")
         self.assertIn("omarchy-notification-send", notify_fn)

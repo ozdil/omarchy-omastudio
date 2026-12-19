@@ -150,6 +150,8 @@ ColumnLayout {
             tab.host.shadowsValue = 0.0;
             tab.host.whitesValue = 0.0;
             tab.host.blacksValue = 0.0;
+            tab.host.highlightReconstruct = true;
+            tab.host.filmicAgx = false;
             tab.host.requestRender();
         }
 
@@ -203,6 +205,52 @@ ColumnLayout {
             value: tab.host ? tab.host.blacksValue : 0.0
             defaultValue: 0.0
             onSliderMoved: function(v) { if (tab.host) { tab.host.blacksValue = v; tab.host.requestRender(); } }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+            Text {
+                id: hlReconLabel
+                Layout.fillWidth: true
+                text: qsTr("Highlight Reconstruction")
+                textFormat: Text.PlainText
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.px(10)
+                color: Theme.textMain
+                elide: Text.ElideRight
+            }
+            CustomSwitch {
+                checked: tab.host ? tab.host.highlightReconstruct : true
+                accessibleName: hlReconLabel.text
+                onToggled: function(isChecked) {
+                    if (!tab.host) return;
+                    tab.host.highlightReconstruct = isChecked;
+                    tab.host.requestRender();
+                }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+            Text {
+                id: filmicAgxLabel
+                Layout.fillWidth: true
+                text: qsTr("Filmic / AgX Tone Map")
+                textFormat: Text.PlainText
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.px(10)
+                color: Theme.textMain
+                elide: Text.ElideRight
+            }
+            CustomSwitch {
+                checked: tab.host ? tab.host.filmicAgx : false
+                accessibleName: filmicAgxLabel.text
+                onToggled: function(isChecked) {
+                    if (!tab.host) return;
+                    tab.host.filmicAgx = isChecked;
+                    tab.host.requestRender();
+                }
+            }
         }
     }
 
@@ -501,6 +549,7 @@ ColumnLayout {
     }
 
     PanelSection {
+        id: transformSection
         key: "transform"
         title: qsTr("Transform")
         host: tab.host
@@ -512,9 +561,79 @@ ColumnLayout {
             tab.host.perspectiveVertical = 0.0;
             tab.host.perspectiveHorizontal = 0.0;
             tab.host.perspectiveScale = 100.0;
+            if (tab.host.viewport) {
+                tab.host.viewport.rotationAngle = 0.0;
+                tab.host.viewport.flipH = false;
+                tab.host.viewport.flipV = false;
+            }
             tab.host.requestRender();
         }
 
+        readonly property int baseQuarterTurn: tab.host && tab.host.viewport
+            ? Math.round(tab.host.viewport.rotationAngle / 90.0) * 90 : 0
+        readonly property real fineAngle: tab.host && tab.host.viewport
+            ? Math.max(-45.0, Math.min(45.0, tab.host.viewport.rotationAngle - baseQuarterTurn)) : 0.0
+
+        SliderGroup {
+            title: qsTr("Straighten")
+            from: -45.0
+            to: 45.0
+            value: transformSection.fineAngle
+            defaultValue: 0.0
+            stepSize: 0.1
+            decimals: 1
+            suffix: "°"
+            onSliderMoved: function(v) {
+                if (!tab.host || !tab.host.viewport) return;
+                tab.host.viewport.rotationAngle = transformSection.baseQuarterTurn + v;
+                tab.host.viewport.updateNormCoordinates();
+                tab.host.requestRender();
+            }
+        }
+        Flow {
+            Layout.fillWidth: true
+            spacing: 4
+            OmaButton {
+                implicitHeight: Theme.sp(22)
+                text: qsTr("90° CCW")
+                onClicked: {
+                    if (!tab.host || !tab.host.viewport) return;
+                    tab.host.viewport.rotateStep(-90);
+                    tab.host.requestRender();
+                }
+            }
+            OmaButton {
+                implicitHeight: Theme.sp(22)
+                text: qsTr("90° CW")
+                onClicked: {
+                    if (!tab.host || !tab.host.viewport) return;
+                    tab.host.viewport.rotateStep(90);
+                    tab.host.requestRender();
+                }
+            }
+            OmaButton {
+                implicitHeight: Theme.sp(22)
+                text: qsTr("Flip H")
+                checkable: true
+                checked: tab.host && tab.host.viewport ? tab.host.viewport.flipH : false
+                onClicked: {
+                    if (!tab.host || !tab.host.viewport) return;
+                    tab.host.viewport.flipH = !tab.host.viewport.flipH;
+                    tab.host.requestRender();
+                }
+            }
+            OmaButton {
+                implicitHeight: Theme.sp(22)
+                text: qsTr("Flip V")
+                checkable: true
+                checked: tab.host && tab.host.viewport ? tab.host.viewport.flipV : false
+                onClicked: {
+                    if (!tab.host || !tab.host.viewport) return;
+                    tab.host.viewport.flipV = !tab.host.viewport.flipV;
+                    tab.host.requestRender();
+                }
+            }
+        }
         SliderGroup {
             title: qsTr("Vertical")
             from: -100.0

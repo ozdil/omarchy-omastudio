@@ -1706,14 +1706,22 @@ Rectangle {
     }
 
     // Load Studio Catalog
-    function loadStudioCatalog(filterQuery) {
+    function loadStudioCatalog(filterQuery, minRating, flag) {
         listProc.running = false;
         root.isListingFolder = true;
         filmstripBar.currentFolder = "Studio Catalog";
-        var q = String(filterQuery || "").trim();
-        var cmd = q.length > 0
-            ? [root.resolveEnginePath(), "catalog", "query", "--search", q]
-            : [root.resolveEnginePath(), "catalog", "list"];
+        var q = filterQuery !== undefined ? String(filterQuery || "").trim() : String(filmstripBar.catalogSearch || "").trim();
+        var rating = minRating !== undefined ? Number(minRating || 0) : Number(filmstripBar.catalogMinRating || 0);
+        var fl = flag !== undefined ? String(flag || "") : String(filmstripBar.catalogFlag || "");
+        var cmd = [root.resolveEnginePath(), "catalog"];
+        if (q.length === 0 && !(rating > 0) && fl !== "pick" && fl !== "reject") {
+            cmd.push("list");
+        } else {
+            cmd.push("query");
+            if (q.length > 0) cmd.push("--search=" + q);
+            if (rating > 0) cmd.push("--rating=" + Math.round(rating));
+            if (fl === "pick" || fl === "reject") cmd.push("--flag=" + fl);
+        }
         listProc.requestGen = ++root.listRequestGen;
         listProc.command = cmd;
         listProc.running = true;
@@ -2437,11 +2445,16 @@ Rectangle {
                     }
                 }
             }
+            onCatalogFilterChanged: function(search, minRating, flag) {
+                if (filmstripBar.isCatalogMode) {
+                    root.loadStudioCatalog(search, minRating, flag);
+                }
+            }
             onSwitchSource: function(isCatalog) {
                 root.leaveCloud();
                 if (isCatalog) {
                     root.showToast(qsTr("Loading the catalog…"), Theme.accentCyan);
-                    root.loadStudioCatalog("");
+                    root.loadStudioCatalog(filmstripBar.catalogSearch, filmstripBar.catalogMinRating, filmstripBar.catalogFlag);
                 } else {
                     filmstripBar.currentFolder = root.lastLocalFolder;
                     root.scanLocalFolder(root.lastLocalFolder);
@@ -2452,7 +2465,7 @@ Rectangle {
                     root.openCloudFolder(root.cloudAccount, root.cloudPath);
                 } else if (filmstripBar.isCatalogMode) {
                     root.showToast(qsTr("Refreshing the catalog…"), Theme.accentCyan);
-                    root.loadStudioCatalog("");
+                    root.loadStudioCatalog(filmstripBar.catalogSearch, filmstripBar.catalogMinRating, filmstripBar.catalogFlag);
                 } else {
                     root.scanLocalFolder(filmstripBar.currentFolder || root.lastLocalFolder);
                 }

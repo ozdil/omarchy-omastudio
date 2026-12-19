@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>Weiß</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° links</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° rechts</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>Filmic / AgX Tonemapping</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>H spiegeln</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>V spiegeln</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>Lichter-Rekonstruktion</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>Begradigen</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1267,6 +1295,22 @@
         <source>No folders or photos here.</source>
         <translation>Hier gibt es keine Ordner oder Fotos.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>Alle</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>Mindestbewertung in Sternen</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>Katalog durchsuchen…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>Ausgewählt</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1774,6 +1818,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>Zielsättigung</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>Blautönung</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>Grüntönung</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>Rottönung</translation>
     </message>
 </context>
 <context>
@@ -2976,6 +3032,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>RAW-Foto oder Ordner zum Öffnen ablegen</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>H spiegeln</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>V spiegeln</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3018,6 +3082,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>Schlagschatten</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>Wasserzeichen-PNG wählen</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Wählen…</translation>
     </message>
 </context>
 </TS>

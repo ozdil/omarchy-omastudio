@@ -310,6 +310,34 @@
         <source>Whites</source>
         <translation>سفیدها</translation>
     </message>
+    <message>
+        <source>90° CCW</source>
+        <translation>90° پادساعتگرد</translation>
+    </message>
+    <message>
+        <source>90° CW</source>
+        <translation>90° ساعتگرد</translation>
+    </message>
+    <message>
+        <source>Filmic / AgX Tone Map</source>
+        <translation>نگاشت تن Filmic / AgX</translation>
+    </message>
+    <message>
+        <source>Flip H</source>
+        <translation>وارونه افقی</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>وارونه عمودی</translation>
+    </message>
+    <message>
+        <source>Highlight Reconstruction</source>
+        <translation>بازسازی نقاط روشن</translation>
+    </message>
+    <message>
+        <source>Straighten</source>
+        <translation>تراز کردن</translation>
+    </message>
 </context>
 <context>
     <name>AiAssistPanel</name>
@@ -1266,6 +1294,22 @@
         <source>No folders or photos here.</source>
         <translation>اینجا پوشه یا عکسی نیست.</translation>
     </message>
+    <message>
+        <source>All</source>
+        <translation>همه</translation>
+    </message>
+    <message>
+        <source>Minimum star rating</source>
+        <translation>حداقل امتیاز ستاره</translation>
+    </message>
+    <message>
+        <source>Search catalog…</source>
+        <translation>جستجو در کاتالوگ…</translation>
+    </message>
+    <message>
+        <source>Picked</source>
+        <translation>انتخاب‌شده</translation>
+    </message>
 </context>
 <context>
     <name>FujiPanel</name>
@@ -1771,6 +1815,18 @@
     <message>
         <source>Target Saturation</source>
         <translation>اشباع</translation>
+    </message>
+    <message>
+        <source>Tint Blue</source>
+        <translation>ته‌رنگ آبی</translation>
+    </message>
+    <message>
+        <source>Tint Green</source>
+        <translation>ته‌رنگ سبز</translation>
+    </message>
+    <message>
+        <source>Tint Red</source>
+        <translation>ته‌رنگ قرمز</translation>
     </message>
 </context>
 <context>
@@ -2968,6 +3024,14 @@
         <source>Drop RAW Photo or Folder to Open</source>
         <translation>برای باز کردن، عکس RAW یا پوشه را رها کنید</translation>
     </message>
+    <message>
+        <source>Flip H</source>
+        <translation>وارونه افقی</translation>
+    </message>
+    <message>
+        <source>Flip V</source>
+        <translation>وارونه عمودی</translation>
+    </message>
 </context>
 <context>
     <name>WatermarkConfig</name>
@@ -3010,6 +3074,14 @@
     <message>
         <source>Drop Shadow</source>
         <translation>سایهٔ افتاده</translation>
+    </message>
+    <message>
+        <source>Choose Watermark PNG</source>
+        <translation>انتخاب PNG واترمارک</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>انتخاب…</translation>
     </message>
 </context>
 </TS>
