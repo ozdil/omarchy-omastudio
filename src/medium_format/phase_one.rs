@@ -8,7 +8,6 @@
 
 use crate::recipe::Recipe;
 use serde::{Deserialize, Serialize};
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -37,14 +36,26 @@ pub struct PhaseOneInfo {
 
 impl PhaseOneInfo {
     pub fn read(path: &Path) -> Option<Self> {
-        let mut f = File::open(path).ok()?;
-        let len = f.metadata().ok()?.len();
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(path)
+            .ok()?;
+        let meta = f.metadata().ok()?;
+        if !meta.file_type().is_file() {
+            return None;
+        }
+        let len = meta.len();
         let mut head = [0u8; 20];
         f.read_exact(&mut head).ok()?;
         if &head[8..12] != b"IIII" || u32::from_le_bytes([head[12], head[13], head[14], head[15]]) >> 8 != 0x526177 {
             return None;
         }
-        let dir = u32::from_le_bytes([head[16], head[17], head[18], head[19]]) as u64 + BASE;
+        let dir = u64::from(u32::from_le_bytes([head[16], head[17], head[18], head[19]])).checked_add(BASE)?;
+        if dir.checked_add(8).is_none_or(|end| end > len) {
+            return None;
+        }
         let mut word = [0u8; 8];
         f.seek(SeekFrom::Start(dir)).ok()?;
         f.read_exact(&mut word).ok()?;
@@ -52,7 +63,11 @@ impl PhaseOneInfo {
         if n == 0 || n > MAX_ENTRIES {
             return None;
         }
-        let mut raw = vec![0u8; n as usize * 16];
+        let table_bytes = (n as usize).checked_mul(16)?;
+        if dir.checked_add(8)?.checked_add(table_bytes as u64).is_none_or(|end| end > len) {
+            return None;
+        }
+        let mut raw = vec![0u8; table_bytes];
         f.read_exact(&mut raw).ok()?;
 
         let mut info = Self {

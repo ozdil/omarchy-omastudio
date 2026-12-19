@@ -219,13 +219,20 @@ impl SqliteDb {
         {
             crate::security::ensure_secure_dir(parent)?;
         }
-        if let Ok(meta) = std::fs::symlink_metadata(path)
-            && meta.file_type().is_symlink()
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Refusing to open symlinked catalog database",
-            ));
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            if !meta.file_type().is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Refusing to open non-regular catalog database",
+                ));
+            }
+            use std::os::unix::fs::MetadataExt;
+            if meta.uid() != crate::security::current_uid() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Refusing to open catalog database owned by another user",
+                ));
+            }
         }
 
         let c_path = CString::new(path.as_os_str().as_bytes())
@@ -246,9 +253,17 @@ impl SqliteDb {
         }
 
         let db = Self { raw };
-        // Enforce private 0600 mode on newly created database files.
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
         db.exec(SCHEMA_SQL)?;
+        // Also tighten WAL/SHM sidecar permissions after WAL mode initializes.
+        let base = path.as_os_str().to_string_lossy();
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = format!("{base}{suffix}");
+            let sp = Path::new(&sidecar);
+            if sp.symlink_metadata().is_ok_and(|m| m.file_type().is_file()) {
+                let _ = std::fs::set_permissions(sp, std::fs::Permissions::from_mode(0o600));
+            }
+        }
         Ok(db)
     }
 
@@ -668,7 +683,7 @@ fn read_catalog_item(stmt: &SqliteStmt<'_>) -> CatalogItem {
     let recipe = Recipe {
         rating,
         flag: flag.clone(),
-        film_simulation: if film_sim.is_empty() { "none".to_string() } else { film_sim },
+        film_simulation: film_sim,
         ..Recipe::default()
     };
 

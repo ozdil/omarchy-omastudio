@@ -75,7 +75,14 @@ fn sensor(raw: &RawImage) -> Sensor {
 /// Develops the photo with the camera's recipe and compares it with the camera JPEG.
 fn camera_match(raw: &RawImage, path: &Path, recipe: &CameraRecipe, full: bool) -> Result<Match, String> {
     let jpeg = makernote::embedded_jpeg(path)?;
-    let jpeg = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg)
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&jpeg), image::ImageFormat::Jpeg);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16384);
+    limits.max_image_height = Some(16384);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    reader.limits(limits);
+    let jpeg = reader
+        .decode()
         .map_err(|e| format!("Cannot decode the camera JPEG: {e}"))?
         .to_rgb8();
     let (jw, jh) = jpeg.dimensions();

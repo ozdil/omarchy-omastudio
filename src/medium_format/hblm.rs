@@ -216,14 +216,13 @@ impl Reassembler {
                 }
             }
         }
-        match &self.current {
-            Some((m, _, _, total)) if m.payload.len() >= *total => {
-                let (mut m, _, _, total) = self.current.take().unwrap();
-                m.payload.truncate(total);
-                Ok(Some(m))
-            }
-            _ => Ok(None),
+        if matches!(&self.current, Some((m, _, _, total)) if m.payload.len() >= *total)
+            && let Some((mut m, _, _, total)) = self.current.take()
+        {
+            m.payload.truncate(total);
+            return Ok(Some(m));
         }
+        Ok(None)
     }
 }
 

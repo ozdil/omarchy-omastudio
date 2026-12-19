@@ -141,7 +141,7 @@ fn recipe_scalars_safe_for_gpu(r: &Recipe) -> bool {
         && in_sym1(r.gain_luma)
         && r.offset.iter().all(|&v| in_sym1(v))
         && in_sym1(r.offset_luma)
-        && in_unit(r.contrast_pivot)
+        && (0.05..=0.95).contains(&r.contrast_pivot)
         && in_100(r.color_boost)
         && in_100(r.midtone_detail)
         && in_unit(r.lut_intensity)
@@ -233,7 +233,7 @@ fn sanitized_scalar_recipe(r: &Recipe) -> Recipe {
         gain_luma: finite_clamp(r.gain_luma, 0.0, -1.0, 1.0),
         offset: r.offset.map(|v| finite_clamp(v, 0.0, -1.0, 1.0)),
         offset_luma: finite_clamp(r.offset_luma, 0.0, -1.0, 1.0),
-        contrast_pivot: finite_clamp(r.contrast_pivot, 0.435, 0.0, 1.0),
+        contrast_pivot: finite_clamp(r.contrast_pivot, 0.435, 0.05, 0.95),
         color_boost: finite_clamp(r.color_boost, 0.0, -100.0, 100.0),
         midtone_detail: finite_clamp(r.midtone_detail, 0.0, -100.0, 100.0),
         lut_name: None,
@@ -265,8 +265,8 @@ fn sanitized_scalar_recipe(r: &Recipe) -> Recipe {
         film_simulation: String::new(),
         film_sim_intensity: finite_clamp(r.film_sim_intensity, 1.0, 0.0, 1.0),
         skin_tone_enabled: r.skin_tone_enabled,
-        skin_target_hue: if r.skin_target_hue.is_finite() && r.skin_target_hue > 0.0 {
-            r.skin_target_hue.clamp(0.0, 360.0)
+        skin_target_hue: if r.skin_target_hue.is_finite() && (0.0..=360.0).contains(&r.skin_target_hue) {
+            r.skin_target_hue.rem_euclid(360.0)
         } else {
             50.0
         },
@@ -314,12 +314,30 @@ pub fn process_buffer(
         return (Vec::new(), HistogramData::default());
     };
 
+    let srgb = Transfer::srgb();
+    let retouched_linear = if !recipe.retouch.is_empty() {
+        let mut linear = vec![0.0f32; num_pixels * 3];
+        linear.par_chunks_mut(w * 3).enumerate().for_each(|(y_idx, row)| {
+            let in_row = &input[y_idx * w * ch..(y_idx + 1) * w * ch];
+            for x in 0..w {
+                let px_in = x * ch;
+                let px_out = x * 3;
+                row[px_out] = srgb.decode(in_row[px_in] as f32 / 255.0);
+                row[px_out + 1] = srgb.decode(in_row[px_in + 1] as f32 / 255.0);
+                row[px_out + 2] = srgb.decode(in_row[px_in + 2] as f32 / 255.0);
+            }
+        });
+        Some(retouch::apply_f32(&linear, w, h, 3, &recipe.retouch).into_owned())
+    } else {
+        None
+    };
+
     let (wb_r, wb_g, wb_b) = white_balance::kelvin_to_rgb_multipliers(
         recipe.wb_temperature,
         recipe.wb_tint,
     );
     let exp_factor = safe_exp_factor(recipe.exposure, recipe.baseline_exposure);
-    let ops = PointOps::new(recipe);
+    let ops = PointOps::new_with_transfer(recipe, srgb);
 
     // Intermediate float buffer for multi-stage 16-bit precision processing
     let mut f32_buf = vec![0.0f32; num_pixels * 3];
@@ -330,16 +348,25 @@ pub fn process_buffer(
         .enumerate()
         .for_each(|(y_idx, row_f32)| {
             let in_row = &input[y_idx * w * ch..(y_idx + 1) * w * ch];
+            let lin_row = retouched_linear.as_deref().map(|b| &b[y_idx * w * 3..(y_idx + 1) * w * 3]);
 
             for x in 0..w {
                 let px_in = x * ch;
                 let px_out = x * 3;
 
-                let r_norm = (in_row[px_in] as f32 / 255.0) * wb_r;
-                let g_norm = (in_row[px_in + 1] as f32 / 255.0) * wb_g;
-                let b_norm = (in_row[px_in + 2] as f32 / 255.0) * wb_b;
+                let (lin_r, lin_g, lin_b) = match lin_row {
+                    Some(lr) => (lr[px_out], lr[px_out + 1], lr[px_out + 2]),
+                    None => (
+                        srgb.decode(in_row[px_in] as f32 / 255.0),
+                        srgb.decode(in_row[px_in + 1] as f32 / 255.0),
+                        srgb.decode(in_row[px_in + 2] as f32 / 255.0),
+                    ),
+                };
+                let r_norm = srgb.encode(lin_r * wb_r * exp_factor);
+                let g_norm = srgb.encode(lin_g * wb_g * exp_factor);
+                let b_norm = srgb.encode(lin_b * wb_b * exp_factor);
 
-                let (r6, g6, b6) = ops.apply_with_exposure(r_norm, g_norm, b_norm, exp_factor);
+                let (r6, g6, b6) = ops.apply(r_norm, g_norm, b_norm);
 
                 row_f32[px_out] = r6;
                 row_f32[px_out + 1] = g6;
@@ -359,13 +386,14 @@ pub fn process_buffer(
                 for x in 0..w {
                     let u = (x as f32 + 0.5) * inv_w;
                     let px = x * 3;
-                    let (lr, lg, lb) = layers::apply_layers_pixel(
+                    let (lr, lg, lb) = layers::apply_layers_pixel_with_transfer(
                         row_f32[px],
                         row_f32[px + 1],
                         row_f32[px + 2],
                         &recipe.layers,
                         u,
                         v,
+                        &srgb,
                     );
                     row_f32[px] = lr;
                     row_f32[px + 1] = lg;
@@ -400,12 +428,12 @@ pub fn process_buffer(
 
     // PASS 6: Defringe, Vignette & Final Quantization to 8-bit output
     let mut output = vec![0u8; num_pixels * ch];
+    let crop = (recipe.crop_x, recipe.crop_y, recipe.crop_w, recipe.crop_h);
     output
         .par_chunks_mut(w * ch)
         .enumerate()
         .for_each(|(y_idx, row)| {
             let in_f32 = &f32_buf[y_idx * w * 3..(y_idx + 1) * w * 3];
-            let y = y_idx as u32;
 
             for x in 0..w {
                 let px_out = x * ch;
@@ -413,15 +441,16 @@ pub fn process_buffer(
 
                 let (r4, g4, b4) = (in_f32[px_f32], in_f32[px_f32 + 1], in_f32[px_f32 + 2]);
 
-                let (r5, g5, b5) = detail::apply_vignette(
+                let (r5, g5, b5) = detail::apply_vignette_cropped(
                     r4,
                     g4,
                     b4,
-                    x as u32,
-                    y,
-                    width,
-                    height,
+                    x,
+                    y_idx,
+                    w,
+                    h,
                     recipe.vignette,
+                    crop,
                 );
 
                 row[px_out] = (r5.clamp(0.0, 1.0) * 255.0) as u8;
@@ -467,6 +496,7 @@ const ENCODE_TABLE_MIN_PIXELS: usize = 1 << 16;
 pub struct PointOps<'a> {
     _marker: std::marker::PhantomData<&'a Recipe>,
     recipe: Recipe,
+    transfer: Transfer,
     look_lut: Option<lut::Lut3D>,
     film_sim: film_sim::FilmSimulation,
     film_lut: Option<std::sync::Arc<lut::Lut3D>>,
@@ -477,12 +507,17 @@ pub struct PointOps<'a> {
 
 impl<'a> PointOps<'a> {
     pub fn new(recipe: &'a Recipe) -> Self {
+        Self::new_with_transfer(recipe, Transfer::srgb())
+    }
+
+    pub fn new_with_transfer(recipe: &'a Recipe, transfer: Transfer) -> Self {
         let sanitized = sanitized_scalar_recipe(recipe);
         let film_sim = film_sim::FilmSimulation::from_id(&recipe.film_simulation);
         Self {
             _marker: std::marker::PhantomData,
             color_chrome: sanitized.color_chrome > 0.0 || sanitized.color_chrome_blue > 0.0,
             recipe: sanitized,
+            transfer,
             look_lut: resolve_recipe_lut(recipe),
             film_sim,
             film_lut: film_sim::calibrated_lut(film_sim),
@@ -512,11 +547,11 @@ impl<'a> PointOps<'a> {
         // 2. RGB primary mixer
         let (r, g, b) = rgb_mixer::apply_rgb_mixer(r, g, b, recipe);
         // 3. Skin tone uniformity
-        let (r, g, b) = skin_tone::apply_skin_tone_uniformity(r, g, b, recipe);
+        let (r, g, b) = skin_tone::apply_skin_tone_uniformity_with_transfer(r, g, b, recipe, &self.transfer);
         // 4. 3-way colour wheels
         let (r, g, b) = color_grading::apply_color_wheels(r, g, b, recipe);
         // 5. 8-band HSL mixer
-        let (r, g, b) = color_grading::apply_hsl_mixer(r, g, b, recipe);
+        let (r, g, b) = color_grading::apply_hsl_mixer_with_transfer(r, g, b, recipe, &self.transfer);
         // 6. Look LUT
         let (r, g, b) = match &self.look_lut {
             Some(l) => lut::apply_lut_pixel(r, g, b, l, recipe.lut_intensity),
@@ -647,7 +682,7 @@ pub fn try_process_preview_dmabuf(
         recipe.wb_tint,
     );
     let exp_factor = safe_exp_factor(recipe.exposure, recipe.baseline_exposure);
-    let ops = PointOps::new(recipe);
+    let ops = PointOps::new_with_transfer(recipe, transfer);
     let gain = [wb_r * exp_factor, wb_g * exp_factor, wb_b * exp_factor];
     let scale = frame_scale(w, h);
     crate::gpu::local::run_display_dmabuf(
@@ -719,7 +754,7 @@ pub fn process_buffer_16_to_8_proof(
     let exp_factor = safe_exp_factor(recipe.exposure, recipe.baseline_exposure);
 
     // PASS 1: Point Operations (White Balance, Exposure, Tone, Color Wheels, HSL Mixer, 3D LUT, Film Sim, ACES)
-    let ops = PointOps::new(recipe);
+    let ops = PointOps::new_with_transfer(recipe, transfer);
     // On its own, the GPU point stage only pays off for exact renders: interactive
     // previews keep the CPU's baked LUT, because copying the frame to the GPU and back
     // costs about what the bake saves (RTX 4060 laptop: 27 against 31 ms for a 3840 px
@@ -841,13 +876,14 @@ pub fn process_buffer_16_to_8_proof(
                 for x in 0..w {
                     let u = (x as f32 + 0.5) * inv_w;
                     let px = x * 3;
-                    let (lr, lg, lb) = layers::apply_layers_pixel(
+                    let (lr, lg, lb) = layers::apply_layers_pixel_with_transfer(
                         row_f32[px],
                         row_f32[px + 1],
                         row_f32[px + 2],
                         &recipe.layers,
                         u,
                         v,
+                        &transfer,
                     );
                     row_f32[px] = lr;
                     row_f32[px + 1] = lg;
@@ -888,12 +924,12 @@ pub fn process_buffer_16_to_8_proof(
     prof.mark("geometry");
     // PASS 6: Defringe, Vignette & Final Quantization to 8-bit viewport output
     let mut output = vec![0u8; num_pixels * ch];
+    let crop = (recipe.crop_x, recipe.crop_y, recipe.crop_w, recipe.crop_h);
     output
         .par_chunks_mut(w * ch)
         .enumerate()
         .for_each(|(y_idx, row)| {
             let in_f32 = &f32_buf[y_idx * w * 3..(y_idx + 1) * w * 3];
-            let y = y_idx as u32;
 
             for x in 0..w {
                 let px_out = x * ch;
@@ -901,15 +937,16 @@ pub fn process_buffer_16_to_8_proof(
 
                 let (r4, g4, b4) = (in_f32[px_f32], in_f32[px_f32 + 1], in_f32[px_f32 + 2]);
 
-                let (r5, g5, b5) = detail::apply_vignette(
+                let (r5, g5, b5) = detail::apply_vignette_cropped(
                     r4,
                     g4,
                     b4,
-                    x as u32,
-                    y,
-                    width,
-                    height,
+                    x,
+                    y_idx,
+                    w,
+                    h,
                     recipe.vignette,
+                    crop,
                 );
 
                 row[px_out] = (r5.clamp(0.0, 1.0) * 255.0) as u8;
@@ -927,11 +964,17 @@ pub fn process_buffer_16_to_8_proof(
     let hist = compute_histogram_with_dimensions(&output, w, h, ch);
 
     prof.mark("histogram");
+    let proof_applied = ch == 3 && proof_lut.is_some();
+    if ch == 3
+        && let Some(lut) = proof_lut
+    {
+        lut.apply_rgb8(&mut output);
+    }
     clipping_overlay(&mut output, ch, highlight_mask, shadow_mask);
 
     prof.mark("overlay");
     prof.finish(w, h);
-    (output, hist, false)
+    (output, hist, proof_applied)
 }
 
 /// Processes a 16-bit linear RGB buffer and outputs a 16-bit RGB buffer (0..65535) for master export.
@@ -1140,20 +1183,20 @@ fn remap_16_cpu(pre: &[u16], w: usize, h: usize, lens: &detail::Geometry, recipe
     let mut output = vec![0u16; expected];
     output.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
         for x in 0..w {
-            let (sx, sy) = lens.source(x as f32, y as f32);
-            let px = if sx >= 0.0 && sx <= (w - 1) as f32 && sy >= 0.0 && sy <= (h - 1) as f32 {
-                let (x0, y0) = ((sx.floor() as usize).min(w - 1), (sy.floor() as usize).min(h - 1));
-                let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-                let (fx, fy) = ((sx - x0 as f32).clamp(0.0, 1.0), (sy - y0 as f32).clamp(0.0, 1.0));
-                let at = |yy: usize, xx: usize, c: usize| pre[(yy * w + xx) * 3 + c] as f32 / PRE_DISTORTION_SCALE;
-                let sample = |c: usize| {
-                    let top = at(y0, x0, c) * (1.0 - fx) + at(y0, x1, c) * fx;
-                    let bottom = at(y1, x0, c) * (1.0 - fx) + at(y1, x1, c) * fx;
-                    top * (1.0 - fy) + bottom * fy
-                };
-                (sample(0), sample(1), sample(2))
-            } else {
-                (0.0, 0.0, 0.0)
+            let px = match lens.source(x as f32, y as f32) {
+                Some((sx, sy)) if sx >= 0.0 && sx <= (w - 1) as f32 && sy >= 0.0 && sy <= (h - 1) as f32 => {
+                    let (x0, y0) = ((sx.floor() as usize).min(w - 1), (sy.floor() as usize).min(h - 1));
+                    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+                    let (fx, fy) = ((sx - x0 as f32).clamp(0.0, 1.0), (sy - y0 as f32).clamp(0.0, 1.0));
+                    let at = |yy: usize, xx: usize, c: usize| pre[(yy * w + xx) * 3 + c] as f32 / PRE_DISTORTION_SCALE;
+                    let sample = |c: usize| {
+                        let top = at(y0, x0, c) * (1.0 - fx) + at(y0, x1, c) * fx;
+                        let bottom = at(y1, x0, c) * (1.0 - fx) + at(y1, x1, c) * fx;
+                        top * (1.0 - fy) + bottom * fy
+                    };
+                    (sample(0), sample(1), sample(2))
+                }
+                _ => (0.0, 0.0, 0.0),
             };
             finish_pixel(&mut row[x * 3..x * 3 + 3], px, x, y, w as u32, h as u32, recipe);
         }
@@ -1164,7 +1207,8 @@ fn remap_16_cpu(pre: &[u16], w: usize, h: usize, lens: &detail::Geometry, recipe
 /// Vignette and 16-bit quantisation of one output pixel.
 #[inline(always)]
 fn finish_pixel(out: &mut [u16], (r, g, b): (f32, f32, f32), x: usize, y: usize, width: u32, height: u32, recipe: &Recipe) {
-    let (r, g, b) = detail::apply_vignette(r, g, b, x as u32, y as u32, width, height, recipe.vignette);
+    let crop = (recipe.crop_x, recipe.crop_y, recipe.crop_w, recipe.crop_h);
+    let (r, g, b) = detail::apply_vignette_cropped(r, g, b, x, y, width as usize, height as usize, recipe.vignette, crop);
     out[0] = (r.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;
     out[1] = (g.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;
     out[2] = (b.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;
@@ -1184,7 +1228,7 @@ impl<'a> PointStage<'a> {
             wb: white_balance::kelvin_to_rgb_multipliers(recipe.wb_temperature, recipe.wb_tint),
             exp_factor: safe_exp_factor(recipe.exposure, recipe.baseline_exposure),
             transfer,
-            ops: PointOps::new(recipe),
+            ops: PointOps::new_with_transfer(recipe, transfer),
         }
     }
 
@@ -1278,33 +1322,35 @@ pub fn render_region_8(
     let buf = process_band(input, w, 3, 0, h, window, recipe, &stage, &mut gpu_failed);
     let lens = detail::Geometry::new(window.frame_w, window.frame_h, recipe);
     let (fw, fh) = (window.frame_w as f32, window.frame_h as f32);
+    let crop = (recipe.crop_x, recipe.crop_y, recipe.crop_w, recipe.crop_h);
     output.resize(out_len, 0u8);
     output.par_chunks_mut(ow * 3).enumerate().for_each(|(j, row)| {
         let gy = oy.saturating_add(j);
         for i in 0..ow {
             let gx = ox.saturating_add(i);
-            let (sx, sy) = match &lens {
+            let src = match &lens {
                 Some(l) => l.source(gx as f32, gy as f32),
-                None => (gx as f32, gy as f32),
+                None => Some((gx as f32, gy as f32)),
             };
-            let px = if sx >= 0.0 && sx <= fw - 1.0 && sy >= 0.0 && sy <= fh - 1.0 {
-                // Source position inside this buffer; clamped at its edges
-                let lx = (sx - window.x0 as f32).clamp(0.0, (w - 1) as f32);
-                let ly = (sy - window.y0 as f32).clamp(0.0, (h - 1) as f32);
-                let (x0, y0) = ((lx.floor() as usize).min(w - 1), (ly.floor() as usize).min(h - 1));
-                let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-                let (fx, fy) = ((lx - x0 as f32).clamp(0.0, 1.0), (ly - y0 as f32).clamp(0.0, 1.0));
-                let at = |yy: usize, xx: usize, c: usize| buf[(yy * w + xx) * 3 + c];
-                let sample = |c: usize| {
-                    let top = at(y0, x0, c) * (1.0 - fx) + at(y0, x1, c) * fx;
-                    let bottom = at(y1, x0, c) * (1.0 - fx) + at(y1, x1, c) * fx;
-                    top * (1.0 - fy) + bottom * fy
-                };
-                (sample(0), sample(1), sample(2))
-            } else {
-                (0.0, 0.0, 0.0)
+            let px = match src {
+                Some((sx, sy)) if sx >= 0.0 && sx <= fw - 1.0 && sy >= 0.0 && sy <= fh - 1.0 => {
+                    // Source position inside this buffer; clamped at its edges
+                    let lx = (sx - window.x0 as f32).clamp(0.0, (w - 1) as f32);
+                    let ly = (sy - window.y0 as f32).clamp(0.0, (h - 1) as f32);
+                    let (x0, y0) = ((lx.floor() as usize).min(w - 1), (ly.floor() as usize).min(h - 1));
+                    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+                    let (fx, fy) = ((lx - x0 as f32).clamp(0.0, 1.0), (ly - y0 as f32).clamp(0.0, 1.0));
+                    let at = |yy: usize, xx: usize, c: usize| buf[(yy * w + xx) * 3 + c];
+                    let sample = |c: usize| {
+                        let top = at(y0, x0, c) * (1.0 - fx) + at(y0, x1, c) * fx;
+                        let bottom = at(y1, x0, c) * (1.0 - fx) + at(y1, x1, c) * fx;
+                        top * (1.0 - fy) + bottom * fy
+                    };
+                    (sample(0), sample(1), sample(2))
+                }
+                _ => (0.0, 0.0, 0.0),
             };
-            let (r, g, b) = detail::apply_vignette_usize(
+            let (r, g, b) = detail::apply_vignette_cropped(
                 px.0,
                 px.1,
                 px.2,
@@ -1313,6 +1359,7 @@ pub fn render_region_8(
                 window.frame_w,
                 window.frame_h,
                 recipe.vignette,
+                crop,
             );
             row[i * 3] = (r.clamp(0.0, 1.0) * 255.0) as u8;
             row[i * 3 + 1] = (g.clamp(0.0, 1.0) * 255.0) as u8;
@@ -1361,7 +1408,7 @@ pub fn render_region_f32_8(
     }
     let (wb_r, wb_g, wb_b) = white_balance::kelvin_to_rgb_multipliers(recipe.wb_temperature, recipe.wb_tint);
     let exp_factor = safe_exp_factor(recipe.exposure, recipe.baseline_exposure);
-    let ops = PointOps::new(recipe);
+    let ops = PointOps::new_with_transfer(recipe, transfer);
     let (kr, kg, kb) = (wb_r * exp_factor, wb_g * exp_factor, wb_b * exp_factor);
 
     let mut buf = vec![0.0f32; in_len];
@@ -1387,7 +1434,7 @@ pub fn render_region_f32_8(
             for x in 0..w {
                 let u = (window.x0.saturating_add(x) as f32 + 0.5) * inv_w;
                 let px = x * 3;
-                let (lr, lg, lb) = layers::apply_layers_pixel(row[px], row[px + 1], row[px + 2], &recipe.layers, u, v);
+                let (lr, lg, lb) = layers::apply_layers_pixel_with_transfer(row[px], row[px + 1], row[px + 2], &recipe.layers, u, v, &transfer);
                 row[px] = lr.max(0.0);
                 row[px + 1] = lg.max(0.0);
                 row[px + 2] = lb.max(0.0);
@@ -1414,32 +1461,34 @@ pub fn render_region_f32_8(
 
     let lens = detail::Geometry::new(window.frame_w, window.frame_h, recipe);
     let (fw, fh) = (window.frame_w as f32, window.frame_h as f32);
+    let crop = (recipe.crop_x, recipe.crop_y, recipe.crop_w, recipe.crop_h);
     output.resize(out_len, 0u8);
     output.par_chunks_mut(ow * 3).enumerate().for_each(|(j, row)| {
         let gy = oy.saturating_add(j);
         for i in 0..ow {
             let gx = ox.saturating_add(i);
-            let (sx, sy) = match &lens {
+            let src = match &lens {
                 Some(l) => l.source(gx as f32, gy as f32),
-                None => (gx as f32, gy as f32),
+                None => Some((gx as f32, gy as f32)),
             };
-            let px = if sx >= 0.0 && sx <= fw - 1.0 && sy >= 0.0 && sy <= fh - 1.0 {
-                let lx = (sx - window.x0 as f32).clamp(0.0, (w - 1) as f32);
-                let ly = (sy - window.y0 as f32).clamp(0.0, (h - 1) as f32);
-                let (x0, y0) = ((lx.floor() as usize).min(w - 1), (ly.floor() as usize).min(h - 1));
-                let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-                let (fx, fy) = ((lx - x0 as f32).clamp(0.0, 1.0), (ly - y0 as f32).clamp(0.0, 1.0));
-                let at = |yy: usize, xx: usize, c: usize| buf[(yy * w + xx) * 3 + c];
-                let sample = |c: usize| {
-                    let top = at(y0, x0, c) * (1.0 - fx) + at(y0, x1, c) * fx;
-                    let bottom = at(y1, x0, c) * (1.0 - fx) + at(y1, x1, c) * fx;
-                    top * (1.0 - fy) + bottom * fy
-                };
-                (sample(0), sample(1), sample(2))
-            } else {
-                (0.0, 0.0, 0.0)
+            let px = match src {
+                Some((sx, sy)) if sx >= 0.0 && sx <= fw - 1.0 && sy >= 0.0 && sy <= fh - 1.0 => {
+                    let lx = (sx - window.x0 as f32).clamp(0.0, (w - 1) as f32);
+                    let ly = (sy - window.y0 as f32).clamp(0.0, (h - 1) as f32);
+                    let (x0, y0) = ((lx.floor() as usize).min(w - 1), (ly.floor() as usize).min(h - 1));
+                    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+                    let (fx, fy) = ((lx - x0 as f32).clamp(0.0, 1.0), (ly - y0 as f32).clamp(0.0, 1.0));
+                    let at = |yy: usize, xx: usize, c: usize| buf[(yy * w + xx) * 3 + c];
+                    let sample = |c: usize| {
+                        let top = at(y0, x0, c) * (1.0 - fx) + at(y0, x1, c) * fx;
+                        let bottom = at(y1, x0, c) * (1.0 - fx) + at(y1, x1, c) * fx;
+                        top * (1.0 - fy) + bottom * fy
+                    };
+                    (sample(0), sample(1), sample(2))
+                }
+                _ => (0.0, 0.0, 0.0),
             };
-            let (r, g, b) = detail::apply_vignette_usize(
+            let (r, g, b) = detail::apply_vignette_cropped(
                 px.0,
                 px.1,
                 px.2,
@@ -1448,6 +1497,7 @@ pub fn render_region_f32_8(
                 window.frame_w,
                 window.frame_h,
                 recipe.vignette,
+                crop,
             );
             row[i * 3] = (r.clamp(0.0, 1.0) * 255.0) as u8;
             row[i * 3 + 1] = (g.clamp(0.0, 1.0) * 255.0) as u8;
@@ -1475,8 +1525,10 @@ pub fn region_source(out: (usize, usize, usize, usize), frame_w: usize, frame_h:
             let t = k as f32 / steps as f32;
             let (ex, ey) = (ox as f32 + t * ow as f32, oy as f32 + t * oh as f32);
             for (x, y) in [(ex, oy as f32), (ex, oy_end as f32), (ox as f32, ey), (ox_end as f32, ey)] {
-                let (sx, sy) = lens.source(x, y);
-                if sx.is_finite() && sy.is_finite() {
+                if let Some((sx, sy)) = lens.source(x, y)
+                    && sx.is_finite()
+                    && sy.is_finite()
+                {
                     x0 = x0.min(sx);
                     y0 = y0.min(sy);
                     x1 = x1.max(sx);
@@ -1563,8 +1615,15 @@ fn process_band(
             for x in 0..w {
                 let u = (window.x0.saturating_add(x) as f32 + 0.5) * inv_w;
                 let px = x * 3;
-                let (lr, lg, lb) =
-                    layers::apply_layers_pixel(row[px], row[px + 1], row[px + 2], &recipe.layers, u, v);
+                let (lr, lg, lb) = layers::apply_layers_pixel_with_transfer(
+                    row[px],
+                    row[px + 1],
+                    row[px + 2],
+                    &recipe.layers,
+                    u,
+                    v,
+                    &stage.transfer,
+                );
                 row[px] = lr;
                 row[px + 1] = lg;
                 row[px + 2] = lb;
@@ -1733,12 +1792,14 @@ pub fn render_f32_to_f32(
         return Vec::new();
     };
 
+    let retouched = retouch::apply_f32(input, w, h, ch, &recipe.retouch);
+    let input = &*retouched;
     let (wb_r, wb_g, wb_b) = white_balance::kelvin_to_rgb_multipliers(
         recipe.wb_temperature,
         recipe.wb_tint,
     );
     let exp_factor = safe_exp_factor(recipe.exposure, recipe.baseline_exposure);
-    let ops = PointOps::new(recipe);
+    let ops = PointOps::new_with_transfer(recipe, transfer);
     let kr = wb_r * exp_factor;
     let kg = wb_g * exp_factor;
     let kb = wb_b * exp_factor;
@@ -1773,13 +1834,14 @@ pub fn render_f32_to_f32(
                 for x in 0..w {
                     let u = (x as f32 + 0.5) * inv_w;
                     let px = x * 3;
-                    let (lr, lg, lb) = layers::apply_layers_pixel(
+                    let (lr, lg, lb) = layers::apply_layers_pixel_with_transfer(
                         row_f32[px],
                         row_f32[px + 1],
                         row_f32[px + 2],
                         &recipe.layers,
                         u,
                         v,
+                        &transfer,
                     );
                     row_f32[px] = lr.max(0.0);
                     row_f32[px + 1] = lg.max(0.0);
@@ -1809,22 +1871,23 @@ pub fn render_f32_to_f32(
     }
 
     if recipe.vignette.is_finite() && recipe.vignette.abs() >= 0.01 {
+        let crop = (recipe.crop_x, recipe.crop_y, recipe.crop_w, recipe.crop_h);
         f32_buf
             .par_chunks_mut(w * 3)
             .enumerate()
             .for_each(|(y_idx, row)| {
-                let y = y_idx as u32;
                 for x in 0..w {
                     let px = x * 3;
-                    let (r, g, b) = detail::apply_vignette(
+                    let (r, g, b) = detail::apply_vignette_cropped(
                         row[px],
                         row[px + 1],
                         row[px + 2],
-                        x as u32,
-                        y,
-                        width,
-                        height,
+                        x,
+                        y_idx,
+                        w,
+                        h,
                         recipe.vignette,
+                        crop,
                     );
                     row[px] = r.max(0.0);
                     row[px + 1] = g.max(0.0);
@@ -1899,19 +1962,20 @@ pub fn render_16_to_f32(
         out = detail::apply_geometry(&out, w, h, 3, &lens);
     }
     if recipe.vignette.is_finite() && recipe.vignette.abs() >= 0.01 {
+        let crop = (recipe.crop_x, recipe.crop_y, recipe.crop_w, recipe.crop_h);
         out.par_chunks_mut(w * 3).enumerate().for_each(|(y_idx, row)| {
-            let y = y_idx as u32;
             for x in 0..w {
                 let px = x * 3;
-                let (r, g, b) = detail::apply_vignette(
+                let (r, g, b) = detail::apply_vignette_cropped(
                     row[px],
                     row[px + 1],
                     row[px + 2],
-                    x as u32,
-                    y,
-                    width,
-                    height,
+                    x,
+                    y_idx,
+                    w,
+                    h,
                     recipe.vignette,
+                    crop,
                 );
                 row[px] = r.max(0.0);
                 row[px + 1] = g.max(0.0);
@@ -2166,8 +2230,12 @@ mod tests {
         let flat_f32 = vec![0.5f32; w * h * 3];
         let warped_f32 = detail::apply_geometry(&flat_f32, w, h, 3, &geom);
         for y in 0..h {
-            let (sx, sy) = geom.source((w - 1) as f32, y as f32);
-            if sx >= 0.0 && sx <= (w - 1) as f32 && sy >= 0.0 && sy <= (h - 1) as f32 {
+            if let Some((sx, sy)) = geom.source((w - 1) as f32, y as f32)
+                && sx >= 0.0
+                && sx <= (w - 1) as f32
+                && sy >= 0.0
+                && sy <= (h - 1) as f32
+            {
                 assert!(
                     (warped_f32[(y * w + (w - 1)) * 3] - 0.5).abs() < 1e-4,
                     "apply_geometry right edge at y={y} must not be black"
@@ -2177,8 +2245,12 @@ mod tests {
         let flat_pre = vec![(0.5 * PRE_DISTORTION_SCALE) as u16; w * h * 3];
         let remapped = remap_16_cpu(&flat_pre, w, h, &geom, &geom_recipe);
         for x in 0..w {
-            let (sx, sy) = geom.source(x as f32, (h - 1) as f32);
-            if sx >= 0.0 && sx <= (w - 1) as f32 && sy >= 0.0 && sy <= (h - 1) as f32 {
+            if let Some((sx, sy)) = geom.source(x as f32, (h - 1) as f32)
+                && sx >= 0.0
+                && sx <= (w - 1) as f32
+                && sy >= 0.0
+                && sy <= (h - 1) as f32
+            {
                 assert!(
                     remapped[((h - 1) * w + x) * 3] > 30000,
                     "remap_16_cpu bottom edge at x={x} must not be black"

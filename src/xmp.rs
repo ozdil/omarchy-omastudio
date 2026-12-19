@@ -239,7 +239,7 @@ fn sanitize_recipe_fields(r: &mut Recipe) {
     r.gain_luma = finite_or(r.gain_luma, 0.0).clamp(-1.0, 1.0);
     r.offset_luma = finite_or(r.offset_luma, 0.0).clamp(-1.0, 1.0);
 
-    r.contrast_pivot = finite_or(r.contrast_pivot, 0.435).clamp(0.0, 1.0);
+    r.contrast_pivot = finite_or(r.contrast_pivot, 0.435).clamp(0.05, 0.95);
     r.color_boost = finite_or(r.color_boost, 0.0).clamp(-100.0, 100.0);
     r.midtone_detail = finite_or(r.midtone_detail, 0.0).clamp(-100.0, 100.0);
 
@@ -468,9 +468,9 @@ impl ParsedXmp {
 
         let mut props: HashMap<String, String> = HashMap::new();
         let mut curves: HashMap<String, Vec<[f32; 2]>> = HashMap::new();
-        let mut stack: Vec<String> = Vec::new();
+        let mut depth: usize = 0;
         let mut text_buf = String::new();
-        let mut active_curve: Option<String> = None;
+        let mut active_curve: Option<(String, usize)> = None;
 
         let is_curve_elem = |name: &str| {
             matches!(
@@ -482,6 +482,10 @@ impl ParsedXmp {
         loop {
             match reader.read_event() {
                 Ok(Event::Start(e)) => {
+                    if depth >= 64 {
+                        break;
+                    }
+                    depth += 1;
                     let qname = e.name().as_ref().to_string();
                     for attr in e.attributes().with_checks(false).flatten() {
                         let k = attr.key.as_ref().to_string();
@@ -490,9 +494,8 @@ impl ParsedXmp {
                         }
                     }
                     if is_curve_elem(&qname) {
-                        active_curve = Some(qname.clone());
+                        active_curve = Some((qname, depth));
                     }
-                    stack.push(qname);
                     text_buf.clear();
                 }
                 Ok(Event::Empty(e)) => {
@@ -531,7 +534,7 @@ impl ParsedXmp {
                     let qname = e.name().as_ref().to_string();
                     let trimmed = text_buf.trim();
                     if qname == "rdf:li"
-                        && let Some(ref cname) = active_curve
+                        && let Some((ref cname, _)) = active_curve
                     {
                         if let Some((xs, ys)) = trimmed.split_once(',')
                             && let (Ok(x), Ok(y)) = (xs.trim().parse::<f32>(), ys.trim().parse::<f32>())
@@ -546,10 +549,10 @@ impl ParsedXmp {
                     } else if !trimmed.is_empty() && !matches!(qname.as_str(), "rdf:Description" | "rdf:RDF" | "rdf:Seq" | "x:xmpmeta") {
                         props.entry(qname.clone()).or_insert_with(|| trimmed.to_string());
                     }
-                    if active_curve.as_deref() == Some(qname.as_str()) {
+                    if active_curve.as_ref().is_some_and(|(name, d)| name == &qname || depth <= *d) {
                         active_curve = None;
                     }
-                    stack.pop();
+                    depth = depth.saturating_sub(1);
                     text_buf.clear();
                 }
                 Ok(Event::Eof) => break,
@@ -965,7 +968,7 @@ mod tests {
         assert_eq!(r.gain_luma, -1.0);
         assert_eq!(r.offset, [1.0, -1.0, 1.0]);
         assert_eq!(r.offset_luma, 1.0);
-        assert_eq!(r.contrast_pivot, 1.0);
+        assert_eq!(r.contrast_pivot, 0.95);
         assert_eq!(r.color_boost, -100.0);
         assert_eq!(r.midtone_detail, 100.0);
         assert_eq!(r.lut_intensity, 1.0);

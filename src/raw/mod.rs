@@ -168,10 +168,11 @@ impl ProcessedBuffer {
                 BufferStorage::OwnedU16(vec) => &vec[..(self.data_size / 2).min(vec.len())],
                 BufferStorage::OwnedU8(vec) => {
                     let ptr = vec.as_ptr();
+                    let byte_len = self.data_size.min(vec.len());
                     if (ptr as usize).is_multiple_of(std::mem::align_of::<u16>()) {
-                        // SAFETY: vec pointer is 2-byte aligned and contains data_size bytes
+                        // SAFETY: vec pointer is 2-byte aligned and byte_len <= vec.len()
                         unsafe {
-                            std::slice::from_raw_parts(ptr as *const u16, self.data_size / 2)
+                            std::slice::from_raw_parts(ptr as *const u16, byte_len / 2)
                         }
                     } else {
                         &[]
@@ -191,11 +192,12 @@ impl ProcessedBuffer {
                 .collect(),
             BufferStorage::OwnedU8(vec) => {
                 let ptr = vec.as_ptr();
+                let byte_len = self.data_size.min(vec.len());
                 if (ptr as usize).is_multiple_of(std::mem::align_of::<u16>()) {
                     self.as_slice_u16().to_vec()
                 } else {
-                    let mut u16_vec = Vec::with_capacity(self.data_size / 2);
-                    for chunk in vec[..self.data_size].as_chunks::<2>().0 {
+                    let mut u16_vec = Vec::with_capacity(byte_len / 2);
+                    for chunk in vec[..byte_len].as_chunks::<2>().0 {
                         u16_vec.push(u16::from_ne_bytes([chunk[0], chunk[1]]));
                     }
                     u16_vec
@@ -303,6 +305,8 @@ pub struct RawImage {
     lens: std::cell::OnceCell<Option<lens::RadialCorrection>>,
     /// LibRaw `flip` of the last image developed by the own pipeline.
     developed_flip: Cell<i32>,
+    /// Keeps the cloned descriptor alive when opened via `open_from_file`.
+    _owned_file: Option<std::fs::File>,
 }
 
 // SAFETY: RawImage handle/backend is managed exclusively by Rust wrapper
@@ -354,6 +358,7 @@ impl RawImage {
                 output_space: Cell::new(OutputColorSpace::Srgb),
                 lens: std::cell::OnceCell::new(),
                 developed_flip: Cell::new(0),
+                _owned_file: None,
             });
         }
 
@@ -372,6 +377,7 @@ impl RawImage {
                     output_space: Cell::new(OutputColorSpace::Srgb),
                     lens: std::cell::OnceCell::new(),
                     developed_flip: Cell::new(0),
+                    _owned_file: None,
                 });
             }
             return Err(format!("LibRaw failed to open {}: code {}", path_ref.display(), errcode));
@@ -383,6 +389,7 @@ impl RawImage {
             output_space: Cell::new(OutputColorSpace::Srgb),
             lens: std::cell::OnceCell::new(),
             developed_flip: Cell::new(0),
+            _owned_file: None,
         })
     }
 
@@ -391,8 +398,11 @@ impl RawImage {
     pub fn open_from_file(file: &std::fs::File) -> Result<Self, String> {
         use std::os::unix::io::AsRawFd;
 
-        let fd = file.as_raw_fd();
-        let meta = file
+        let owned = file
+            .try_clone()
+            .map_err(|e| format!("Failed to clone descriptor: {}", e))?;
+        let fd = owned.as_raw_fd();
+        let meta = owned
             .metadata()
             .map_err(|e| format!("Failed to inspect descriptor {}: {}", fd, e))?;
         if !meta.file_type().is_file() {
@@ -417,6 +427,7 @@ impl RawImage {
                         output_space: Cell::new(OutputColorSpace::Srgb),
                         lens: std::cell::OnceCell::new(),
                         developed_flip: Cell::new(0),
+                        _owned_file: Some(owned),
                     });
                 }
                 Err(raster_err) => {
@@ -434,6 +445,7 @@ impl RawImage {
             output_space: Cell::new(OutputColorSpace::Srgb),
             lens: std::cell::OnceCell::new(),
             developed_flip: Cell::new(0),
+            _owned_file: Some(owned),
         })
     }
 

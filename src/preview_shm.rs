@@ -4,7 +4,6 @@
 // binaries agree on the exact wire protocol, slot layout, and memory ordering without
 // linking the engine's heavy dependencies into the Qt frontend.
 
-use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::ptr::NonNull;
@@ -425,9 +424,9 @@ impl PreviewRingWriter {
     /// Creates all 8 anonymous `memfd` slots, seals them against shrinking, and maps them RW.
     pub fn create() -> io::Result<Self> {
         let mut slots = Vec::with_capacity(TOTAL_SLOTS);
-        for (idx, &cap) in SLOT_CAPACITIES.iter().enumerate() {
-            let name = CString::new(format!("omastudio-preview-{idx}")).expect("no interior NUL");
-            // SAFETY: `name` is a valid NUL-terminated C string; Linux `memfd_create` returns a new FD or -1.
+        for _ in 0..TOTAL_SLOTS {
+            let name = c"omastudio-preview-ring";
+            // SAFETY: `name` is a static NUL-terminated C string; Linux `memfd_create` returns a new FD or -1.
             let raw_fd = unsafe {
                 libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING)
             };
@@ -437,6 +436,7 @@ impl PreviewRingWriter {
             // SAFETY: `raw_fd >= 0` is a newly created file descriptor owned by this scope.
             let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
             // SAFETY: `fd` is a valid open `memfd`; `cap` fits in `off_t`.
+            let cap = SLOT_CAPACITIES[slots.len()];
             if unsafe { libc::ftruncate(fd.as_raw_fd(), cap as libc::off_t) } != 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -464,14 +464,22 @@ impl PreviewRingWriter {
         let fds: [RawFd; TOTAL_SLOTS] = std::array::from_fn(|i| self.slots[i].raw_fd());
         send_fds(sock_fd, &payload, &fds)?;
 
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms.max(0) as u64);
         let mut pfd = libc::pollfd {
             fd: sock_fd,
             events: libc::POLLIN,
             revents: 0,
         };
         loop {
+            let rem_ms = deadline
+                .saturating_duration_since(std::time::Instant::now())
+                .as_millis()
+                .min(i32::MAX as u128) as i32;
+            if rem_ms <= 0 {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "timed out waiting for preview ring ack"));
+            }
             // SAFETY: `pfd` points to one valid `pollfd` struct.
-            let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+            let rc = unsafe { libc::poll(&mut pfd, 1, rem_ms) };
             if rc < 0 {
                 let err = io::Error::last_os_error();
                 if err.kind() == io::ErrorKind::Interrupted {
@@ -482,19 +490,24 @@ impl PreviewRingWriter {
             if rc == 0 {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "timed out waiting for preview ring ack"));
             }
-            break;
+            let mut ack = [0u8; 4];
+            // SAFETY: `ack` is a valid 4-byte writable buffer; `sock_fd` is an open Unix socket.
+            let n = unsafe { libc::recv(sock_fd, ack.as_mut_ptr().cast(), ack.len(), libc::MSG_DONTWAIT) };
+            if n < 0 {
+                let err = io::Error::last_os_error();
+                if matches!(err.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock) {
+                    continue;
+                }
+                return Err(err);
+            }
+            if n != 4 || ack != RING_ACK_OK {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid preview ring ack from host app",
+                ));
+            }
+            return Ok(());
         }
-
-        let mut ack = [0u8; 4];
-        // SAFETY: `ack` is a valid 4-byte writable buffer; `sock_fd` is an open Unix socket.
-        let n = unsafe { libc::recv(sock_fd, ack.as_mut_ptr().cast(), ack.len(), 0) };
-        if n != 4 || ack != RING_ACK_OK {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid preview ring ack from host app",
-            ));
-        }
-        Ok(())
     }
 
     /// Packs tightly-packed `RGB888` (`width * height * 3`) straight into the next `RGBA8888`
@@ -540,13 +553,24 @@ impl PreviewRingWriter {
         slot.header().color_space.store(color_space as u32, Ordering::Relaxed);
 
         let dst_ptr = slot.payload_mut_ptr();
-        // SAFETY: `out_bytes <= slot.payload_capacity()`, `dst_ptr` is uniquely owned by the writer,
-        // and we write exactly `pixels * 4 == out_bytes` bytes while `seq` is odd.
-        let dst = unsafe { std::slice::from_raw_parts_mut(dst_ptr, out_bytes) };
+        // SAFETY: `out_bytes <= slot.payload_capacity()`, `dst_ptr` is page-aligned and uniquely owned by the writer;
+        // atomic relaxed word stores avoid LLVM non-atomic UB across MAP_SHARED while `seq` is odd.
         let (src_chunks, _) = rgb.as_chunks::<3>();
-        let (dst_chunks, _) = dst.as_chunks_mut::<4>();
-        for (src_px, dst_px) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
-            *dst_px = [src_px[0], src_px[1], src_px[2], 255];
+        let words_dst = unsafe {
+            std::slice::from_raw_parts(dst_ptr.cast::<AtomicU64>(), out_bytes / 8)
+        };
+        let (pairs, rem) = src_chunks.as_chunks::<2>();
+        for (dst_w, &[p0, p1]) in words_dst.iter().zip(pairs) {
+            let packed = u64::from_ne_bytes([p0[0], p0[1], p0[2], 255, p1[0], p1[1], p1[2], 255]);
+            dst_w.store(packed, Ordering::Relaxed);
+        }
+        if let Some(&last) = rem.first() {
+            let rem_base = (out_bytes / 8) * 8;
+            let bytes = [last[0], last[1], last[2], 255];
+            for (k, &b) in bytes.iter().enumerate() {
+                // SAFETY: `rem_base + k < out_bytes <= slot.payload_capacity()`.
+                unsafe { std::sync::atomic::AtomicU8::from_ptr(dst_ptr.add(rem_base + k)).store(b, Ordering::Relaxed) };
+            }
         }
 
         fence(Ordering::Release);
@@ -611,9 +635,18 @@ impl PreviewRingWriter {
         slot.header().color_space.store(color_space as u32, Ordering::Relaxed);
 
         let dst_ptr = slot.payload_mut_ptr();
-        // SAFETY: `out_bytes == data.len() <= slot.payload_capacity()` and regions do not overlap.
-        unsafe {
-            std::ptr::copy_nonoverlapping(data.as_ptr(), dst_ptr, out_bytes);
+        let (word_chunks, tail) = data.as_chunks::<8>();
+        // SAFETY: `dst_ptr` is page-aligned (`SLOT_HEADER_BYTES == 64`), and `out_bytes <= slot.payload_capacity()`.
+        let words_dst = unsafe {
+            std::slice::from_raw_parts(dst_ptr.cast::<AtomicU64>(), word_chunks.len())
+        };
+        for (dst_w, &src_w) in words_dst.iter().zip(word_chunks) {
+            dst_w.store(u64::from_ne_bytes(src_w), Ordering::Relaxed);
+        }
+        let tail_base = word_chunks.len() * 8;
+        for (k, &b) in tail.iter().enumerate() {
+            // SAFETY: `tail_base + k < out_bytes <= slot.payload_capacity()`.
+            unsafe { std::sync::atomic::AtomicU8::from_ptr(dst_ptr.add(tail_base + k)).store(b, Ordering::Relaxed) };
         }
 
         fence(Ordering::Release);
@@ -797,10 +830,20 @@ impl PreviewRingReader {
             }
 
             let mut pixels = vec![0u8; payload_len];
-            // SAFETY: `payload_len <= slot.payload_capacity()` and `pixels` is a distinct heap buffer;
-            // we re-check `seq1 == seq2` after an acquire fence to discard any concurrent overwrite.
-            unsafe {
-                std::ptr::copy_nonoverlapping(slot.payload_ptr(), pixels.as_mut_ptr(), payload_len);
+            // SAFETY: `payload_len <= slot.payload_capacity()`, `slot.payload_ptr()` is page-aligned;
+            // relaxed atomic word loads avoid LLVM non-atomic UB across MAP_SHARED while we verify `seq1 == seq2`.
+            let src_ptr = slot.payload_ptr();
+            let (word_chunks, tail) = pixels.as_chunks_mut::<8>();
+            let words_src = unsafe {
+                std::slice::from_raw_parts(src_ptr.cast::<AtomicU64>(), word_chunks.len())
+            };
+            for (dst_w, src_w) in word_chunks.iter_mut().zip(words_src) {
+                *dst_w = src_w.load(Ordering::Relaxed).to_ne_bytes();
+            }
+            let tail_base = word_chunks.len() * 8;
+            for (k, dst_b) in tail.iter_mut().enumerate() {
+                // SAFETY: `tail_base + k < payload_len <= slot.payload_capacity()`.
+                *dst_b = unsafe { std::sync::atomic::AtomicU8::from_ptr(src_ptr.add(tail_base + k).cast_mut()).load(Ordering::Relaxed) };
             }
             fence(Ordering::Acquire);
             let seq2 = hdr.seq.load(Ordering::Acquire);
@@ -1057,6 +1100,15 @@ fn decode_dmabuf_msg(buf: &[u8]) -> Option<DmaBufFrameDesc> {
     {
         return None;
     }
+    let bpp: u64 = if vk_format == VK_FORMAT_R16G16B16A16_SFLOAT { 8 } else { 4 };
+    let min_stride = u64::from(width).checked_mul(bpp)?;
+    if u64::from(stride) < min_stride {
+        return None;
+    }
+    let needed = u64::from(offset).checked_add(u64::from(stride).checked_mul(u64::from(height))?)?;
+    if needed > alloc_size {
+        return None;
+    }
     Some(DmaBufFrameDesc {
         generation,
         width,
@@ -1092,14 +1144,25 @@ pub fn send_dmabuf_frame_and_wait_ack(
         send_fds(sock_fd, &payload, &[dmabuf_fd])?;
     }
 
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms.max(0) as u64);
     let mut pfd = libc::pollfd {
         fd: sock_fd,
         events: libc::POLLIN,
         revents: 0,
     };
     loop {
+        let rem_ms = deadline
+            .saturating_duration_since(std::time::Instant::now())
+            .as_millis()
+            .min(i32::MAX as u128) as i32;
+        if rem_ms <= 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "timed out waiting for DMA-BUF frame ack",
+            ));
+        }
         // SAFETY: `pfd` points to one valid `pollfd` struct.
-        let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+        let rc = unsafe { libc::poll(&mut pfd, 1, rem_ms) };
         if rc < 0 {
             let err = io::Error::last_os_error();
             if err.kind() == io::ErrorKind::Interrupted {
@@ -1113,19 +1176,24 @@ pub fn send_dmabuf_frame_and_wait_ack(
                 "timed out waiting for DMA-BUF frame ack",
             ));
         }
-        break;
+        let mut ack = [0u8; 4];
+        // SAFETY: `ack` is a valid 4-byte writable buffer; `sock_fd` is an open Unix socket.
+        let n = unsafe { libc::recv(sock_fd, ack.as_mut_ptr().cast(), ack.len(), libc::MSG_DONTWAIT) };
+        if n < 0 {
+            let err = io::Error::last_os_error();
+            if matches!(err.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock) {
+                continue;
+            }
+            return Err(err);
+        }
+        if n != 4 || ack != RING_ACK_OK {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid DMA-BUF frame ack from host app",
+            ));
+        }
+        return Ok(());
     }
-
-    let mut ack = [0u8; 4];
-    // SAFETY: `ack` is a valid 4-byte writable buffer; `sock_fd` is an open Unix socket.
-    let n = unsafe { libc::recv(sock_fd, ack.as_mut_ptr().cast(), ack.len(), 0) };
-    if n != 4 || ack != RING_ACK_OK {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid DMA-BUF frame ack from host app",
-        ));
-    }
-    Ok(())
 }
 
 /// Receives the next DMA-BUF frame descriptor + `SCM_RIGHTS` FDs from `sock_fd`, invokes

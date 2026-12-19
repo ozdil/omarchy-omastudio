@@ -338,7 +338,7 @@ fn luma_filter(@builtin(global_invocation_id) id: vec3<u32>) {
     if ((p.flags & 2u) != 0u) {
         let laplacian = 4.0 * center - (n_up + n_dn + n_lt + n_rt);
         let noise_gate = clamp((abs(laplacian) - 0.012) / 0.03, 0.0, 1.0);
-        final_l = clamp(final_l + laplacian * p.f1 * noise_gate, 0.0, 6.0);
+        final_l = max(final_l + laplacian * p.f1 * noise_gate, 0.0);
     }
     pl[plane(4u) + i] = final_l;
 }
@@ -474,9 +474,17 @@ fn finish(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     if ((p.flags & 2u) != 0u) {
-        let cx = f32(frame_w) / 2.0;
-        let cy = f32(frame_h) / 2.0;
-        let max_dist = sqrt(cx * cx + cy * cy);
+        let crop_h_raw = bitcast<f32>(p.strip1.z);
+        let valid_crop = p.f7 > 0.0 && p.f7 <= 1.0 && crop_h_raw > 0.0 && crop_h_raw <= 1.0;
+        let cw = select(1.0, p.f7, valid_crop);
+        let ch = select(1.0, crop_h_raw, valid_crop);
+        let cx_norm = select(0.0, p.f5, valid_crop);
+        let cy_norm = select(0.0, p.f6, valid_crop);
+        let cx = (cx_norm + cw * 0.5) * f32(frame_w);
+        let cy = (cy_norm + ch * 0.5) * f32(frame_h);
+        let hx = (cw * 0.5) * f32(frame_w);
+        let hy = (ch * 0.5) * f32(frame_h);
+        let max_dist = sqrt(hx * hx + hy * hy);
         let dx = f32(x) - cx;
         let dy = f32(y) - cy;
         let dist = sqrt(dx * dx + dy * dy) / max_dist;
@@ -524,9 +532,9 @@ fn l_cbrt(v: f32) -> f32 {
 }
 
 fn l_oklab(c: vec3<f32>) -> vec3<f32> {
-    let r = pow(max(c.x, 0.0), 2.2);
-    let g = pow(max(c.y, 0.0), 2.2);
-    let b = pow(max(c.z, 0.0), 2.2);
+    let r = l_decode(c.x);
+    let g = l_decode(c.y);
+    let b = l_decode(c.z);
     let l = l_cbrt(0.41222146 * r + 0.53633255 * g + 0.051445995 * b);
     let m = l_cbrt(0.2119035 * r + 0.6806995 * g + 0.10739696 * b);
     let s = l_cbrt(0.08830246 * r + 0.28171885 * g + 0.6299787 * b);
