@@ -351,7 +351,7 @@ omastudio --cli help                                # 所有命令
 
 **控制通訊端。** `omastudio ipc <方法> [参数]` 與開啟的視窗通訊，例如 `openPhoto`、`openFolder`、`applyRecipe`、`applyPreset`、`setExposure`、`setWarmth`、`setMode essentials|pro`、`setRightTab`、`showSection`、`setView peaking|compare|softProof|split on|off`、`setZoom`、`showExport`、`showCloud`、`getStatus` 和 `screenshot <文件.png>`。通訊端只響應同一使用者。
 
-**MCP。** `omastudio mcp` 是一個 Model Context Protocol 伺服器，AI 代理可以藉此檢查、渲染、篩選和匯出照片，讀取 Fujifilm 配方，並控制開啟的視窗。對於 Claude Code：`claude mcp add omastudio -- omastudio mcp`。`omastudio skill` 會把代理技能安裝到 `~/.claude/skills`。
+**MCP。** `omastudio mcp` 是一個 Model Context Protocol 伺服器，AI 代理可以藉此檢查、渲染、篩選和匯出照片，讀取 Fujifilm 配方，並控制開啟的視窗。對於 Claude Code：`claude mcp add omastudio -- omastudio mcp`。`omastudio skill` 會把代理技能安裝到 `~/.agents/skills`。
 
 ## 17. 檔案與資料夾
 

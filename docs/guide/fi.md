@@ -351,7 +351,7 @@ omastudio --cli help                                # kaikki komennot
 
 **Ohjaussoketti.** `omastudio ipc <metodi> [argumentit]` keskustelee avoimen ikkunan kanssa, esimerkiksi `openPhoto`, `openFolder`, `applyRecipe`, `applyPreset`, `setExposure`, `setWarmth`, `setMode essentials|pro`, `setRightTab`, `showSection`, `setView peaking|compare|softProof|split on|off`, `setZoom`, `showExport`, `showCloud`, `getStatus` ja `screenshot <tiedosto.png>`. Soketti vastaa vain samalle käyttäjälle.
 
-**MCP.** `omastudio mcp` on Model Context Protocol -palvelin, joten tekoälyagentit voivat tutkia, renderöidä, karsia ja viedä kuvia, lukea Fujifilm-reseptejä ja ohjata avointa ikkunaa. Claude Codelle: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` asentaa agenttitaidon kansioon `~/.claude/skills`.
+**MCP.** `omastudio mcp` on Model Context Protocol -palvelin, joten tekoälyagentit voivat tutkia, renderöidä, karsia ja viedä kuvia, lukea Fujifilm-reseptejä ja ohjata avointa ikkunaa. Claude Codelle: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` asentaa agenttitaidon kansioon `~/.agents/skills`.
 
 ## 17. Tiedostot ja kansiot
 

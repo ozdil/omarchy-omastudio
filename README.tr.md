@@ -41,7 +41,7 @@
 | **Orta Format ve Fujifilm Yerel Desteği** | **Fujifilm GFX & X** (çekildiği film simülasyonu, Color Chrome, ton, gren ve D-Range reçetesiyle açılır; `.FP1/.FP2/.FP3` X RAW Studio kitaplığı, USB C1–C7, GFX Pixel Shift), **Hasselblad** 3FR/FFF, **Phase One** IIQ, **Leaf** MOS, **Mamiya** MEF, **Pentax 645** PEF, düz alan (LCC) ve 4 çekim multi-shot. |
 | **`x86_64` ve `ARM64` Linux İçin Hazır** | Hem `x86_64` hem `aarch64` için yerel CI ve kaynak-kanıtlı sürümler — NVIDIA RTX 20–50, AMD RDNA/Strix Halo, Intel Arc, **NVIDIA N1/N1X & GB10**, **Qualcomm Snapdragon X1/X2**, **Apple Silicon** ve Raspberry Pi; dinamik `libvulkan.so.1` ön-denetimi ve otomatik 8 GiB VRAM ayarı (`96 MiB`). |
 | **Gizli Yerel Yapay Zekâ ve MCP** | Yerel ONNX Runtime konu & gökyüzü maskeleri (CUDA, TensorRT, TensorRT-RTX, ROCm, OpenVINO, QNN, WebGPU, CPU), birinci sınıf **Omarchy Yerel Modelleri** (`omarchy-local`) + **Tailscale** paylaşımı, çoklu hesap CLI ajanları, JSON CLI, Unix IPC soketi ve stdio **MCP** sunucusu (`omastudio mcp`). |
-| **Birinci Sınıf Omarchy v4.6 Uyumu** | Omarchy tema belirteçlerini, yazı tipi ölçeğini, Hyprland köşelerini, `Setup > Region > Formats` biçimlerini ve **50 arayüz dilini** (4 RTL dahil) canlı izler. Sembolik bağlantısız 50 dilli çubuk eklentisi, Folio/Omaview entegrasyonu ve temalı **Papercraft** SVG ikon şablonu ile gelir. |
+| **Birinci Sınıf Omarchy v4.6 Uyumu** | Omarchy tema belirteçlerini, yazı tipi ölçeğini, Hyprland köşelerini, `Setup > Region > Formats` biçimlerini ve **50 arayüz dilini** (4 RTL dahil) canlı izler. Sembolik bağlantısız 50 dilli çubuk eklentisi, Folio/Omaview entegrasyonu ve temalı **Papercraft ve Arcade** SVG ikon şablonları ile gelir. |
 
 ---
 
@@ -70,7 +70,7 @@
 
 > **Gereksinimler:** Wayland ve Hyprland ile Omarchy (Arch Linux), `libraw >= 0.22` (CVE-2026-135177 için `0.22.4+` önerilir), `lcms2`, `sqlite`, `qt6-{base,declarative,wayland,svg} >= 6.12` ve `xdg-desktop-portal`.
 
-### 1. Arch / PKGBUILD (önerilen)
+### 1. Arch / PKGBUILD, `[omastudio]` Pacman Deposu veya AUR (önerilen)
 
 Bu deponun yerel kopyasından:
 
@@ -78,7 +78,9 @@ Bu deponun yerel kopyasından:
 makepkg -si
 ```
 
-Uygulamayı, Rust motorunu, ICC profillerini, masaüstü girdisini, 50 dilli Omarchy çubuk eklentisini, Papercraft SVG ikon şablonunu, ortak ajan becerisini, MIT lisansını ve Fujifilm USB PTP udev kuralını (`70-omastudio-cameras.rules`) kurar.
+Dilerseniz AUR üzerinden `omastudio-bin` paketini kurabilir (`yay -S omastudio-bin`) veya hazır `[omastudio]` GitHub `pacman` deposunu (`pacman-repo-x86_64` / `pacman-repo-aarch64` sürüm notları) etkinleştirerek `omarchy update` ile otomatik güncelleme alabilirsiniz.
+
+Uygulamayı, Rust motorunu, ICC profillerini, masaüstü girdisini, 50 dilli Omarchy çubuk eklentisini, Papercraft ve Arcade SVG ikon şablonlarını, ortak ajan becerisini, MIT lisansını ve Fujifilm USB PTP udev kuralını (`70-omastudio-cameras.rules`) kurar.
 
 ### 2. Hazır Sürüm Arşivi (`x86_64` & `aarch64`)
 
@@ -87,6 +89,7 @@ Uygulamayı, Rust motorunu, ICC profillerini, masaüstü girdisini, 50 dilli Oma
 ```bash
 ARCH=$(uname -m)   # x86_64 veya aarch64
 VER=3.4.5
+grep -Fq "  omastudio-${VER}-${ARCH}-linux.tar.gz" checksums.txt
 sha256sum --ignore-missing -c checksums.txt
 tar -xzf "omastudio-${VER}-${ARCH}-linux.tar.gz"
 install -Dm755 "omastudio-${VER}-${ARCH}-linux/bin/"* -t ~/.local/bin/
@@ -96,7 +99,7 @@ cp -r "omastudio-${VER}-${ARCH}-linux/share/omastudio/"* ~/.local/share/omastudi
 
 ### 3. Kaynaktan Derleme
 
-Derleme için Rust `1.100.0+` (`rust-toolchain.toml` ile sabitlenmiş), `clang`, `mold`, `pkgconf`, `sqlite`, `libraw>=0.22`, `lcms2` ve `qt6-tools` gerekir:
+Derleme için Rust `1.100.0+` (`rust-toolchain.toml` ile sabitlenmiş), `clang`, `mold`, `pkgconf`, `vulkan-headers`, `sqlite`, `libraw>=0.22`, `lcms2`, `qt6-shadertools` ve `qt6-tools` gerekir:
 
 ```bash
 cargo build --release --locked --workspace
@@ -212,7 +215,7 @@ flowchart LR
 | **Bulut** | Google Drive, OneDrive, Dropbox, Box, pCloud, Yandex Disk (`rclone`) ve GitHub (`gh`); gizli bilgiler sistem anahtarlığında kalır. |
 | **Yapay zekâ** | Omarchy Yerel Modelleri (`omarchy-local` + Tailscale), çoklu hesap Claude/Codex/Grok, Ollama, LM Studio veya bulut sağlayıcılarla düzenleme asistanı; yerel ONNX Runtime maskeleri. |
 | **Otomasyon** | JSON CLI, yetkilendirilmiş Unix IPC kontrol soketi ve stdio MCP sunucusu (`omastudio mcp`). |
-| **Omarchy** | Canlı tema, yazı tipi, Hyprland köşeleri, `Setup > Region > Formats`, 50 arayüz dili (4 RTL), sembolik bağlantısız çubuk eklentisi, Folio/Omaview uyumu ve Papercraft SVG ikon şablonu. |
+| **Omarchy** | Canlı tema, yazı tipi, Hyprland köşeleri, `Setup > Region > Formats`, 50 arayüz dili (4 RTL), sembolik bağlantısız çubuk eklentisi, Folio/Omaview uyumu ve Papercraft & Arcade SVG ikon şablonları. |
 
 </details>
 
@@ -264,7 +267,7 @@ omastudio --cli help                               # tüm komutlar
 
 | Yol | İçerik |
 | :--- | :--- |
-| `<fotoğraf>.omastudio` | Tahribatsız fotoğraf düzenleme yan dosyası (`0600`) |
+| `<fotoğraf>.omastudio` | Tahribatsız fotoğraf düzenleme yan dosyası (umask uyumlu `0644`) |
 | `~/.local/share/omastudio/catalog.db` | SQLite WAL kataloğu (puanlar, bayraklar, etiketler, üstveri) |
 | `~/.local/share/omastudio/fuji-recipes/` | Kaydedilmiş Fujifilm reçeteleri |
 | `~/.local/share/omastudio/icc/` | Özel ICC profilleri |
@@ -290,7 +293,7 @@ Kapsamlı kullanım kılavuzu ve teknolojiler belgeleri [`docs/`](docs/README.md
 
 ## Güvenlik, Katkı ve Destek
 
-* **Güvenlik:** Salt-okunur RAW açılışı, atomik `0600` yan dosya/katalog, `O_NOFOLLOW` + `O_NONBLOCK` sembolik bağlantı/FIFO koruması, bağımsız `cargo-fuzz` hedefleri, zaman aşımı sınırlı süreç grupları, anahtarlıkta saklanan gizli bilgiler ve OpenSSF Scorecard + CodeQL CI taraması. Ayrıntılar: [SECURITY.md](SECURITY.md).
+* **Güvenlik:** Salt-okunur RAW açılışı, atomik `0644` yan dosyalar (`0600` katalog, ayarlar ve gizli bilgiler), `O_NOFOLLOW` + `O_NONBLOCK` sembolik bağlantı/FIFO koruması, bağımsız `cargo-fuzz` hedefleri, zaman aşımı sınırlı süreç grupları, anahtarlıkta saklanan gizli bilgiler ve OpenSSF Scorecard + CodeQL CI taraması. Ayrıntılar: [SECURITY.md](SECURITY.md).
 * **Katkı:** [CONTRIBUTING.md](CONTRIBUTING.md) dosyasına bakın. Her PR'da `x86_64` ve yerel `aarch64` derlemeleri, Mesa Lavapipe Vulkan parity testleri, `clippy -D warnings`, Qt 6.12 `qmllint`, `shellcheck`, `cargo audit` ve 50 dil doğrulaması çalışır.
 * **Destek:** OmaStudio bağımsız açık kaynak yazılımdır — geliştirmeyi [GitHub Sponsors](https://github.com/sponsors/ozdil) veya [Buy Me a Coffee](https://buymeacoffee.com/ozdil) üzerinden destekleyebilirsiniz.
 

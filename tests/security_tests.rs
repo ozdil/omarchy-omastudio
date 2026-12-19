@@ -301,7 +301,7 @@ fn test_ai_social_media_optimization() {
 
 #[test]
 fn test_secure_dir_hierarchy_rejects_symlinks() {
-    let base_dir = PathBuf::from("/tmp/omaraw_test_hierarchy");
+    let base_dir = unique_temp_dir("hierarchy");
     let _ = fs::remove_dir_all(&base_dir);
     fs::create_dir_all(&base_dir).expect("Create base dir");
 
@@ -347,7 +347,7 @@ fn test_preview_dir_ownership_and_atomic_write() {
 fn test_watermark_rejects_symlink_logo() {
     use omastudio_engine::export::watermark::{apply_watermark, WatermarkOptions};
 
-    let temp_dir = PathBuf::from("/tmp/omaraw_test_watermark_sec");
+    let temp_dir = unique_temp_dir("watermark_sec");
     let _ = fs::remove_dir_all(&temp_dir);
     ensure_secure_dir(&temp_dir).expect("Ensure temp dir");
 
@@ -376,7 +376,7 @@ fn test_watermark_rejects_symlink_logo() {
 
 #[test]
 fn test_export_atomic_file_write_mode_and_symlink_refusal() {
-    let temp_dir = PathBuf::from("/tmp/omaraw_test_export_atomic");
+    let temp_dir = unique_temp_dir("export_atomic");
     let _ = fs::remove_dir_all(&temp_dir);
     ensure_secure_dir(&temp_dir).expect("Create export dir");
 
@@ -453,7 +453,7 @@ fn test_escape_curl_config_value_and_api_key_validation() {
 
 #[test]
 fn test_sidecar_supports_multi_megabyte_recipes() {
-    let dir = PathBuf::from(format!("/tmp/omaraw_test_large_sidecar_{}", std::process::id()));
+    let dir = unique_temp_dir("large_sidecar");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let raw = dir.join("DSCF0001.RAF");
@@ -481,7 +481,7 @@ fn test_sidecar_supports_multi_megabyte_recipes() {
 
 #[test]
 fn test_atomic_write_user_uses_umask_respecting_0644_while_secure_uses_0600() {
-    let dir = PathBuf::from(format!("/tmp/omaraw_test_user_mode_{}", std::process::id()));
+    let dir = unique_temp_dir("user_mode");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
@@ -503,7 +503,7 @@ fn test_atomic_write_user_uses_umask_respecting_0644_while_secure_uses_0600() {
 
 #[test]
 fn test_stream_to_file_drains_large_stderr_and_enforces_stdout_cap() {
-    let dir = PathBuf::from(format!("/tmp/omaraw_test_stream_poll_{}", std::process::id()));
+    let dir = unique_temp_dir("stream_poll");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 

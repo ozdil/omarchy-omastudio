@@ -66,7 +66,7 @@ The QML files are compiled into the binary as Qt resources, so an installed vers
 | **LibRaw** (0.22) | Reads the RAW container and unpacks the sensor data, metadata and embedded previews | The widest camera support available as a library, including Fujifilm GFX, Hasselblad, Phase One and Leaf | LGPL-2.1 or CDDL-1.0 (linked dynamically) |
 | **Own development pipeline** | Black level, white balance, X-Trans and Bayer demosaicing, camera colour matrix, lens corrections, all on linear light | Control over colour from the sensor onward and a 16-bit path to export; the demosaic chooses between four directional candidates per pixel | MIT (OmaStudio) |
 | **rayon** (1.12) | Parallel processing on all CPU cores | Data parallelism without hand-written thread pools | MIT / Apache-2.0 |
-| **wgpu** (30.0.2) | Full GPU compute pipeline (demosaic, point ops with hardware 3D LUT textures, halo-aware row-striped local filters up to 150 MP) with persistent `PipelineCache`, GPU-resident preview sources, and APU auto-benchmarking on Vulkan (NVIDIA, AMD RADV, Intel ANV, Apple Honeykrisp, Qualcomm Turnip) or OpenGL ES | One code path for every GPU vendor, written in WGSL; matches the CPU path to within one level in 65535 and recovers transparently from driver resets | MIT / Apache-2.0 |
+| **wgpu** (31.0.1) | Full GPU compute pipeline (demosaic, point ops with hardware 3D LUT textures, halo-aware row-striped local filters up to 150 MP) with persistent `PipelineCache`, GPU-resident preview sources, and APU auto-benchmarking on Vulkan (NVIDIA, AMD RADV, Intel ANV, Apple Honeykrisp, Qualcomm Turnip) or OpenGL ES | One code path for every GPU vendor, written in WGSL; matches the CPU path to within one level in 65535 and recovers transparently from driver resets | MIT / Apache-2.0 |
 | **Little CMS 2** (via the `lcms2` crate) | ICC profiles, conversion to the export colour space, rendering intents, soft proofing and the gamut warning | The reference open-source colour management engine | MIT |
 | **SQLite** (WAL mode, system `libsqlite3`) | Persistent indexed catalog (`$XDG_DATA_HOME/omastudio/catalog.db`) with one-time migration from legacy `catalog.json` | Concurrent multi-process safety and sub-millisecond rating/flag/film-simulation queries across large libraries | Public Domain |
 | **quick-xml** (0.42) | Parsing XMP sidecars, Fujifilm `.FP1` profiles and Lensfun XML databases | Zero-unsafe streaming XML parser handling comments, CDATA and character entities cleanly | MIT |
@@ -119,7 +119,7 @@ The assistant's answer is constrained to a JSON schema and clamped to each contr
 
 | Technology | Role in OmaStudio | Licence |
 | :--- | :--- | :--- |
-| **Qt Linguist** (`.ts` files, `lrelease`) | 30 interface languages, compiled into the binary; right-to-left layout for Arabic, Hebrew and Persian | LGPL-3.0 / GPL-3.0 (build tool) |
+| **Qt Linguist** (`.ts` files, `lrelease`) | 50 interface languages, compiled into the binary; right-to-left layout for Arabic, Hebrew, Persian, and Urdu | LGPL-3.0 / GPL-3.0 (build tool) |
 | **tools/i18n/check.py** | Fails the build in CI when a translation is missing, left in English, in the wrong script or has mismatched placeholders | MIT (OmaStudio) |
 
 ## Build, test and release
@@ -136,7 +136,7 @@ The assistant's answer is constrained to a JSON schema and clamped to each contr
 ## Security
 
 - Every external program runs with a cleared environment, its own process group, a time limit and an output limit.
-- Every file the engine reads has a size limit; catalog, settings and sidecars are written atomically with mode `0600`, and symbolic links are rejected where the engine owns the folder.
+- Every file the engine reads has a size limit; catalog, settings and secrets are written atomically with mode `0600`, sidecars use umask-respecting mode `0644`, and symbolic links are rejected where the engine owns the folder.
 - The control socket lives in `$XDG_RUNTIME_DIR/omastudio/` and only answers processes of the same user (`SO_PEERCRED`).
 - API keys and cloud tokens stay in the keyring and never appear on a command line.
 - The interface shows all dynamic text as plain text.

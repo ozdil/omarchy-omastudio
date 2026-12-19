@@ -351,7 +351,7 @@ omastudio --cli help                                # すべてのコマンド
 
 **制御ソケット。** `omastudio ipc <メソッド> [引数]` で開いているウィンドウとやり取りします。たとえば `openPhoto`、`openFolder`、`applyRecipe`、`applyPreset`、`setExposure`、`setWarmth`、`setMode essentials|pro`、`setRightTab`、`showSection`、`setView peaking|compare|softProof|split on|off`、`setZoom`、`showExport`、`showCloud`、`getStatus`、`screenshot <ファイル.png>` です。ソケットは同じユーザーにのみ応答します。
 
-**MCP。** `omastudio mcp` は Model Context Protocol サーバーで、AI エージェントが写真の調査、レンダリング、選別、書き出し、Fujifilm レシピの読み取り、開いているウィンドウの操作を行えます。Claude Code の場合: `claude mcp add omastudio -- omastudio mcp`。`omastudio skill` はエージェント用スキルを `~/.claude/skills` にインストールします。
+**MCP。** `omastudio mcp` は Model Context Protocol サーバーで、AI エージェントが写真の調査、レンダリング、選別、書き出し、Fujifilm レシピの読み取り、開いているウィンドウの操作を行えます。Claude Code の場合: `claude mcp add omastudio -- omastudio mcp`。`omastudio skill` はエージェント用スキルを `~/.agents/skills` にインストールします。
 
 ## 17. ファイルとフォルダー
 

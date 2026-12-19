@@ -22,14 +22,64 @@ REPO_URL = "https://github.com/ozdil/omarchy-omastudio"
 
 
 def parse_bash_array(pkgbuild_text: str, name: str) -> list[str]:
-    """Extract single-quoted entries from a top-level PKGBUILD array."""
-    m = re.search(rf"^{re.escape(name)}=\((.*?)\n?\)", pkgbuild_text, re.MULTILINE | re.DOTALL)
+    """Extract quoted entries from a top-level PKGBUILD array without truncating on inner ')'."""
+    m = re.search(rf"^{re.escape(name)}=\(", pkgbuild_text, re.MULTILINE)
     if not m:
         raise ValueError(f"Root PKGBUILD missing `{name}=(...)` array")
-    body = m.group(1)
-    entries = re.findall(r"'([^']+)'", body)
+    entries: list[str] = []
+    i = m.end()
+    n = len(pkgbuild_text)
+    in_single = False
+    in_double = False
+    cur: list[str] = []
+    in_token = False
+    while i < n:
+        ch = pkgbuild_text[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            else:
+                cur.append(ch)
+        elif in_double:
+            if ch == "\\" and i + 1 < n:
+                i += 1
+                cur.append(pkgbuild_text[i])
+            elif ch == '"':
+                in_double = False
+            else:
+                cur.append(ch)
+        else:
+            if ch == "#":
+                while i < n and pkgbuild_text[i] != "\n":
+                    i += 1
+                continue
+            if ch == ")":
+                if in_token:
+                    entries.append("".join(cur))
+                break
+            if ch == "'":
+                in_single = True
+                in_token = True
+            elif ch == '"':
+                in_double = True
+                in_token = True
+            elif ch.isspace():
+                if in_token:
+                    entries.append("".join(cur))
+                    cur = []
+                    in_token = False
+            elif ch == "\\" and i + 1 < n:
+                i += 1
+                cur.append(pkgbuild_text[i])
+                in_token = True
+            else:
+                cur.append(ch)
+                in_token = True
+        i += 1
+    else:
+        raise ValueError(f"Root PKGBUILD `{name}` array is missing closing ')'")
     if not entries:
-        raise ValueError(f"Root PKGBUILD `{name}` array had no single-quoted entries")
+        raise ValueError(f"Root PKGBUILD `{name}` array had no entries")
     return entries
 
 

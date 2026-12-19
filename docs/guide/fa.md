@@ -351,7 +351,7 @@ omastudio --cli help                                # every command
 
 **سوکت کنترل.** `omastudio ipc <method> [arguments]` با پنجرهٔ باز گفت‌وگو می‌کند، برای نمونه `openPhoto`، `openFolder`، `applyRecipe`، `applyPreset`، `setExposure`، `setWarmth`، `setMode essentials|pro`، `setRightTab`، `showSection`، `setView peaking|compare|softProof|split on|off`، `setZoom`، `showExport`، `showCloud`، `getStatus` و `screenshot <file.png>`. سوکت فقط به همان کاربر پاسخ می‌دهد.
 
-**MCP.** `omastudio mcp` یک سرور Model Context Protocol است تا عامل‌های هوش مصنوعی بتوانند عکس‌ها را بررسی، رندر، گزینش و خروجی کنند، دستورهای Fujifilm را بخوانند و پنجرهٔ باز را کنترل کنند. برای Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` مهارت عامل را در `~/.claude/skills` نصب می‌کند.
+**MCP.** `omastudio mcp` یک سرور Model Context Protocol است تا عامل‌های هوش مصنوعی بتوانند عکس‌ها را بررسی، رندر، گزینش و خروجی کنند، دستورهای Fujifilm را بخوانند و پنجرهٔ باز را کنترل کنند. برای Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` مهارت عامل را در `~/.agents/skills` نصب می‌کند.
 
 ## 17. فایل‌ها و پوشه‌ها
 

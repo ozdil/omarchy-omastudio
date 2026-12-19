@@ -351,7 +351,7 @@ omastudio --cli help                                # every command
 
 **ซ็อกเก็ตควบคุม** `omastudio ipc <method> [arguments]` สื่อสารกับหน้าต่างที่เปิดอยู่ เช่น `openPhoto`, `openFolder`, `applyRecipe`, `applyPreset`, `setExposure`, `setWarmth`, `setMode essentials|pro`, `setRightTab`, `showSection`, `setView peaking|compare|softProof|split on|off`, `setZoom`, `showExport`, `showCloud`, `getStatus` และ `screenshot <file.png>` ซ็อกเก็ตตอบเฉพาะผู้ใช้คนเดียวกันเท่านั้น
 
-**MCP** `omastudio mcp` เป็นเซิร์ฟเวอร์ Model Context Protocol เพื่อให้เอเจนต์ AI ตรวจดู เรนเดอร์ คัดเลือก และส่งออกภาพ อ่านสูตร Fujifilm และควบคุมหน้าต่างที่เปิดอยู่ได้ สำหรับ Claude Code: `claude mcp add omastudio -- omastudio mcp` คำสั่ง `omastudio skill` ติดตั้งสกิลของเอเจนต์ลงใน `~/.claude/skills`
+**MCP** `omastudio mcp` เป็นเซิร์ฟเวอร์ Model Context Protocol เพื่อให้เอเจนต์ AI ตรวจดู เรนเดอร์ คัดเลือก และส่งออกภาพ อ่านสูตร Fujifilm และควบคุมหน้าต่างที่เปิดอยู่ได้ สำหรับ Claude Code: `claude mcp add omastudio -- omastudio mcp` คำสั่ง `omastudio skill` ติดตั้งสกิลของเอเจนต์ลงใน `~/.agents/skills`
 
 ## 17. ไฟล์และโฟลเดอร์
 

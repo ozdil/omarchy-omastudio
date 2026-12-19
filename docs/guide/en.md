@@ -79,7 +79,7 @@ The colours, the font and the corner rounding follow the active Omarchy theme, l
 | :---: | :---: | :---: | :---: |
 | ![](../images/main-essentials.webp) | ![](../images/theme-catppuccin-latte.webp) | ![](../images/theme-gruvbox.webp) | ![](../images/theme-rose-pine.webp) |
 
-The interface is available in 30 languages. It follows the system language; the language menu in the top bar picks another one and applies it at once.
+The interface is available in 50 languages. It follows the system language; the language menu in the top bar picks another one and applies it at once.
 
 ## 3. Opening photos and the library
 
@@ -353,7 +353,7 @@ omastudio --cli help                                # every command
 
 **Control socket.** `omastudio ipc <method> [arguments]` talks to the open window, for example `openPhoto`, `openFolder`, `applyRecipe`, `applyPreset`, `setExposure`, `setWarmth`, `setMode essentials|pro`, `setRightTab`, `showSection`, `setView peaking|compare|softProof|split on|off`, `setZoom`, `showExport`, `showCloud`, `getStatus` and `screenshot <file.png>`. The socket only answers the same user.
 
-**MCP.** `omastudio mcp` is a Model Context Protocol server, so AI agents can inspect, render, cull and export photos, read Fujifilm recipes and control the open window. For Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` installs the agent skill into `~/.claude/skills`.
+**MCP.** `omastudio mcp` is a Model Context Protocol server, so AI agents can inspect, render, cull and export photos, read Fujifilm recipes and control the open window. For Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` installs the agent skill into `~/.agents/skills`.
 
 ## 17. Files and folders
 

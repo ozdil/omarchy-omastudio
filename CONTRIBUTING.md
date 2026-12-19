@@ -4,7 +4,7 @@ Thank you for helping. OmaStudio targets Omarchy (Arch Linux, Wayland, Hyprland)
 
 ## Building and testing
 
-You need the packages CI installs (see `.github/workflows/ci.yml`): `base-devel clang lcms2 libraw mold pkgconf sqlite qt6-base qt6-declarative qt6-tools python rustup` (plus `vulkan-icd-loader vulkan-swrast` for Mesa lavapipe GPU parity tests). The workspace configures `clang` + `mold` in `.cargo/config.toml` and pins the Rust toolchain (`1.100.0`) in `rust-toolchain.toml`; `rustup` installs it on first use.
+You need the packages CI installs (see `.github/workflows/ci.yml`): `base-devel clang lcms2 libraw mold pkgconf sqlite qt6-base qt6-declarative qt6-shadertools qt6-tools vulkan-headers python rustup` (plus `vulkan-icd-loader vulkan-swrast` for Mesa lavapipe GPU parity tests). The workspace configures `clang` + `mold` in `.cargo/config.toml` and pins the Rust toolchain (`1.100.0`) in `rust-toolchain.toml`; `rustup` installs it on first use.
 
 ```bash
 cargo build --locked --workspace --all-targets
@@ -50,7 +50,7 @@ OmaStudio follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html):
 | MINOR (`3.2.0`) | New features or behaviour that keep working with what came before |
 | PATCH (`3.1.1`) | Bug fixes only |
 
-The version is stated in `Cargo.toml`, `app/Cargo.toml` (with `Cargo.lock`), `PKGBUILD` and `omarchy-plugin/manifest.json`. The binaries and the About dialog read it from Cargo at build time. `tools/release/check-version.py` checks that all of them agree.
+The version is stated in `Cargo.toml`, `app/Cargo.toml` (with `Cargo.lock`), `PKGBUILD`, `packaging/aur/omastudio-bin/PKGBUILD` (with `.SRCINFO`), `omarchy-plugin/manifest.json`, `docs/guide/en.md`, `README.md`, `README.tr.md`, `site/index.html`, and `site/app.js`. The binaries and the About dialog read it from Cargo at build time. `tools/release/check-version.py` checks that all of them agree.
 
 To release version X.Y.Z:
 

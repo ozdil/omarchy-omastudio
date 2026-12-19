@@ -27,8 +27,8 @@
   --ink-dark: #eef2f6;
   --ink-muted-light: #4a5766;
   --ink-muted-dark: #94a3b5;
-  --ink-subtle-light: #697586;
-  --ink-subtle-dark: #6f7f93;
+  --ink-subtle-light: #5c6877;
+  --ink-subtle-dark: #7c8da3;
 
   --border-light: rgba(16, 25, 35, 0.11);
   --border-dark: rgba(238, 242, 246, 0.10);
@@ -854,10 +854,22 @@ pre {
 }
 
 .app-stage-viewport {
+  appearance: none;
+  display: block;
+  inline-size: 100%;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
   position: relative;
   aspect-ratio: 1440 / 920;
   background: #0e131b;
   cursor: zoom-in;
+}
+
+.app-stage-viewport:focus-visible {
+  outline-offset: -2px;
 }
 
 .app-stage-viewport img {
@@ -1093,7 +1105,12 @@ pre {
 
 .gallery-card:hover {
   border-color: var(--border-strong);
-  transform: translateY(-2px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .gallery-card:hover {
+    transform: translateY(-2px);
+  }
 }
 
 .gallery-card img {

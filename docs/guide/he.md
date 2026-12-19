@@ -351,7 +351,7 @@ omastudio --cli help                                # every command
 
 **שקע הבקרה.** ‏`omastudio ipc <method> [arguments]` מדבר עם החלון הפתוח, למשל `openPhoto`, `openFolder`, `applyRecipe`, `applyPreset`, `setExposure`, `setWarmth`, `setMode essentials|pro`, `setRightTab`, `showSection`, `setView peaking|compare|softProof|split on|off`, `setZoom`, `showExport`, `showCloud`, `getStatus` ו־`screenshot <file.png>`. השקע עונה רק לאותו משתמש.
 
-**MCP.** ‏`omastudio mcp` הוא שרת Model Context Protocol, כך שסוכני בינה מלאכותית יכולים לבחון, לעבד, למיין ולייצא תמונות, לקרוא מתכוני Fujifilm ולשלוט בחלון הפתוח. ב־Claude Code: ‏`claude mcp add omastudio -- omastudio mcp`. ‏`omastudio skill` מתקין את מיומנות הסוכן ב־`~/.claude/skills`.
+**MCP.** ‏`omastudio mcp` הוא שרת Model Context Protocol, כך שסוכני בינה מלאכותית יכולים לבחון, לעבד, למיין ולייצא תמונות, לקרוא מתכוני Fujifilm ולשלוט בחלון הפתוח. ב־Claude Code: ‏`claude mcp add omastudio -- omastudio mcp`. ‏`omastudio skill` מתקין את מיומנות הסוכן ב־`~/.agents/skills`.
 
 ## 17. קבצים ותיקיות
 

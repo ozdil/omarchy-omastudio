@@ -351,7 +351,7 @@ omastudio --cli help                                # 所有命令
 
 **控制套接字。** `omastudio ipc <方法> [参数]` 与打开的窗口通信，例如 `openPhoto`、`openFolder`、`applyRecipe`、`applyPreset`、`setExposure`、`setWarmth`、`setMode essentials|pro`、`setRightTab`、`showSection`、`setView peaking|compare|softProof|split on|off`、`setZoom`、`showExport`、`showCloud`、`getStatus` 和 `screenshot <文件.png>`。套接字只响应同一用户。
 
-**MCP。** `omastudio mcp` 是一个 Model Context Protocol 服务器，AI 代理可以借此检查、渲染、筛选和导出照片，读取 Fujifilm 配方，并控制打开的窗口。对于 Claude Code：`claude mcp add omastudio -- omastudio mcp`。`omastudio skill` 会把代理技能安装到 `~/.claude/skills`。
+**MCP。** `omastudio mcp` 是一个 Model Context Protocol 服务器，AI 代理可以借此检查、渲染、筛选和导出照片，读取 Fujifilm 配方，并控制打开的窗口。对于 Claude Code：`claude mcp add omastudio -- omastudio mcp`。`omastudio skill` 会把代理技能安装到 `~/.agents/skills`。
 
 ## 17. 文件与文件夹
 

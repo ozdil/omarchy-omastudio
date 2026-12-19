@@ -63,8 +63,8 @@
           <li><a href="#hardware" data-i18n="nav_hardware">Hardware &amp; ARM64</a></li>
           <li><a href="#omarchy" data-i18n="nav_omarchy">Omarchy 4.6</a></li>
           <li><a href="#install" data-i18n="nav_install">Install</a></li>
-          <li class="menu-only-narrow menu-divider"><a href="https://github.com/ozdil/omarchy-omastudio" rel="noopener">GitHub ↗</a></li>
-          <li class="menu-only-narrow"><a href="https://github.com/ozdil/omarchy-omastudio/releases/latest" rel="noopener" data-i18n="cta_releases">Download Release Archive</a></li>
+          <li class="menu-only-narrow menu-divider"><a href="https://github.com/ozdil/omarchy-omastudio" rel="noopener noreferrer">GitHub ↗</a></li>
+          <li class="menu-only-narrow"><a href="https://github.com/ozdil/omarchy-omastudio/releases/latest" rel="noopener noreferrer" data-i18n="cta_releases">Download Release Archive</a></li>
         </ul>
       </nav>
 
@@ -87,7 +87,7 @@
           </span>
         </button>
 
-        <a class="btn btn-secondary btn-compact header-wide-only" href="https://github.com/ozdil/omarchy-omastudio" rel="noopener">GitHub</a>
+        <a class="btn btn-secondary btn-compact header-wide-only" href="https://github.com/ozdil/omarchy-omastudio" rel="noopener noreferrer">GitHub</a>
         <a class="btn btn-primary btn-compact header-wide-only" href="#install" data-i18n="nav_download">Install</a>
       </div>
     </div>
@@ -105,12 +105,12 @@
           </p>
           <div class="hero-cta">
             <a class="btn btn-primary" href="#install" data-i18n="cta_install">Install OmaStudio 3.4</a>
-            <a class="btn btn-secondary" href="https://github.com/ozdil/omarchy-omastudio/releases/latest" rel="noopener" data-i18n="cta_releases">Download Release Archive</a>
-            <a class="btn btn-secondary" href="https://github.com/ozdil/omarchy-omastudio/blob/master/docs/README.md" rel="noopener" data-i18n="cta_docs">User Guide (30 Languages)</a>
+            <a class="btn btn-secondary" href="https://github.com/ozdil/omarchy-omastudio/releases/latest" rel="noopener noreferrer" data-i18n="cta_releases">Download Release Archive</a>
+            <a class="btn btn-secondary" href="https://github.com/ozdil/omarchy-omastudio/blob/master/docs/README.md" rel="noopener noreferrer" data-i18n="cta_docs">User Guide (30 Languages)</a>
           </div>
         </div>
 
-        <div class="spec-strip" aria-label="Key technical specifications">
+        <div class="spec-strip" role="region" aria-label="Key technical specifications">
           <div class="spec-cell">
             <span class="spec-value">16-bit Linear</span>
             <span class="spec-label" data-i18n="spec_1">Own Rust + Vulkan compute engine, up to 150 MP</span>
@@ -137,7 +137,7 @@
             </div>
             <button type="button" class="stage-zoom-btn" id="stage-zoom-btn" data-i18n="btn_zoom">Inspect full screen</button>
           </div>
-          <div class="app-stage-viewport" id="stage-viewport" role="button" tabindex="0" aria-label="Open full-screen screenshot preview">
+          <button type="button" class="app-stage-viewport" id="stage-viewport" aria-label="Open full-screen screenshot preview">
             <img
               id="hero-stage-img"
               src="images/main-essentials.webp"
@@ -146,7 +146,7 @@
               height="920"
               fetchpriority="high"
             >
-          </div>
+          </button>
           <div class="stage-switcher" role="group" aria-label="Switch preview screenshot">
             <button type="button" class="stage-pill" aria-pressed="true" data-stage-index="0" data-i18n="pill_dark">Omarchy Dark · GFX 50R</button>
             <button type="button" class="stage-pill" aria-pressed="false" data-stage-index="1" data-i18n="pill_grading">Pro Color Grading</button>
@@ -532,13 +532,13 @@ claude mcp add omastudio -- omastudio mcp</code></pre>
 
         <div class="tabs-shell" data-tabs>
           <div class="tablist-scroller" role="tablist" focusgroup="tablist nomemory" aria-label="Installation methods">
-            <button type="button" role="tab" id="tab-pkg" aria-selected="true" focusgroupstart data-i18n="tab_pkg">Arch / PKGBUILD</button>
-            <button type="button" role="tab" id="tab-archive" aria-selected="false" data-i18n="tab_archive">Release Archive (x86_64 &amp; ARM64)</button>
-            <button type="button" role="tab" id="tab-source" aria-selected="false" data-i18n="tab_source">Build from Source</button>
+            <button type="button" role="tab" id="tab-pkg" aria-controls="panel-pkg" aria-selected="true" focusgroupstart data-i18n="tab_pkg">Arch / PKGBUILD</button>
+            <button type="button" role="tab" id="tab-archive" aria-controls="panel-archive" aria-selected="false" data-i18n="tab_archive">Release Archive (x86_64 &amp; ARM64)</button>
+            <button type="button" role="tab" id="tab-source" aria-controls="panel-source" aria-selected="false" data-i18n="tab_source">Build from Source</button>
           </div>
 
           <div class="tabpanels-stack">
-            <div role="tabpanel" aria-labelledby="tab-pkg" tabindex="0">
+            <div role="tabpanel" id="panel-pkg" aria-labelledby="tab-pkg" tabindex="0">
               <div class="panel-inner">
                 <p data-i18n="panel_pkg_p">Installs the desktop app, Rust engine, ICC profiles, 50-language bar plugin, Papercraft icon template, agent skill, and Fujifilm USB PTP udev rule.</p>
                 <div class="code-block">
@@ -556,7 +556,7 @@ omastudio status &amp;&amp; omastudio gpu &amp;&amp; omastudio npu</code></pre>
               </div>
             </div>
 
-            <div role="tabpanel" aria-labelledby="tab-archive" hidden="until-found">
+            <div role="tabpanel" id="panel-archive" aria-labelledby="tab-archive" hidden="until-found">
               <div class="panel-inner">
                 <p data-i18n="panel_archive_p">Download the prebuilt archive matching your CPU architecture from GitHub Releases and verify its SHA-256 checksum against <code>checksums.txt</code>.</p>
                 <div class="code-block">
@@ -568,6 +568,7 @@ omastudio status &amp;&amp; omastudio gpu &amp;&amp; omastudio npu</code></pre>
   VER=3.4.5
   curl -fsSLO "https://github.com/ozdil/omarchy-omastudio/releases/download/v${VER}/omastudio-${VER}-${ARCH}-linux.tar.gz"
   curl -fsSLO "https://github.com/ozdil/omarchy-omastudio/releases/download/v${VER}/checksums.txt"
+  grep -Fq "  omastudio-${VER}-${ARCH}-linux.tar.gz" checksums.txt
   sha256sum --ignore-missing -c checksums.txt
   tar -xzf "omastudio-${VER}-${ARCH}-linux.tar.gz"
   install -Dm755 "omastudio-${VER}-${ARCH}-linux/bin/"* -t ~/.local/bin/
@@ -581,6 +582,7 @@ omastudio status &amp;&amp; omastudio gpu &amp;&amp; omastudio npu</code></pre>
   VER=3.4.5
   curl -fsSLO "https://github.com/ozdil/omarchy-omastudio/releases/download/v${VER}/omastudio-${VER}-${ARCH}-linux.tar.gz"
   curl -fsSLO "https://github.com/ozdil/omarchy-omastudio/releases/download/v${VER}/checksums.txt"
+  grep -Fq "  omastudio-${VER}-${ARCH}-linux.tar.gz" checksums.txt
   sha256sum --ignore-missing -c checksums.txt
   tar -xzf "omastudio-${VER}-${ARCH}-linux.tar.gz"
   install -Dm755 "omastudio-${VER}-${ARCH}-linux/bin/"* -t ~/.local/bin/
@@ -591,9 +593,9 @@ omastudio status &amp;&amp; omastudio gpu &amp;&amp; omastudio npu</code></pre>
               </div>
             </div>
 
-            <div role="tabpanel" aria-labelledby="tab-source" hidden="until-found">
+            <div role="tabpanel" id="panel-source" aria-labelledby="tab-source" hidden="until-found">
               <div class="panel-inner">
-                <p data-i18n="panel_source_p">Requires Rust 1.100+ (pinned in <code>rust-toolchain.toml</code>), <code>clang</code>, <code>mold</code>, <code>libraw&gt;=0.22</code>, <code>lcms2</code>, <code>sqlite</code>, and <code>qt6-base/declarative/wayland/svg/tools</code>.</p>
+                <p data-i18n="panel_source_p">Requires Rust 1.100+ (pinned in <code>rust-toolchain.toml</code>), <code>clang</code>, <code>mold</code>, <code>pkgconf</code>, <code>vulkan-headers</code>, <code>libraw&gt;=0.22</code>, <code>lcms2</code>, <code>sqlite</code>, and <code>qt6-base/declarative/shadertools/wayland/svg/tools</code>.</p>
                 <div class="code-block">
                   <div class="code-header">
                     <span>bash</span>
@@ -628,7 +630,7 @@ omastudio</code></pre>
           <details>
             <summary data-i18n="faq_1_q">Does OmaStudio ever modify my original RAW files?</summary>
             <div class="accordion-body">
-              <p data-i18n="faq_1_a">Never. RAW files are always opened read-only. Every edit, mask, version (A–D), and snapshot is written atomically with mode <code>0600</code> to a <code>&lt;photo&gt;.omastudio</code> sidecar, and you can import or export standard XMP sidecars for Lightroom, Capture One, darktable, and digiKam.</p>
+              <p data-i18n="faq_1_a">Never. RAW files are always opened read-only. Every edit, mask, version (A–D), and snapshot is written atomically with umask-respecting mode <code>0644</code> (secrets stay <code>0600</code>) to a <code>&lt;photo&gt;.omastudio</code> sidecar, and you can import or export standard XMP sidecars for Lightroom, Capture One, darktable, and digiKam.</p>
             </div>
           </details>
 
@@ -663,13 +665,13 @@ omastudio</code></pre>
         <strong>OmaStudio</strong> · <span data-i18n="footer_copy">MIT License © 2026 Ozan Özdil · Independent open source software for Omarchy Linux.</span>
       </div>
       <div class="footer-links">
-        <a href="https://github.com/ozdil/omarchy-omastudio" rel="noopener">GitHub</a>
-        <a href="https://github.com/ozdil/omarchy-omastudio/releases" rel="noopener" data-i18n="foot_rel">Releases</a>
-        <a href="https://github.com/ozdil/omarchy-omastudio/blob/master/docs/README.md" rel="noopener" data-i18n="foot_docs">Documentation (30 langs)</a>
-        <a href="https://github.com/ozdil/omarchy-omastudio/blob/master/CHANGELOG.md" rel="noopener">Changelog</a>
-        <a href="https://github.com/ozdil/omarchy-omastudio/blob/master/SECURITY.md" rel="noopener" data-i18n="foot_sec">Security</a>
-        <a href="https://github.com/sponsors/ozdil" rel="noopener">GitHub Sponsors</a>
-        <a href="https://buymeacoffee.com/ozdil" rel="noopener">Buy Me a Coffee</a>
+        <a href="https://github.com/ozdil/omarchy-omastudio" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/ozdil/omarchy-omastudio/releases" rel="noopener noreferrer" data-i18n="foot_rel">Releases</a>
+        <a href="https://github.com/ozdil/omarchy-omastudio/blob/master/docs/README.md" rel="noopener noreferrer" data-i18n="foot_docs">Documentation (30 langs)</a>
+        <a href="https://github.com/ozdil/omarchy-omastudio/blob/master/CHANGELOG.md" rel="noopener noreferrer">Changelog</a>
+        <a href="https://github.com/ozdil/omarchy-omastudio/blob/master/SECURITY.md" rel="noopener noreferrer" data-i18n="foot_sec">Security</a>
+        <a href="https://github.com/sponsors/ozdil" rel="noopener noreferrer">GitHub Sponsors</a>
+        <a href="https://buymeacoffee.com/ozdil" rel="noopener noreferrer">Buy Me a Coffee</a>
       </div>
     </div>
   </footer>

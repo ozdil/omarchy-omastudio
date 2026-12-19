@@ -351,12 +351,6 @@
   document.getElementById("stage-zoom-btn")?.addEventListener("click", () => openLightbox(currentStageIndex));
   const stageViewport = document.getElementById("stage-viewport");
   stageViewport?.addEventListener("click", () => openLightbox(currentStageIndex));
-  stageViewport?.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      openLightbox(currentStageIndex);
-    }
-  });
 
   for (const trigger of document.querySelectorAll("[data-gallery-open]")) {
     trigger.addEventListener("click", () => openLightbox(Number(trigger.dataset.galleryOpen)));
@@ -422,7 +416,11 @@
         }
       });
 
-      selected.scrollIntoView({ block: "nearest", inline: "nearest", container: "nearest" });
+      if (typeof tablist.scrollTo === "function") {
+        const targetLeft =
+          (selected.offsetLeft || 0) - ((tablist.clientWidth || 0) - (selected.offsetWidth || 0)) / 2;
+        tablist.scrollTo({ left: Math.max(0, targetLeft), behavior: "auto" });
+      }
       if (focus) selected.focus();
     };
 
@@ -674,12 +672,12 @@
       panel_archive_p:
         "Download the prebuilt archive matching your CPU architecture from GitHub Releases and verify its SHA-256 checksum against `checksums.txt`.",
       panel_source_p:
-        "Requires Rust 1.100+ (pinned in `rust-toolchain.toml`), `clang`, `mold`, `libraw>=0.22`, `lcms2`, `sqlite`, and `qt6-base/declarative/wayland/svg/tools`.",
+        "Requires Rust 1.100+ (pinned in `rust-toolchain.toml`), `clang`, `mold`, `pkgconf`, `vulkan-headers`, `libraw>=0.22`, `lcms2`, `sqlite`, and `qt6-base/declarative/shadertools/wayland/svg/tools`.",
       faq_kicker: "Questions & details",
       faq_title: "Built with Linux discipline",
       faq_1_q: "Does OmaStudio ever modify my original RAW files?",
       faq_1_a:
-        "Never. RAW files are always opened read-only. Every edit, mask, version (A–D), and snapshot is written atomically with mode `0600` to a `<photo>.omastudio` sidecar, and you can import or export standard XMP sidecars for Lightroom, Capture One, darktable, and digiKam.",
+        "Never. RAW files are always opened read-only. Every edit, mask, version (A–D), and snapshot is written atomically with umask-respecting mode `0644` (secrets stay `0600`) to a `<photo>.omastudio` sidecar, and you can import or export standard XMP sidecars for Lightroom, Capture One, darktable, and digiKam.",
       faq_2_q: "How does OmaStudio work with qtengine 0.2.4, Folio, and Omaview?",
       faq_2_a:
         "OmaStudio locks Qt Quick Controls to the `Basic` style at both environment and C++ startup so `qtengine`'s Fusion quick style never breaks custom QML controls — while keeping `QT_QPA_PLATFORMTHEME` intact so native file dialogs open through `xdgdesktopportal` into Folio, and background export notifications let you jump straight into Omaview or Folio.",
@@ -821,12 +819,12 @@
       panel_archive_p:
         "İşlemci mimarinize uygun hazır arşivi GitHub Releases sayfasından indirin ve SHA-256 özetini `checksums.txt` ile doğrulayın.",
       panel_source_p:
-        "Rust 1.100+ (`rust-toolchain.toml`), `clang`, `mold`, `libraw>=0.22`, `lcms2`, `sqlite` ve `qt6-base/declarative/wayland/svg/tools` paketleri gerekir.",
+        "Rust 1.100+ (`rust-toolchain.toml`), `clang`, `mold`, `pkgconf`, `vulkan-headers`, `libraw>=0.22`, `lcms2`, `sqlite` ve `qt6-base/declarative/shadertools/wayland/svg/tools` paketleri gerekir.",
       faq_kicker: "Sorular ve ayrıntılar",
       faq_title: "Linux disipliniyle geliştirildi",
       faq_1_q: "OmaStudio orijinal RAW dosyalarımı hiç değiştirir mi?",
       faq_1_a:
-        "Asla. RAW dosyaları her zaman salt-okunur açılır. Tüm düzenlemeler, maskeler, A–D sürümleri ve anlık görüntüler `0600` izniyle atomik olarak `<fotoğraf>.omastudio` yan dosyasına yazılır; Lightroom, Capture One, darktable ve digiKam için standart XMP içe/dışa aktarımı desteklenir.",
+        "Asla. RAW dosyaları her zaman salt-okunur açılır. Tüm düzenlemeler, maskeler, A–D sürümleri ve anlık görüntüler umask uyumlu `0644` izniyle (gizli bilgiler `0600` kalır) atomik olarak `<fotoğraf>.omastudio` yan dosyasına yazılır; Lightroom, Capture One, darktable ve digiKam için standart XMP içe/dışa aktarımı desteklenir.",
       faq_2_q: "OmaStudio, qtengine 0.2.4, Folio ve Omaview ile nasıl çalışır?",
       faq_2_a:
         "OmaStudio, Qt Quick Controls stilini hem ortam değişkeni hem de C++ açılışında `Basic` olarak kilitler; böylece `qtengine`'in Fusion stili özel QML kontrollerini bozmaz. Aynı anda `QT_QPA_PLATFORMTHEME` korunduğu için dosya iletişim kutuları `xdgdesktopportal` üzerinden Folio ile açılır ve dışa aktarma bildirimleri doğrudan Omaview veya Folio'ya götürür.",
@@ -914,8 +912,47 @@
       langToggle.textContent = currentLang === "tr" ? "EN" : "TR";
       langToggle.setAttribute(
         "aria-label",
-        currentLang === "tr" ? "Switch language to English" : "Dili Türkçeye çevir"
+        currentLang === "tr" ? "Dili İngilizceye çevir" : "Switch language to Turkish"
       );
+    }
+
+    const isTr = currentLang === "tr";
+    document.title = isTr
+      ? "OmaStudio — Omarchy Linux için Orta Format RAW Düzenleyici"
+      : "OmaStudio — Medium-Format RAW Editor for Omarchy Linux";
+    document.querySelector(".brand")?.setAttribute("aria-label", isTr ? "OmaStudio ana sayfa" : "OmaStudio home");
+    document.querySelector(".site-nav")?.setAttribute("aria-label", isTr ? "Birincil" : "Primary");
+    document.querySelector(".spec-strip")?.setAttribute(
+      "aria-label",
+      isTr ? "Temel teknik özellikler" : "Key technical specifications"
+    );
+    stageViewport?.setAttribute(
+      "aria-label",
+      isTr ? "Tam ekran ekran görüntüsü önizlemesini aç" : "Open full-screen screenshot preview"
+    );
+    document.querySelector(".stage-switcher")?.setAttribute(
+      "aria-label",
+      isTr ? "Önizleme ekran görüntüsünü değiştir" : "Switch preview screenshot"
+    );
+    document.querySelector('[role="tablist"]')?.setAttribute(
+      "aria-label",
+      isTr ? "Kurulum yöntemleri" : "Installation methods"
+    );
+    lightboxPrev?.setAttribute("aria-label", isTr ? "Önceki ekran görüntüsü" : "Previous screenshot");
+    lightboxNext?.setAttribute("aria-label", isTr ? "Sonraki ekran görüntüsü" : "Next screenshot");
+    document.getElementById("lightbox-close")?.setAttribute(
+      "aria-label",
+      isTr ? "Önizlemeyi kapat" : "Close preview"
+    );
+    const toLightLabel = document.querySelector(".option-to-light .sr-only");
+    if (toLightLabel) toLightLabel.textContent = isTr ? "Açık temaya geç" : "Switch to light theme";
+    const toDarkLabel = document.querySelector(".option-to-dark .sr-only");
+    if (toDarkLabel) toDarkLabel.textContent = isTr ? "Koyu temaya geç" : "Switch to dark theme";
+    for (const trigger of document.querySelectorAll("[data-gallery-open]")) {
+      const idx = Number(trigger.dataset.galleryOpen);
+      const item = GALLERY[idx];
+      const img = trigger.querySelector("img");
+      if (item && img) img.alt = item.title[currentLang];
     }
 
     setStage(currentStageIndex);

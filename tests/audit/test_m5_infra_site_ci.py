@@ -87,25 +87,31 @@ def _launcher_sandbox_cls() -> Any:
 
 
 def _load_yaml(path: Path) -> Any:
-    """Parse YAML using /usr/bin/python3 (which provides PyYAML on this host)."""
-    proc = subprocess.run(
-        [
-            "/usr/bin/python3",
-            "-B",
-            "-c",
-            (
-                "import json, sys, yaml; "
-                "data = yaml.safe_load(open(sys.argv[1], encoding='utf-8')); "
-                "print(json.dumps(data))"
-            ),
-            str(path),
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=15,
-    )
-    return json.loads(proc.stdout)
+    """Parse YAML in-process when PyYAML is available, else via /usr/bin/python3."""
+    try:
+        import yaml  # type: ignore[import-untyped]
+
+        return yaml.safe_load(path.read_text(encoding="utf-8"))
+    except ImportError:
+        py = "/usr/bin/python3" if Path("/usr/bin/python3").is_file() else sys.executable
+        proc = subprocess.run(
+            [
+                py,
+                "-B",
+                "-c",
+                (
+                    "import json, sys, yaml; "
+                    "data = yaml.safe_load(open(sys.argv[1], encoding='utf-8')); "
+                    "print(json.dumps(data))"
+                ),
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=15,
+        )
+        return json.loads(proc.stdout)
 
 
 def _write_exec(path: Path, content: str) -> None:
@@ -476,7 +482,7 @@ class TestM5LaunchersAndCapture(unittest.TestCase):
             app_log_lit = json.dumps(str(sb.app_log))
             _write_exec(
                 sb.bin_dir / "omastudio-app",
-                f"""#!/usr/bin/python3
+                f"""#!{sys.executable}
 import json, os, sys
 with open({app_log_lit}, "a", encoding="utf-8") as fh:
     fh.write(json.dumps({{"stub": "app", "argv": sys.argv}}) + "\\n")
@@ -522,7 +528,7 @@ print(json.dumps({{"stub": "app", "argv": sys.argv, "env": dict(os.environ)}}))
                 )
                 _write_exec(
                     sb.omarchy_bin / "omarchy-plugin-validate",
-                    f"""#!/usr/bin/python3
+                    f"""#!{sys.executable}
 import os, signal, sys, time
 from pathlib import Path
 p = Path({json.dumps(str(counter_file))})
@@ -634,7 +640,7 @@ cleanup_plugin_staging
             _write_exec(mock_bin / "tshark", "#!/bin/sh\nexit 0\n")
             _write_exec(
                 mock_bin / "sudo",
-                f"""#!/usr/bin/python3
+                f"""#!{sys.executable}
 import json, os, signal, sys, time
 from pathlib import Path
 
@@ -864,7 +870,7 @@ class TestM5StaticSiteSecurityAndI18n(unittest.TestCase):
                     valid_flag = "True" if mode == "valid_checksum" else "False"
                     _write_exec(
                         fake_bin / "curl",
-                        f"""#!/usr/bin/python3
+                        f"""#!{sys.executable}
 import hashlib, os, pathlib, sys
 
 ver = {ver_lit}
@@ -1851,6 +1857,13 @@ class TestM5CiPackagingAndReleaseHygiene(unittest.TestCase):
         self.assertIsNotNone(m_x86)
         self.assertIsNotNone(m_arm)
         assert m_ver is not None and m_x86 is not None and m_arm is not None
+
+        root_pkgbuild = (REPO_ROOT / "PKGBUILD").read_text(encoding="utf-8")
+        m_root_ver = re.search(r"^pkgver=(\S+)$", root_pkgbuild, re.MULTILINE)
+        self.assertIsNotNone(m_root_ver)
+        assert m_root_ver is not None
+        self.assertEqual(m_ver.group(1), m_root_ver.group(1))
+        self.assertEqual(len(re.findall(r"^\s+optdepends = ", srcinfo_text, re.MULTILINE)), 22)
 
         # 1. render-aur-bin.py --check verifies exact PKGBUILD & .SRCINFO parity with root PKGBUILD depends/optdepends
         p_check = subprocess.run(

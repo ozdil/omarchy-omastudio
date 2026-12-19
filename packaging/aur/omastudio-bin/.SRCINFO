@@ -1,6 +1,6 @@
 pkgbase = omastudio-bin
 	pkgdesc = The Complete Medium Format RAW Editor for Omarchy (prebuilt binary)
-	pkgver = 3.4.1
+	pkgver = 3.4.5
 	pkgrel = 1
 	url = https://github.com/ozdil/omarchy-omastudio
 	arch = x86_64
@@ -9,6 +9,7 @@ pkgbase = omastudio-bin
 	depends = libraw>=0.22
 	depends = lcms2
 	depends = sqlite
+	depends = diffutils
 	depends = xdg-desktop-portal
 	depends = qt6-base>=6.12
 	depends = qt6-declarative>=6.12
@@ -19,13 +20,34 @@ pkgbase = omastudio-bin
 	depends = libwebp-utils
 	depends = libheif
 	optdepends = quickshell: OmaStudio button in the Omarchy bar
+	optdepends = vulkan-icd-loader: GPU compute pipeline (demosaic, point ops, local filters)
+	optdepends = nvidia-utils: NVIDIA RTX 20–50 (nvidia-open) and aarch64 N1/N1X & GB10 (linux-omarchy-nvidia-open) Vulkan driver (legacy GTX 900/10xx: AUR nvidia-580xx-utils or vulkan-nouveau)
+	optdepends = vulkan-nouveau: open-source Mesa NVK Vulkan driver for NVIDIA GPUs (including legacy GTX 900/10xx)
+	optdepends = vulkan-radeon: AMD Radeon RDNA 2–4 & Strix Halo APU Vulkan driver (Mesa RADV)
+	optdepends = vulkan-intel: Intel Arc Alchemist/Battlemage & Core Ultra Xe2/Xe3 Vulkan driver (Mesa ANV)
+	optdepends = vulkan-asahi: Apple Silicon M1–M4 Vulkan driver on Linux (Mesa Honeykrisp)
+	optdepends = vulkan-freedreno: Qualcomm Snapdragon X1 (Hamoa/Purwa) & X2 (Glymur/Mahua/Kalambo) Adreno Vulkan driver (Mesa Turnip; pair with qcom-firmware-extract)
+	optdepends = qcom-firmware-extract: extract Qualcomm Adreno GPU and Hexagon NPU firmware on Snapdragon X1/X2 laptops
+	optdepends = lensfun: medium format lens correction profiles
+	optdepends = perl-image-exiftool: preserve EXIF metadata on export
+	optdepends = libultrahdr: ISO 21496-1 Ultra HDR JPEG gain-map export (ultrahdr_app)
+	optdepends = ffmpeg: AVIF export fallback
+	optdepends = curl: AI edit assistant
+	optdepends = libsecret: keep AI provider keys and cloud account keys in the keyring (secret-tool)
+	optdepends = omarchy-local-ai: Omarchy 4.6 local and Tailscale-shared AI models (omarchy models)
+	optdepends = ollama: local AI models
+	optdepends = onnxruntime: local AI masks on the NPU, GPU or CPU
+	optdepends = onnxruntime-cuda: NVIDIA CUDA / TensorRT / TensorRT-RTX acceleration for local AI masks
+	optdepends = onnxruntime-rocm: AMD ROCm / MIGraphX acceleration for local AI masks
+	optdepends = rclone: Google Drive, OneDrive, Dropbox, Box, pCloud and Yandex Disk accounts
+	optdepends = github-cli: GitHub account
 	provides = omastudio
 	conflicts = omastudio
 	options = !strip
 	options = !debug
-	source_x86_64 = https://github.com/ozdil/omarchy-omastudio/releases/download/v3.4.1/omastudio-3.4.1-x86_64-linux.tar.gz
-	sha256sums_x86_64 = a3fdffa55c12e00f839248daf70ff5ebc350cf4ae2c7d9089a38ccecb42016e6
-	source_aarch64 = https://github.com/ozdil/omarchy-omastudio/releases/download/v3.4.1/omastudio-3.4.1-aarch64-linux.tar.gz
-	sha256sums_aarch64 = b575f5d88d93d502278c5ab1ad58c7fd5561984276533641fd597c3210a4eff5
+	source_x86_64 = https://github.com/ozdil/omarchy-omastudio/releases/download/v3.4.5/omastudio-3.4.5-x86_64-linux.tar.gz
+	sha256sums_x86_64 = 238d1ad01ecaf1a56e9f870e44add90add1946bf02030a7c86c4f3765d892768
+	source_aarch64 = https://github.com/ozdil/omarchy-omastudio/releases/download/v3.4.5/omastudio-3.4.5-aarch64-linux.tar.gz
+	sha256sums_aarch64 = 7fe6eb3b396943c043188ca2603c1335dca51c5a3952033fb1d9d6b85efc8b8b
 
 pkgname = omastudio-bin

@@ -7,7 +7,7 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/ozdil/omarchy-omastudio"
 license=('MIT')
 # Arch Extra currently ships libraw 0.22.3-1; bump to 'libraw>=0.22.4' once Arch updates for CVE-2026-135177.
-depends=('libraw>=0.22' 'lcms2' 'sqlite' 'xdg-desktop-portal' 'qt6-base>=6.12' 'qt6-declarative>=6.12' 'qt6-wayland' 'qt6-svg' 'libjxl' 'libavif' 'libwebp-utils' 'libheif')
+depends=('libraw>=0.22' 'lcms2' 'sqlite' 'diffutils' 'xdg-desktop-portal' 'qt6-base>=6.12' 'qt6-declarative>=6.12' 'qt6-wayland' 'qt6-svg' 'libjxl' 'libavif' 'libwebp-utils' 'libheif')
 optdepends=(
     'quickshell: OmaStudio button in the Omarchy bar'
     'vulkan-icd-loader: GPU compute pipeline (demosaic, point ops, local filters)'

@@ -351,7 +351,7 @@ omastudio --cli help                                # सभी कमांड
 
 **कंट्रोल सॉकेट।** `omastudio ipc <मेथड> [आर्ग्युमेंट]` खुली विंडो से बात करता है, जैसे `openPhoto`, `openFolder`, `applyRecipe`, `applyPreset`, `setExposure`, `setWarmth`, `setMode essentials|pro`, `setRightTab`, `showSection`, `setView peaking|compare|softProof|split on|off`, `setZoom`, `showExport`, `showCloud`, `getStatus` और `screenshot <फ़ाइल.png>`। सॉकेट केवल उसी उपयोगकर्ता को जवाब देता है।
 
-**MCP।** `omastudio mcp` एक Model Context Protocol सर्वर है, जिससे AI एजेंट फ़ोटो की जाँच, रेंडर, छँटाई और निर्यात कर सकते हैं, Fujifilm रेसिपी पढ़ सकते हैं और खुली विंडो को नियंत्रित कर सकते हैं। Claude Code के लिए: `claude mcp add omastudio -- omastudio mcp`। `omastudio skill` एजेंट स्किल को `~/.claude/skills` में इंस्टॉल करता है।
+**MCP।** `omastudio mcp` एक Model Context Protocol सर्वर है, जिससे AI एजेंट फ़ोटो की जाँच, रेंडर, छँटाई और निर्यात कर सकते हैं, Fujifilm रेसिपी पढ़ सकते हैं और खुली विंडो को नियंत्रित कर सकते हैं। Claude Code के लिए: `claude mcp add omastudio -- omastudio mcp`। `omastudio skill` एजेंट स्किल को `~/.agents/skills` में इंस्टॉल करता है।
 
 ## 17. फ़ाइलें और फ़ोल्डर
 

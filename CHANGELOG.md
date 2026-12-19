@@ -12,6 +12,23 @@ Removed, Fixed and Security. Releases up to 3.1.0 group their entries by area.
 
 ## [Unreleased]
 
+### Added
+- **Desktop UI controls & catalog filtering:** Added `Highlight Reconstruction` and `Filmic / AgX Tone Map` switches in `AdjustTab.qml` (`Tone`), `-45°..+45°` `Straighten` slider plus `90° CCW`/`90° CW`/`Flip H`/`Flip V` controls in `AdjustTab.qml` and bounded horizontal `Flickable` crop toolbar in `Viewport.qml`, PNG `FileDialog` watermark picker (`WatermarkConfig.qml`), local-layer `tint_r/g/b` sliders (`LayersPanel.qml`, removing dead `"clarity"`), and debounced search / min star-rating / `Picked` filter bar in `Filmstrip.qml` (`50`-language translations updated to `732` strings).
+- **Optional GPG signing for `[omastudio]` pacman repo:** `.github/workflows/pacman-repo.yml` now supports optional `PACMAN_GPG_PRIVATE_KEY` signing of `.pkg.tar.zst` archives and `repo-add` databases (declared on `workflow_call` and forwarded from `release.yml`).
+
+### Changed
+- **Documentation & packaging alignment:** Updated `.SRCINFO`/`PKGBUILD` for `omastudio-bin` `3.4.5-1` (matching root `PKGBUILD` `depends` including `diffutils` and all `22` `optdepends`), updated `docs/development/security-standards.md` §8.1 `.cube` 3D LUT ceiling to `12 MiB` (`65³` ASCII LUTs with strict rejection of `LUT_1D_SIZE`, duplicate headers, non-finite values, and malformed rows), refreshed `README.md`, `README.tr.md`, `CONTRIBUTING.md`, `skill/omastudio/SKILL.md`, `docs/technology/{en,tr}.md`, `docs/guide/*.md`, `docs/brand_identity*.json`, and `.github/FUNDING.yml`, and expanded `tools/release/check-version.py` to check `README*.md` `VER=` and AUR `pkgver=`.
+- **CI/CD verification gates:** Added Arch keyring refreshes across `ci.yml`, `release.yml`, and `pacman-repo.yml`; added C++ RHI unit test, `cargo check --manifest-path fuzz/Cargo.toml --bins`, PKGBUILD `shellcheck`, `udevadm verify`, `ruff`, and M4/M5 audit test suites to `ci.yml`; added `i18n` and `cargo test --release` gates to `release.yml`; added static asset checks to `pages.yml`.
+
+### Fixed
+- **Engine, color, HDR & GPU/CPU parity:** Fixed linear/sRGB transfer handling, `.cube` LUT validation, and GPU/CPU parity across Vulkan (`wgpu 31.0.1`) and CPU fallback pipelines.
+- **Desktop Qt6/QML, RHI & i18n fixes:** Fixed `AboutDialog.qml` scrolling, `#FFDD00` Buy Me a Coffee accent and keyboard focus, `Viewport.qml` `clearDmaBuf()`, `CustomSwitch.qml` RTL thumb mirroring, `MainWindow.qml` compare/preset/undo/crop/watchdog/shutdown handling, `tools/i18n/preview.py` `mypy` typing, and `qml_tr.ts` / `qml_ar.ts` (6-form CLDR plurals) translations.
+- **Static site accessibility, UX & packaging:** Converted `#stage-viewport` to a native `<button type="button">` with inset focus outlines, added `aria-controls`/panel `id` links, replaced vertical-jumping `scrollIntoView` with horizontal `tablist.scrollTo`, translated document title / `aria-label`s / `.sr-only` labels / gallery `alt`s in `site/app.js`, improved `--ink-subtle-*` contrast and `prefers-reduced-motion` handling in `site/styles.css`, fixed `tools/release/render-aur-bin.py` bash-array parsing, added MIME types and Turkish metadata to `omastudio.desktop`, and refined `packaging/udev/70-omastudio-cameras.rules` (`IMPORT{builtin}="usb_id"`, `ATTR{...}`, DJI interface guard).
+
+### Security
+- **Phase 1 hardening & GitHub upload privacy:** Required private GitHub export repositories by default (`verify_repo_private`) with explicit `--allow-public` opt-in, hardened engine/IPC/CLI/path validation, and replaced fixed `/tmp/omaraw_test_*` paths in `tests/security_tests.rs` with unique temp directories.
+- **Launcher, USB tool, site & workflow hardening:** Rejected relative `XDG_*` env vars in `omastudio`/`omastudio-status`, tightened icon state permissions to `0700`/`0600`, validated language codes in `tools/i18n/update.sh`, added `umask 077` and numeric checks to `tools/fuji-usb/capture.sh` plus `os.lstat` regular-file/`256 MiB` guards to `tools/fuji-usb/decode.py`, added `rel="noopener noreferrer"` and `grep -Fq` checksum entry checks in `site/index.html` (and docs), quoted `$ssh_dir` in `release.yml` `GIT_SSH_COMMAND`, and replaced unquoted `$old_assets` iteration in `pacman-repo.yml`.
+
 ## [3.4.5] - 2026-12-14
 
 Upgrades the Vulkan/WebGPU graphics stack to `wgpu 31.0.1` with API adaptations across the GPU pipeline and updates core build and serialization crates (`serde` and `cc`) to resolve yanked lockfile entries.

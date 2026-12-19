@@ -41,7 +41,7 @@
 | **Medium Format & Fujifilm Native** | Dedicated 16-bit handling for **Fujifilm GFX & X** (opens with the camera's exact film simulation, Color Chrome, tone, grain & D-Range recipe, `.FP1/.FP2/.FP3` X RAW Studio profiles, USB C1–C7, GFX Pixel Shift), **Hasselblad** 3FR/FFF, **Phase One** IIQ, **Leaf** MOS, **Mamiya** MEF, **Pentax 645** PEF, flat-field (LCC) and 4-shot multi-shot. |
 | **Built for `x86_64` & `ARM64` Linux** | Native CI and provenance-attested releases for both `x86_64` and `aarch64` — NVIDIA RTX 20–50, AMD RDNA/Strix Halo, Intel Arc, **NVIDIA N1/N1X & GB10**, **Qualcomm Snapdragon X1/X2**, **Apple Silicon**, and Raspberry Pi — with a dynamic pre-flight `libvulkan.so.1` safety probe and automatic 8 GiB VRAM tuning (`96 MiB`). |
 | **Private Local AI & MCP Automation** | Local ONNX Runtime subject & sky masks (CUDA, TensorRT, TensorRT-RTX, ROCm, OpenVINO, QNN, WebGPU, CPU), first-class **Omarchy Local Models** (`omarchy-local`) + **Tailscale** peer sharing, multi-account CLI agents, JSON CLI, Unix IPC socket, and stdio **MCP** server (`omastudio mcp`). |
-| **First-Class Omarchy v4.6 Citizen** | Live-tracks Omarchy theme tokens, font scale, Hyprland corners, `Setup > Region > Formats`, and **50 interface languages** (including 4 RTL layouts). Ships with a symlink-free 50-language bar plugin, Folio/Omaview integration, and a themed **Papercraft** SVG icon template. |
+| **First-Class Omarchy v4.6 Citizen** | Live-tracks Omarchy theme tokens, font scale, Hyprland corners, `Setup > Region > Formats`, and **50 interface languages** (including 4 RTL layouts). Ships with a symlink-free 50-language bar plugin, Folio/Omaview integration, and themed **Papercraft & Arcade** SVG icon templates. |
 
 ---
 
@@ -70,7 +70,7 @@
 
 > **Requirements:** Omarchy (Arch Linux) with Wayland & Hyprland, `libraw >= 0.22` (`0.22.4+` recommended for CVE-2026-135177), `lcms2`, `sqlite`, `qt6-{base,declarative,wayland,svg} >= 6.12`, and `xdg-desktop-portal`.
 
-### 1. Arch / PKGBUILD (recommended)
+### 1. Arch / PKGBUILD, `[omastudio]` Pacman Repo, or AUR (recommended)
 
 From a local checkout of this repository:
 
@@ -78,7 +78,9 @@ From a local checkout of this repository:
 makepkg -si
 ```
 
-Installs the app, Rust engine, ICC profiles, desktop entry, 50-language Omarchy bar plugin, Papercraft SVG icon template, shared agent skill, MIT licence, and Fujifilm USB PTP udev rule (`70-omastudio-cameras.rules`).
+You can also install `omastudio-bin` from the AUR (`yay -S omastudio-bin`) or enable the prebuilt `[omastudio]` GitHub `pacman` repository (see the `pacman-repo-x86_64` / `pacman-repo-aarch64` release notes) so `omarchy update` keeps OmaStudio current automatically.
+
+Installs the app, Rust engine, ICC profiles, desktop entry, 50-language Omarchy bar plugin, Papercraft & Arcade SVG icon templates, shared agent skill, MIT licence, and Fujifilm USB PTP udev rule (`70-omastudio-cameras.rules`).
 
 ### 2. Prebuilt Release Archive (`x86_64` & `aarch64`)
 
@@ -87,6 +89,7 @@ Download `omastudio-<version>-x86_64-linux.tar.gz` or `omastudio-<version>-aarch
 ```bash
 ARCH=$(uname -m)   # x86_64 or aarch64
 VER=3.4.5
+grep -Fq "  omastudio-${VER}-${ARCH}-linux.tar.gz" checksums.txt
 sha256sum --ignore-missing -c checksums.txt
 tar -xzf "omastudio-${VER}-${ARCH}-linux.tar.gz"
 install -Dm755 "omastudio-${VER}-${ARCH}-linux/bin/"* -t ~/.local/bin/
@@ -96,7 +99,7 @@ cp -r "omastudio-${VER}-${ARCH}-linux/share/omastudio/"* ~/.local/share/omastudi
 
 ### 3. Build from Source
 
-Needs Rust `1.100.0+` (pinned in `rust-toolchain.toml`), `clang`, `mold`, `pkgconf`, `sqlite`, `libraw>=0.22`, `lcms2`, and `qt6-tools`:
+Needs Rust `1.100.0+` (pinned in `rust-toolchain.toml`), `clang`, `mold`, `pkgconf`, `vulkan-headers`, `sqlite`, `libraw>=0.22`, `lcms2`, `qt6-shadertools`, and `qt6-tools`:
 
 ```bash
 cargo build --release --locked --workspace
@@ -212,7 +215,7 @@ flowchart LR
 | **Cloud** | Google Drive, OneDrive, Dropbox, Box, pCloud, Yandex Disk (`rclone`), and GitHub (`gh`); credentials stay in the system keyring. |
 | **AI** | Edit assistant and chat via Omarchy Local Models (`omarchy-local` + Tailscale), multi-account Claude/Codex/Grok, Ollama, LM Studio, or cloud providers; local ONNX Runtime masks. |
 | **Automation** | JSON CLI, authenticated Unix IPC control socket, and stdio MCP server (`omastudio mcp`). |
-| **Omarchy** | Live theme, font, Hyprland corners, `Setup > Region > Formats`, 50 interface languages (4 RTL), symlink-free bar plugin, Folio/Omaview integration, Papercraft SVG icon template. |
+| **Omarchy** | Live theme, font, Hyprland corners, `Setup > Region > Formats`, 50 interface languages (4 RTL), symlink-free bar plugin, Folio/Omaview integration, Papercraft & Arcade SVG icon templates. |
 
 </details>
 
@@ -264,7 +267,7 @@ omastudio --cli help                               # complete CLI reference
 
 | Path | Contents |
 | :--- | :--- |
-| `<photo>.omastudio` | Non-destructive photo edit sidecar (`0600`) |
+| `<photo>.omastudio` | Non-destructive photo edit sidecar (umask-respecting `0644`) |
 | `~/.local/share/omastudio/catalog.db` | SQLite WAL catalog (ratings, flags, labels, metadata) |
 | `~/.local/share/omastudio/fuji-recipes/` | Saved Fujifilm recipes |
 | `~/.local/share/omastudio/icc/` | Custom ICC profiles |
@@ -290,7 +293,7 @@ Full user guides and architecture documentation live in [`docs/`](docs/README.md
 
 ## Security, Contributing & Support
 
-* **Security:** Read-only RAW opens, atomic `0600` sidecars/catalog, `O_NOFOLLOW` + `O_NONBLOCK` symlink/FIFO rejection, standalone `cargo-fuzz` targets, isolated timed process groups, keyring-stored secrets, and OpenSSF Scorecard + CodeQL CI scanning. See [SECURITY.md](SECURITY.md).
+* **Security:** Read-only RAW opens, atomic `0644` sidecars (`0600` catalog, settings, and secrets), `O_NOFOLLOW` + `O_NONBLOCK` symlink/FIFO rejection, standalone `cargo-fuzz` targets, isolated timed process groups, keyring-stored secrets, and OpenSSF Scorecard + CodeQL CI scanning. See [SECURITY.md](SECURITY.md).
 * **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md). Every PR runs full `x86_64` and native `aarch64` builds, Mesa Lavapipe Vulkan parity tests, `clippy -D warnings`, Qt 6.12 `qmllint`, `shellcheck`, `cargo audit`, and 50-language i18n checks.
 * **Support:** OmaStudio is independent open source software — support development via [GitHub Sponsors](https://github.com/sponsors/ozdil) or [Buy Me a Coffee](https://buymeacoffee.com/ozdil).
 

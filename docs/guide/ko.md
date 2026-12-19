@@ -351,7 +351,7 @@ omastudio --cli help                                # 모든 명령
 
 **제어 소켓.** `omastudio ipc <메서드> [인수]`는 열려 있는 창과 통신합니다. 예: `openPhoto`, `openFolder`, `applyRecipe`, `applyPreset`, `setExposure`, `setWarmth`, `setMode essentials|pro`, `setRightTab`, `showSection`, `setView peaking|compare|softProof|split on|off`, `setZoom`, `showExport`, `showCloud`, `getStatus`, `screenshot <파일.png>`. 소켓은 같은 사용자에게만 응답합니다.
 
-**MCP.** `omastudio mcp`는 Model Context Protocol 서버로, AI 에이전트가 사진을 살펴보고, 렌더링하고, 고르고, 내보내며, Fujifilm 레시피를 읽고, 열린 창을 제어할 수 있습니다. Claude Code에서는 `claude mcp add omastudio -- omastudio mcp`. `omastudio skill`은 에이전트 스킬을 `~/.claude/skills`에 설치합니다.
+**MCP.** `omastudio mcp`는 Model Context Protocol 서버로, AI 에이전트가 사진을 살펴보고, 렌더링하고, 고르고, 내보내며, Fujifilm 레시피를 읽고, 열린 창을 제어할 수 있습니다. Claude Code에서는 `claude mcp add omastudio -- omastudio mcp`. `omastudio skill`은 에이전트 스킬을 `~/.agents/skills`에 설치합니다.
 
 ## 17. 파일과 폴더
 

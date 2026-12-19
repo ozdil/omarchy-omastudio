@@ -13,6 +13,10 @@ fi
 [ -n "$LUPDATE" ] || { echo "lupdate not found (pacman -S qt6-tools), or set LUPDATE" >&2; exit 1; }
 
 for code in "$@"; do
+    case "$code" in
+        [a-z][a-z]|[a-z][a-z][a-z]|[a-z][a-z]_[A-Z][A-Z]|[a-z][a-z][a-z]_[A-Z][A-Z]) ;;
+        *) echo "Invalid language code: $code" >&2; exit 2 ;;
+    esac
     [ -f "app/i18n/qml_${code}.ts" ] || : > "app/i18n/qml_${code}.ts"
 done
 

@@ -351,7 +351,7 @@ omastudio --cli help                                # wszystkie polecenia
 
 **Gniazdo sterujące.** `omastudio ipc <metoda> [argumenty]` komunikuje się z otwartym oknem, na przykład `openPhoto`, `openFolder`, `applyRecipe`, `applyPreset`, `setExposure`, `setWarmth`, `setMode essentials|pro`, `setRightTab`, `showSection`, `setView peaking|compare|softProof|split on|off`, `setZoom`, `showExport`, `showCloud`, `getStatus` i `screenshot <plik.png>`. Gniazdo odpowiada tylko temu samemu użytkownikowi.
 
-**MCP.** `omastudio mcp` to serwer Model Context Protocol: agenci AI mogą badać, przetwarzać, selekcjonować i eksportować zdjęcia, odczytywać przepisy Fujifilm i sterować otwartym oknem. Dla Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` instaluje umiejętność agenta w `~/.claude/skills`.
+**MCP.** `omastudio mcp` to serwer Model Context Protocol: agenci AI mogą badać, przetwarzać, selekcjonować i eksportować zdjęcia, odczytywać przepisy Fujifilm i sterować otwartym oknem. Dla Claude Code: `claude mcp add omastudio -- omastudio mcp`. `omastudio skill` instaluje umiejętność agenta w `~/.agents/skills`.
 
 ## 17. Pliki i foldery
 

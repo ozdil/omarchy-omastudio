@@ -51,7 +51,7 @@ Pencere ve motor ayrı süreçlerdir. Pencere bir fotoğrafı hiçbir zaman kend
 
 | Teknoloji | OmaStudio'daki görevi | Neden | Lisans |
 | :--- | :--- | :--- | :--- |
-| **Rust** (1.99, edition 2024) | Motorun ve uygulama ana katmanının dili | Güvenilmeyen dosyaları ayrıştıran kod için bellek güvenliği, yerel hız ve iki süreç için tek dil | MIT / Apache-2.0 |
+| **Rust** (1.100, edition 2024) | Motorun ve uygulama ana katmanının dili | Güvenilmeyen dosyaları ayrıştıran kod için bellek güvenliği, yerel hız ve iki süreç için tek dil | MIT / Apache-2.0 |
 | **Qt 6** (6.12, Qt Quick / QML) | Arayüz: paneller, görüntü alanı, ölçüm araçları, pencereler | Yerel Wayland desteği ve kesirli ölçekleme, sağdan sola düzen ve Qt Linguist çeviri sistemiyle GPU'da çizilen arayüz | LGPL-3.0 |
 | **cxx-qt** (0.10) | Rust ile Qt'yi bağlar: `Process`, `Host` türleri ve denetim soketi QML'den kullanılan Rust nesneleridir | Elle yazılmış C++ olmadan iki yönde güvenli bağlantı | MIT / Apache-2.0 |
 | **Qt Wayland** | Pencereyi yerel bir Wayland istemcisi olarak çalıştırır (uygulama kimliği `omastudio`) | Omarchy, Wayland üzerinde Hyprland çalıştırır; Hyprland pencere kuralları uygulama kimliğiyle eşleşebilir | LGPL-3.0 |
@@ -66,8 +66,10 @@ QML dosyaları Qt kaynakları olarak ikili dosyanın içine derlenir; böylece k
 | **LibRaw** (0.22) | RAW kapsayıcısını okur; algılayıcı verisini, meta verileri ve gömülü önizlemeleri açar | Fujifilm GFX, Hasselblad, Phase One ve Leaf dahil, kitaplık olarak sunulan en geniş fotoğraf makinesi desteği | LGPL-2.1 veya CDDL-1.0 (dinamik bağlı) |
 | **Kendi işleme hattı** | Siyah seviyesi, beyaz dengesi, X-Trans ve Bayer demozaikleme, kamera renk matrisi, objektif düzeltmeleri; hepsi doğrusal ışık üzerinde | Algılayıcıdan itibaren renk üzerinde denetim ve dışa aktarmaya kadar 16 bit yol; demozaik her piksel için dört yönlü aday arasından seçer | MIT (OmaStudio) |
 | **rayon** (1.12) | Tüm CPU çekirdeklerinde paralel işleme | Elle yazılmış iş parçacığı havuzları olmadan veri paralelliği | MIT / Apache-2.0 |
-| **wgpu** (30) | Vulkan (NVIDIA, AMD, Intel, Qualcomm Adreno) veya OpenGL ES üzerinden, GPU sınırlarına sığan şeritler halinde GPU'da demozaikleme | WGSL ile yazılmış, her GPU üreticisi için tek kod yolu; sonuç 65535'te bir seviye içinde CPU yoluyla aynıdır | MIT / Apache-2.0 |
+| **wgpu** (31.0.1) | Vulkan (NVIDIA, AMD, Intel, Apple, Qualcomm Adreno) veya OpenGL ES üzerinden, GPU sınırlarına sığan şeritler halinde GPU demozaikleme, nokta işlemleri ve satır-şeritli yerel filtreler | WGSL ile yazılmış, her GPU üreticisi için tek kod yolu; sonuç 65535'te bir seviye içinde CPU yoluyla aynıdır | MIT / Apache-2.0 |
 | **Little CMS 2** (`lcms2` crate'i ile) | ICC profilleri, dışa aktarma renk alanına dönüşüm, oluşturma amaçları, ekran provası ve gamut uyarısı | Açık kaynaklı başvuru renk yönetimi motoru | MIT |
+| **SQLite** (WAL kipi, sistem `libsqlite3`) | Kalıcı dizinlenmiş katalog (`$XDG_DATA_HOME/omastudio/catalog.db`) ve eski `catalog.json` dosyasından tek seferlik geçiş | Eşzamanlı çok süreçli güvenlik ve büyük kitaplıklarda hızlı puan/bayrak/film simülasyonu sorguları | Public Domain |
+| **quick-xml** (0.42) | XMP yan dosyaları, Fujifilm `.FP1` profilleri ve Lensfun XML veritabanlarını ayrıştırma | Yorum, CDATA ve karakter varlıklarını temiz işleyen güvenli akış XML ayrıştırıcısı | MIT |
 | **image-rs**, **tiff**, **exr** | PNG, JPEG, TIFF, WebP, OpenEXR, Radiance HDR ve PNM okuma ve yazma | Bellek kullanımı sınırlı saf Rust kodekleri | MIT / Apache-2.0; exr: BSD-3-Clause |
 | **libjxl**, **libavif**, **libheif**, **libwebp** | JPEG XL, AVIF, HEIF ve kayıplı WebP dışa aktarma | Bu biçimlerin başvuru kodlayıcıları | BSD-3-Clause, BSD-2-Clause, LGPL-3.0, BSD-3-Clause |
 | **ExifTool** (isteğe bağlı) | Fotoğraf makinesinin EXIF bilgilerini dışa aktarılan dosyalara taşır | OmaStudio'nun dışa aktardığı her biçime meta veri yazar | Artistic / GPL (ayrı program) |
@@ -117,7 +119,7 @@ Asistanın yanıtı bir JSON şemasıyla sınırlanır ve uygulanmadan önce her
 
 | Teknoloji | OmaStudio'daki görevi | Lisans |
 | :--- | :--- | :--- |
-| **Qt Linguist** (`.ts` dosyaları, `lrelease`) | İkili dosyaya derlenen 30 arayüz dili; Arapça, İbranice ve Farsça için sağdan sola düzen | LGPL-3.0 / GPL-3.0 (derleme aracı) |
+| **Qt Linguist** (`.ts` dosyaları, `lrelease`) | İkili dosyaya derlenen 50 arayüz dili; Arapça, İbranice, Farsça ve Urduca için sağdan sola düzen | LGPL-3.0 / GPL-3.0 (derleme aracı) |
 | **tools/i18n/check.py** | Bir çeviri eksik olduğunda, İngilizce bırakıldığında, yanlış yazı sistemindeyse veya yer tutucuları uyuşmuyorsa CI'da derlemeyi başarısız sayar | MIT (OmaStudio) |
 
 ## Derleme, test ve yayın
@@ -134,7 +136,7 @@ Asistanın yanıtı bir JSON şemasıyla sınırlanır ve uygulanmadan önce her
 ## Güvenlik
 
 - Her harici program temizlenmiş bir ortamla, kendi süreç grubunda, bir süre sınırı ve bir çıktı sınırıyla çalışır.
-- Motorun okuduğu her dosyanın bir boyut sınırı vardır; katalog, ayarlar ve yan dosyalar `0600` kipiyle atomik olarak yazılır ve motorun sahibi olduğu klasörlerde simgesel bağlantılar reddedilir.
+- Motorun okuduğu her dosyanın bir boyut sınırı vardır; katalog, ayarlar ve gizli bilgiler `0600` kipiyle atomik olarak yazılır, yan dosyalar umask uyumlu `0644` kipini kullanır ve motorun sahibi olduğu klasörlerde simgesel bağlantılar reddedilir.
 - Denetim soketi `$XDG_RUNTIME_DIR/omastudio/` içinde bulunur ve yalnızca aynı kullanıcının süreçlerine yanıt verir (`SO_PEERCRED`).
 - API anahtarları ve bulut belirteçleri anahtarlıkta kalır ve hiçbir zaman komut satırında görünmez.
 - Arayüz tüm değişken metinleri düz metin olarak gösterir.
