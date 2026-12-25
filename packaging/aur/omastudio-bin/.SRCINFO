@@ -46,8 +46,8 @@ pkgbase = omastudio-bin
 	options = !strip
 	options = !debug
 	source_x86_64 = https://github.com/ozdil/omarchy-omastudio/releases/download/v3.4.7/omastudio-3.4.7-x86_64-linux.tar.gz
-	sha256sums_x86_64 = ce4d8449b194ad159c2144ad907e1eea3a2207ddc63bcb8ff7241714b30e2d09
+	sha256sums_x86_64 = ba360ceaafd87ee4f2874b9dc213b25562ea7e68e29ad890bf6aba735f5cc718
 	source_aarch64 = https://github.com/ozdil/omarchy-omastudio/releases/download/v3.4.7/omastudio-3.4.7-aarch64-linux.tar.gz
-	sha256sums_aarch64 = b1d0f53b2732ff8fef503f3d5f48574da048e41f579f4ebf831c0eec7d9b37f7
+	sha256sums_aarch64 = bef316fa5d85d7cad4f216d276b122d551dc6b8e979e020e6c4b5852b95082ac
 
 pkgname = omastudio-bin
