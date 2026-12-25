@@ -1,6 +1,6 @@
 # Maintainer: Ozan Özdil
 pkgname=omastudio
-pkgver=3.4.6
+pkgver=3.4.7
 pkgrel=1
 pkgdesc="The Complete Medium Format RAW Editor for Omarchy"
 arch=('x86_64' 'aarch64')

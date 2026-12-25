@@ -1,6 +1,6 @@
 pkgbase = omastudio-bin
 	pkgdesc = The Complete Medium Format RAW Editor for Omarchy (prebuilt binary)
-	pkgver = 3.4.6
+	pkgver = 3.4.7
 	pkgrel = 1
 	url = https://github.com/ozdil/omarchy-omastudio
 	arch = x86_64
@@ -45,9 +45,9 @@ pkgbase = omastudio-bin
 	conflicts = omastudio
 	options = !strip
 	options = !debug
-	source_x86_64 = https://github.com/ozdil/omarchy-omastudio/releases/download/v3.4.6/omastudio-3.4.6-x86_64-linux.tar.gz
+	source_x86_64 = https://github.com/ozdil/omarchy-omastudio/releases/download/v3.4.7/omastudio-3.4.7-x86_64-linux.tar.gz
 	sha256sums_x86_64 = ce4d8449b194ad159c2144ad907e1eea3a2207ddc63bcb8ff7241714b30e2d09
-	source_aarch64 = https://github.com/ozdil/omarchy-omastudio/releases/download/v3.4.6/omastudio-3.4.6-aarch64-linux.tar.gz
+	source_aarch64 = https://github.com/ozdil/omarchy-omastudio/releases/download/v3.4.7/omastudio-3.4.7-aarch64-linux.tar.gz
 	sha256sums_aarch64 = b1d0f53b2732ff8fef503f3d5f48574da048e41f579f4ebf831c0eec7d9b37f7
 
 pkgname = omastudio-bin

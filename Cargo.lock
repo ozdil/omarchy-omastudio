@@ -1162,7 +1162,7 @@ dependencies = [
 
 [[package]]
 name = "omastudio-app"
-version = "3.4.6"
+version = "3.4.7"
 dependencies = [
  "cxx",
  "cxx-gen",
@@ -1177,7 +1177,7 @@ dependencies = [
 
 [[package]]
 name = "omastudio-engine"
-version = "3.4.6"
+version = "3.4.7"
 dependencies = [
  "ash",
  "cc",
