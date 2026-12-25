@@ -1355,6 +1355,83 @@ pub fn atomic_write_user_parts(target: &Path, parts: &[&[u8]]) -> io::Result<()>
     atomic_write_parts_in(&dir, target, parts, 0o644)
 }
 
+/// Atomically creates a user file only when no entry currently exists at `target`.
+/// Returns `io::ErrorKind::AlreadyExists` if any file, symlink (including dangling),
+/// or other directory entry already exists at `target`, leaving it untouched.
+pub fn atomic_write_user_if_absent(target: &Path, data: &[u8]) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::FromRawFd;
+
+    let parent = match target.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let dir = SecureDir::open_user_dir(parent)?;
+
+    let filename_bytes = target
+        .file_name()
+        .map(OsStrExt::as_bytes)
+        .filter(|b| !b.is_empty())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid target filename"))?;
+    let c_dest_name = CString::new(filename_bytes)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+
+    let (mut stage_file, c_stage_name) =
+        dir.open_staging_file_bytes_with_mode(".tmp_atomic", filename_bytes, 0o644)?;
+    // Keep active = true so the staging link is always unlinked whether linkat succeeds or fails.
+    let guard = SecureDirCleanupGuard {
+        secure_dir: &dir,
+        filename: c_stage_name.clone(),
+        active: true,
+    };
+
+    stage_file.write_all(data)?;
+    stage_file.sync_all()?;
+    drop(stage_file);
+
+    // SAFETY: dir.fd is an open directory FD and both names are valid NUL-terminated CStrings.
+    // linkat never overwrites an existing directory entry (fails with EEXIST even for symlinks).
+    let rc = unsafe { libc::linkat(dir.fd, c_stage_name.as_ptr(), dir.fd, c_dest_name.as_ptr(), 0) };
+    if rc == 0 {
+        return Ok(());
+    }
+
+    let err = io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(libc::EEXIST) => Err(io::Error::new(io::ErrorKind::AlreadyExists, err)),
+        // Filesystems without hard-link support (e.g. FAT32/exFAT photo cards): fall back to
+        // O_CREAT | O_EXCL | O_NOFOLLOW, which still guarantees no overwrite and no symlink follow.
+        Some(libc::EPERM | libc::EOPNOTSUPP | libc::ENOSYS | libc::EXDEV) => {
+            drop(guard);
+            // SAFETY: dir.fd is an open directory FD and c_dest_name is a valid CString.
+            let fd = unsafe {
+                libc::openat(
+                    dir.fd,
+                    c_dest_name.as_ptr(),
+                    libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    0o644 as libc::c_uint,
+                )
+            };
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: fd was just opened exclusively by openat above.
+            let mut file = unsafe { fs::File::from_raw_fd(fd) };
+            let mut dest_guard = SecureDirCleanupGuard {
+                secure_dir: &dir,
+                filename: c_dest_name,
+                active: true,
+            };
+            file.write_all(data)?;
+            file.sync_all()?;
+            dest_guard.active = false;
+            Ok(())
+        }
+        _ => Err(err),
+    }
+}
+
 fn atomic_write_parts_in(
     secure_dir: &SecureDir,
     target: &Path,
@@ -2298,6 +2375,44 @@ mod tests {
                     raw
                 );
             }
+        }
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn atomic_write_user_if_absent_preserves_existing_file_and_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!("omastudio_write_if_absent_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let target = base.join("edit.omastudio");
+        atomic_write_user_if_absent(&target, b"first").expect("creating absent file must succeed");
+        assert_eq!(fs::read(&target).unwrap(), b"first");
+
+        let err = atomic_write_user_if_absent(&target, b"second")
+            .expect_err("existing file must not be overwritten");
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&target).unwrap(), b"first");
+
+        let dangling = base.join("link.omastudio");
+        let missing = base.join("missing.omastudio");
+        symlink(&missing, &dangling).unwrap();
+        let link_err = atomic_write_user_if_absent(&dangling, b"overwrite")
+            .expect_err("dangling symlink must not be replaced");
+        assert_eq!(link_err.kind(), io::ErrorKind::AlreadyExists);
+        assert!(fs::symlink_metadata(&dangling).unwrap().file_type().is_symlink());
+        assert!(!missing.exists());
+
+        for entry in fs::read_dir(&base).unwrap() {
+            let name = entry.unwrap().file_name();
+            assert!(
+                !name.to_string_lossy().starts_with(".tmp_atomic"),
+                "leftover staging file found: {:?}",
+                name
+            );
         }
 
         let _ = fs::remove_dir_all(&base);
