@@ -452,13 +452,26 @@ impl Recipe {
     /// Maximum serialized sidecar size (16 MiB, aligned with Catalog::load_from).
     pub const MAX_SIDECAR_BYTES: usize = 16 * 1024 * 1024;
 
-    pub fn save_sidecar<P: AsRef<Path>>(&self, raw_path: P) -> io::Result<PathBuf> {
+    fn sidecar_paths<P: AsRef<Path>>(raw_path: P) -> [PathBuf; 2] {
         let path = raw_path.as_ref();
-        let sidecar_path = path.with_extension(format!(
-            "{}.omastudio",
-            path.extension().and_then(|s| s.to_str()).unwrap_or("raw")
-        ));
+        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("raw");
+        [
+            path.with_extension(format!("{ext}.omastudio")),
+            path.with_extension(format!("{ext}.omaraw")),
+        ]
+    }
 
+    /// Returns `true` only when neither `.omastudio` nor `.omaraw` exists on disk.
+    /// Any existing entry (valid, corrupt, oversized, unreadable, or symlink) or
+    /// metadata lookup failure other than `NotFound` returns `false` so existing
+    /// edit data is never silently overwritten.
+    fn neither_sidecar_exists<P: AsRef<Path>>(raw_path: P) -> bool {
+        Self::sidecar_paths(raw_path).iter().all(|sidecar| {
+            matches!(std::fs::symlink_metadata(sidecar), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        })
+    }
+
+    fn serialize_sidecar(&self) -> io::Result<Vec<u8>> {
         let json = serde_json::to_vec_pretty(self)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         if json.len() > Self::MAX_SIDECAR_BYTES {
@@ -471,9 +484,31 @@ impl Recipe {
                 ),
             ));
         }
+        Ok(json)
+    }
 
+    pub fn save_sidecar<P: AsRef<Path>>(&self, raw_path: P) -> io::Result<PathBuf> {
+        let [sidecar_path, _] = Self::sidecar_paths(raw_path);
+        let json = self.serialize_sidecar()?;
         crate::security::atomic_write_user(&sidecar_path, &json)?;
         Ok(sidecar_path)
+    }
+
+    /// Creates a `.omastudio` sidecar only when neither `.omastudio` nor `.omaraw`
+    /// exists on disk, using non-overwriting atomic creation so existing (including
+    /// unreadable, corrupt, oversized, or symlinked) edit data is preserved.
+    fn save_sidecar_if_absent<P: AsRef<Path>>(&self, raw_path: P) -> io::Result<Option<PathBuf>> {
+        let path = raw_path.as_ref();
+        if !Self::neither_sidecar_exists(path) {
+            return Ok(None);
+        }
+        let [sidecar_path, _] = Self::sidecar_paths(path);
+        let json = self.serialize_sidecar()?;
+        match crate::security::atomic_write_user_if_absent(&sidecar_path, &json) {
+            Ok(()) => Ok(Some(sidecar_path)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     /// The recipe a photo opens with: its sidecar if one exists, else the settings the
@@ -592,11 +627,7 @@ impl Recipe {
     }
 
     pub fn load_sidecar<P: AsRef<Path>>(raw_path: P) -> Option<Self> {
-        let path = raw_path.as_ref();
-        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("raw");
-
-        for suffix in ["omastudio", "omaraw"] {
-            let sidecar = path.with_extension(format!("{ext}.{suffix}"));
+        for sidecar in Self::sidecar_paths(raw_path) {
             match crate::security::read_secure_file(&sidecar, Self::MAX_SIDECAR_BYTES) {
                 Ok(data) => match serde_json::from_slice::<Recipe>(&data) {
                     Ok(mut recipe) => {
@@ -605,11 +636,13 @@ impl Recipe {
                     }
                     Err(e) => {
                         eprintln!("omastudio-engine: failed to parse sidecar {}: {e}", sidecar.display());
+                        return None;
                     }
                 },
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => {
                     eprintln!("omastudio-engine: failed to read sidecar {}: {e}", sidecar.display());
+                    return None;
                 }
             }
         }
@@ -735,14 +768,18 @@ impl Catalog {
         let parsed = serde_json::from_slice::<Catalog>(&bytes).map_err(|_| ())?;
         let db = sqlite::SqliteDb::open(db_path).map_err(|_| ())?;
         db.replace_all(&parsed.items).map_err(|_| ())?;
-        // Preserve non-default edited recipes from legacy catalog.json into per-photo sidecars if none exist.
+        // Preserve non-default edited recipes from legacy catalog.json into per-photo sidecars
+        // only when neither .omastudio nor .omaraw exists on disk.
         let default_recipe = Recipe::default();
         for item in parsed.items.values() {
             let mut r = item.recipe.clone();
             r.rating = default_recipe.rating;
             r.flag = default_recipe.flag.clone();
-            if r != default_recipe && Path::new(&item.path).exists() && Recipe::load_sidecar(&item.path).is_none() {
-                let _ = item.recipe.save_sidecar(&item.path);
+            if r != default_recipe
+                && Path::new(&item.path).exists()
+                && Recipe::neither_sidecar_exists(&item.path)
+            {
+                let _ = item.recipe.save_sidecar_if_absent(&item.path);
             }
         }
         let bak = Self::migrated_backup_path(&legacy);
@@ -1175,6 +1212,180 @@ mod catalog_tests {
         assert!(!loaded.unreadable);
         assert_eq!(loaded.items["/photos/LEGACY.RAF"].rating, 4);
         assert_eq!(loaded.items["/photos/NEW.RAF"].rating, 5);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn write_legacy_catalog_for_photo(dir: &Path, photo_path: &Path, exposure: f32) -> PathBuf {
+        let legacy_json = dir.join("catalog.json");
+        let db_path = dir.join("catalog.db");
+        let mut legacy = Catalog { version: 1, ..Default::default() };
+        let mut entry = item(&photo_path.to_string_lossy(), 4);
+        entry.recipe.exposure = exposure;
+        legacy.upsert(entry);
+        crate::security::atomic_write_secure(&legacy_json, &serde_json::to_vec(&legacy).unwrap()).unwrap();
+        db_path
+    }
+
+    #[test]
+    fn legacy_migration_creates_sidecar_when_neither_sidecar_exists() {
+        let dir = temp_dir("migrate_sidecar_absent");
+        let photo = dir.join("DSCF2001.RAF");
+        std::fs::write(&photo, b"raw-bytes").unwrap();
+        let db_path = write_legacy_catalog_for_photo(&dir, &photo, 1.25);
+
+        let loaded = Catalog::load_from(&db_path);
+        assert!(!loaded.unreadable);
+
+        let sidecar = dir.join("DSCF2001.RAF.omastudio");
+        assert!(sidecar.exists(), "migrated sidecar must be created when neither sidecar exists");
+        let migrated = Recipe::load_sidecar(&photo).expect("migrated sidecar should load");
+        assert_eq!(migrated.exposure, 1.25);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_migration_preserves_corrupt_omastudio_sidecar() {
+        let dir = temp_dir("migrate_sidecar_corrupt");
+        let photo = dir.join("DSCF2002.RAF");
+        std::fs::write(&photo, b"raw-bytes").unwrap();
+        let sidecar = dir.join("DSCF2002.RAF.omastudio");
+        let original = b"{corrupt-or-future-sidecar-data";
+        std::fs::write(&sidecar, original).unwrap();
+        let db_path = write_legacy_catalog_for_photo(&dir, &photo, -1.5);
+
+        let loaded = Catalog::load_from(&db_path);
+        assert!(!loaded.unreadable);
+        assert_eq!(
+            std::fs::read(&sidecar).unwrap(),
+            original,
+            "corrupt or unparseable .omastudio sidecar must be preserved verbatim"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_migration_preserves_oversized_omastudio_sidecar() {
+        let dir = temp_dir("migrate_sidecar_oversized");
+        let photo = dir.join("DSCF2003.RAF");
+        std::fs::write(&photo, b"raw-bytes").unwrap();
+        let sidecar = dir.join("DSCF2003.RAF.omastudio");
+        let oversized_len = Recipe::MAX_SIDECAR_BYTES + 64;
+        let mut oversized = vec![b' '; oversized_len];
+        oversized[..16].copy_from_slice(b"{\"exposure\":3.5}");
+        std::fs::write(&sidecar, &oversized).unwrap();
+        let db_path = write_legacy_catalog_for_photo(&dir, &photo, -1.0);
+
+        let loaded = Catalog::load_from(&db_path);
+        assert!(!loaded.unreadable);
+        let meta = std::fs::symlink_metadata(&sidecar).unwrap();
+        assert_eq!(
+            meta.len() as usize,
+            oversized_len,
+            "oversized .omastudio sidecar must not be replaced with an older legacy recipe"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_migration_preserves_unreadable_omastudio_sidecar() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let dir = temp_dir("migrate_sidecar_unreadable");
+        let photo = dir.join("DSCF2004.RAF");
+        std::fs::write(&photo, b"raw-bytes").unwrap();
+        let sidecar = dir.join("DSCF2004.RAF.omastudio");
+        let original = b"{\"exposure\":2.75}";
+        std::fs::write(&sidecar, original).unwrap();
+        std::fs::set_permissions(&sidecar, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let db_path = write_legacy_catalog_for_photo(&dir, &photo, -2.0);
+
+        let loaded = Catalog::load_from(&db_path);
+        assert!(!loaded.unreadable);
+
+        std::fs::set_permissions(&sidecar, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            std::fs::read(&sidecar).unwrap(),
+            original,
+            "unreadable .omastudio sidecar must not be overwritten during migration"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_migration_skips_creation_when_omaraw_sidecar_exists_unreadable() {
+        let dir = temp_dir("migrate_sidecar_omaraw");
+        let photo = dir.join("DSCF2005.RAF");
+        std::fs::write(&photo, b"raw-bytes").unwrap();
+        let omaraw = dir.join("DSCF2005.RAF.omaraw");
+        let original = b"{unparseable-legacy-omaraw-sidecar";
+        std::fs::write(&omaraw, original).unwrap();
+        let db_path = write_legacy_catalog_for_photo(&dir, &photo, 1.75);
+
+        let loaded = Catalog::load_from(&db_path);
+        assert!(!loaded.unreadable);
+        assert!(
+            std::fs::symlink_metadata(dir.join("DSCF2005.RAF.omastudio")).is_err(),
+            "must not create .omastudio when .omaraw already exists"
+        );
+        assert_eq!(std::fs::read(&omaraw).unwrap(), original);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_migration_skips_creation_when_dangling_sidecar_symlink_exists() {
+        use std::os::unix::fs::symlink;
+
+        let dir = temp_dir("migrate_sidecar_symlink");
+        let photo = dir.join("DSCF2006.RAF");
+        std::fs::write(&photo, b"raw-bytes").unwrap();
+        let sidecar = dir.join("DSCF2006.RAF.omastudio");
+        let missing_target = dir.join("offline-drive-sidecar.omastudio");
+        symlink(&missing_target, &sidecar).unwrap();
+        let db_path = write_legacy_catalog_for_photo(&dir, &photo, 0.75);
+
+        let loaded = Catalog::load_from(&db_path);
+        assert!(!loaded.unreadable);
+        let meta = std::fs::symlink_metadata(&sidecar).unwrap();
+        assert!(
+            meta.file_type().is_symlink(),
+            "existing sidecar symlink must not be replaced during migration"
+        );
+        assert_eq!(std::fs::read_link(&sidecar).unwrap(), missing_target);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_sidecar_does_not_fall_back_to_omaraw_when_omastudio_is_unreadable() {
+        let dir = temp_dir("load_sidecar_precedence");
+        let photo = dir.join("DSCF2007.RAF");
+        std::fs::write(&photo, b"raw-bytes").unwrap();
+
+        let omaraw = dir.join("DSCF2007.RAF.omaraw");
+        let mut legacy = Recipe::default();
+        legacy.exposure = 0.5;
+        std::fs::write(&omaraw, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert_eq!(
+            Recipe::load_sidecar(&photo).expect(".omaraw should load when .omastudio is absent").exposure,
+            0.5
+        );
+
+        let omastudio = dir.join("DSCF2007.RAF.omastudio");
+        std::fs::write(&omastudio, b"{corrupt-omastudio").unwrap();
+        assert!(
+            Recipe::load_sidecar(&photo).is_none(),
+            "unreadable .omastudio must not silently fall back to older .omaraw"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
