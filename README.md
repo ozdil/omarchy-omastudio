@@ -88,7 +88,7 @@ Download `omastudio-<version>-x86_64-linux.tar.gz` or `omastudio-<version>-aarch
 
 ```bash
 ARCH=$(uname -m)   # x86_64 or aarch64
-VER=3.4.6
+VER=3.4.7
 grep -Fq "  omastudio-${VER}-${ARCH}-linux.tar.gz" checksums.txt
 sha256sum --ignore-missing -c checksums.txt
 tar -xzf "omastudio-${VER}-${ARCH}-linux.tar.gz"

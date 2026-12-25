@@ -12,6 +12,16 @@ Removed, Fixed and Security. Releases up to 3.1.0 group their entries by area.
 
 ## [Unreleased]
 
+## [3.4.7] - 2026-12-25
+
+Preserves existing sidecar edit data during legacy catalog migration and updates XML parsing, build, and release workflow dependencies.
+
+### Fixed
+- **Catalog migration sidecar preservation (`src/recipe/mod.rs`, `src/security/mod.rs`):** Checks both `.omastudio` and `.omaraw` sidecar paths with `std::fs::symlink_metadata` (`Recipe::neither_sidecar_exists`) and creates migrated `.omastudio` sidecars exclusively via `security::atomic_write_user_if_absent` (atomic staging + `linkat`, with a cleanup-guarded `O_CREAT | O_EXCL | O_NOFOLLOW` fallback for non-hardlink filesystems such as FAT32/exFAT) so valid, corrupt, oversized, unreadable, legacy `.omaraw`, or symlinked sidecars are never silently overwritten during `catalog.json` migration. `Recipe::load_sidecar` now stops rather than falling back to `.omaraw` when an existing `.omastudio` sidecar cannot be read or parsed. Includes 8 regression unit tests (PR #108, addressing `omacom/omarchy-plugin-marketplace#18993`).
+
+### Changed
+- **Dependency & workflow maintenance:** Upgraded `quick-xml` from `0.42.0` to `0.43.0` (PR #107), updated `cc` (`1.14.0` → `1.15.0`) and `libc` (`0.2.191` → `0.2.192`) in `Cargo.lock` (PR #106), and bumped SHA-pinned GitHub Actions `actions/upload-pages-artifact` (`v5.0.0` → `v5.0.1`) and `softprops/action-gh-release` (`v3.0.6` → `v3.1.0`) (PR #105).
+
 ## [3.4.6] - 2026-12-19
 
 Full-stack audit release: hardens security across the engine, IPC, CLI, launcher and release workflows, fixes color/HDR handling and GPU/CPU parity, repairs desktop Qt6/QML, RHI and translation issues, adds missing desktop editing controls and catalog filters, and tightens site accessibility, packaging and CI verification gates.
